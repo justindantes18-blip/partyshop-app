@@ -64,6 +64,11 @@ if (DEBUG) {
 }
 const express = require("express");
 const path = require("path");
+const {
+  PUBLIC_DIR,
+  UPLOADS_DIR,
+  UPLOAD_STAGING_DIR
+} = require("./src/config/paths");
 const bcrypt = require("bcrypt");
 const session = require("express-session");
 const MySQLStoreFactory = require("express-mysql-session");
@@ -340,8 +345,8 @@ async function releasePayMongoWebhookEvent(eventKey) {
   );
 }
 
-const uploadsDir = path.join(__dirname, "uploads");
-const uploadStagingDir = path.join(__dirname, ".upload-staging");
+const uploadsDir = UPLOADS_DIR;
+const uploadStagingDir = UPLOAD_STAGING_DIR;
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
@@ -2700,7 +2705,7 @@ function requireBookingAccess(req, res, next) {
   );
 }
 
-app.use(express.static(path.join(__dirname, "public")));
+app.use(express.static(PUBLIC_DIR));
 
 if (DEBUG) {
   app.get("/api/test", (req, res) => {
@@ -26955,11 +26960,11 @@ function withTimeout(promise, ms = 30000) {
 
 
 app.get("/", (req, res) => {
-  res.sendFile(path.join(__dirname, "public", "index.html"));
+  res.sendFile(path.join(PUBLIC_DIR, "index.html"));
 });
 
 app.get("/admin", (req, res) => {
-  res.sendFile(path.join(__dirname, "public", "admin.html"));
+  res.sendFile(path.join(PUBLIC_DIR, "admin.html"));
 });
 
 app.use("/api", (req, res) => {
