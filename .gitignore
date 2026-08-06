@@ -10,3 +10,5 @@ Thumbs.db
 # Runtime uploaded files
 uploads/*
 !uploads/.gitkeep
+
+desktop.ini
