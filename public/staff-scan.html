@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
   <title>Staff QR Verification</title>
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -444,10 +445,25 @@
   </main>
 
   <script>
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get("token") || "";
+    function consumeQrTokenFromUrl() {
+      const url = new URL(window.location.href);
+      const token = String(url.searchParams.get("token") || "").trim().toLowerCase();
+      if (url.searchParams.has("token")) {
+        url.searchParams.delete("token");
+        const query = url.searchParams.toString();
+        history.replaceState(
+          {},
+          document.title,
+          `${url.pathname}${query ? `?${query}` : ""}${url.hash}`
+        );
+      }
+      return /^[a-f0-9]{64}$/.test(token) ? token : "";
+    }
+
+    const token = consumeQrTokenFromUrl();
 
     let currentReceipt = null;
+    let completionSubmitting = false;
 
     function escHtml(value = "") {
       return String(value ?? "")
@@ -510,6 +526,24 @@
 
       msg.className = `message show ${type}`;
       msg.textContent = text;
+    }
+
+    async function readJsonResponse(response) {
+      return response.json().catch(() => ({}));
+    }
+
+    function safeResponseMessage(response, data, fallback) {
+      if (response.status === 429) {
+        return "Too many verification attempts. Please try again later.";
+      }
+      return typeof data?.message === "string" && data.message.trim()
+        ? data.message
+        : fallback;
+    }
+
+    function clearStaffPin() {
+      const staffPin = document.getElementById("staff-pin");
+      if (staffPin) staffPin.value = "";
     }
 
     function renderReceipt(data) {
@@ -618,7 +652,9 @@
               type="text"
               id="completed-by"
               placeholder="Enter staff name"
-              value="Staff"
+              required
+              maxlength="100"
+              autocomplete="name"
               ${canComplete ? "" : "disabled"}
             >
           </div>
@@ -629,6 +665,9 @@
                 type="password"
                 id="staff-pin"
                 placeholder="Enter staff PIN"
+                required
+                maxlength="128"
+                autocomplete="off"
                 ${canComplete ? "" : "disabled"}
               >
             </div>
@@ -673,7 +712,7 @@
 
     async function loadReceipt() {
       if (!token) {
-        renderError("No QR token found in the URL.");
+        renderError("Invalid or missing QR code.");
         return;
       }
 
@@ -688,10 +727,12 @@
 
       try {
         const response = await fetch(`/api/sales-orders/receipt/${encodeURIComponent(token)}`);
-        const data = await response.json();
+        const data = await readJsonResponse(response);
 
         if (!response.ok) {
-          renderError(data.message || data.error || "Receipt not found.");
+          renderError(
+            safeResponseMessage(response, data, "Unable to load receipt verification.")
+          );
           return;
         }
 
@@ -704,6 +745,7 @@
     }
 
    async function completeOrder() {
+  if (completionSubmitting) return;
   if (!token) return;
 
   const btn = document.getElementById("complete-order-btn");
@@ -722,6 +764,8 @@
 
   if (!btn) return;
 
+  completionSubmitting = true;
+  clearStaffPin();
   btn.disabled = true;
   btn.innerHTML = `
     <span class="material-symbols-outlined">hourglass_top</span>
@@ -740,10 +784,14 @@
       })
     });
 
-    const data = await response.json();
+    const data = await readJsonResponse(response);
 
     if (!response.ok) {
-      showMessage("error", data.message || data.error || "Failed to complete order.");
+      clearStaffPin();
+      showMessage(
+        "error",
+        safeResponseMessage(response, data, "Unable to complete the order.")
+      );
 
       btn.disabled = false;
       btn.innerHTML = `
@@ -755,10 +803,12 @@
     }
 
     showMessage("success", data.message || "Order completed successfully.");
+    clearStaffPin();
 
     setTimeout(loadReceipt, 700);
   } catch (error) {
     console.error("Complete order error:", error);
+    clearStaffPin();
     showMessage("error", "Unable to connect to the server.");
 
     btn.disabled = false;
@@ -766,6 +816,8 @@
       <span class="material-symbols-outlined">task_alt</span>
       Mark as Completed
     `;
+  } finally {
+    completionSubmitting = false;
   }
 }
 

@@ -116,7 +116,7 @@
         <button type="button" class="nav-item" data-page-target="transactions"><span class="material-symbols-rounded">receipt_long</span><span>Transactions</span></button>
         <button type="button" class="nav-item" data-page-target="customers"><span class="material-symbols-rounded">groups</span><span>Customers</span></button>
         <button type="button" class="nav-item" data-page-target="requests"><span class="material-symbols-rounded">assignment_add</span><span>Custom Requests</span></button>
-        <button type="button" class="nav-item" data-page-target="ai"><span class="material-symbols-rounded">query_stats</span><span>AI Insights</span></button>
+        <button type="button" class="nav-item" data-page-target="ai"><span class="material-symbols-rounded">query_stats</span><span>AI Business Insights</span></button>
         <button type="button" class="nav-item" data-page-target="activity"><span class="material-symbols-rounded">history</span><span>Activity Logs</span></button>
         <button type="button" class="nav-item" data-page-target="settings"><span class="material-symbols-rounded">settings</span><span>Settings</span></button>
       </nav>
@@ -300,7 +300,10 @@
     </div>
   </article>
   <article class="kpi-card glow-red"><span class="kpi-icon material-symbols-rounded">account_balance</span><div><small>Remaining Balances</small><strong id="txnBalances">—</strong><span id="txnBalancesSub">Open unpaid balances</span></div></article>
-</div>          <div class="dashboard-grid"><article class="glass-card chart-card"><div class="card-head"><h3 id="transactionsMonthlyTitle">Collections by Month</h3><span class="chip" id="transactionsMonthlyRange">Loading range</span></div><div class="chart-box"><canvas id="transactionsMonthlyChart"></canvas></div></article><article class="glass-card chart-card"><div class="card-head"><div><h3>Collections by Source / Category</h3><p>Shows where collected payments came from.</p></div></div><div class="donut-layout"><div class="chart-box donut-box"><canvas id="transactionsMethodChart"></canvas></div><div class="legend-list" id="transactionsMethodLegend"></div></div></article></div>
+</div>          
+
+<div class="dashboard-grid"><article class="glass-card chart-card">
+  <div class="card-head"><h3 id="transactionsMonthlyTitle">Collections by Month</h3><span class="chip" id="transactionsMonthlyRange">Loading range</span></div><div class="chart-box"><canvas id="transactionsMonthlyChart"></canvas></div></article><article class="glass-card chart-card"><div class="card-head"><div><h3>Collections by Source / Category</h3><p>Shows where collected payments came from.</p></div></div><div class="donut-layout"><div class="chart-box donut-box"><canvas id="transactionsMethodChart"></canvas></div><div class="legend-list" id="transactionsMethodLegend"></div></div></article></div>
           <article class="glass-card table-card" id="transactionsReceiptsCard"><div class="tabs"><button class="tab is-active" type="button" data-transaction-tab="all">All Receipts</button><button class="tab" type="button" data-transaction-tab="booking">Booking / Rental Payments</button><button class="tab" type="button" data-transaction-tab="sales">Sales Orders / Shop Item Orders</button><button class="tab" type="button" data-transaction-tab="balances">Partial / Unpaid Balances</button></div><div class="filters-grid"><label>Date Range<input type="text" id="txnDateFilter" placeholder="YYYY, YYYY-MM, YYYY-MM-DD, or date range"></label><label>Payment Type<select id="txnTypeFilter"><option value="">All Types</option></select></label><label>Source / Category<select id="txnSourceFilter"><option value="">All Sources / Categories</option></select></label><label>Status<select id="txnStatusFilter"><option value="">All Statuses</option></select></label><label class="wide">Search<input type="search" id="txnSearch" placeholder="Search transactions..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="txnApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="txnResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Receipt No.</th><th>Booking Code</th><th>Customer</th><th>Payment Type</th><th>Amount Paid</th><th>Balance After</th><th>Payment Method</th><th>Source / Category</th><th>Status</th><th>Actions</th></tr></thead><tbody id="transactionsBody"><tr><td colspan="10" class="table-empty">Loading transactions...</td></tr></tbody></table></div></article>
           <article class="glass-card table-card" id="transactionsSalesCard"><div class="card-head"><h3>Sales Orders / Shop Item Orders</h3><p id="salesOrdersCardNote">Sold shop item records remain under Transactions.</p></div><div class="table-wrap"><table><thead><tr><th>Order No.</th><th>Customer</th><th>Items Bought</th><th>Quantity</th><th>Total</th><th>Payment Method</th><th>Status</th><th>Actions</th></tr></thead><tbody id="salesOrdersBody"><tr><td colspan="8" class="table-empty">Loading sales orders...</td></tr></tbody></table></div></article>
         </section>
@@ -317,11 +320,583 @@
           <article class="glass-card table-card"><div class="filters-grid"><label>Request Status<select id="requestStatusFilter"><option value="">All Statuses</option></select></label><label>Event Type<select id="requestEventFilter"><option value="">All Event Types</option><option value="Host / Emcee Request">Host / Emcee Request</option></select></label><label>Budget Range<select id="requestBudgetFilter"><option value="">All Budgets</option></select></label><label>Requested Date<input type="text" id="requestDateFilter" placeholder="YYYY-MM-DD or date range"></label><label class="wide">Search<input type="search" id="requestSearch" placeholder="Search request code, customer, or event..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="requestApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="requestResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Request ID</th><th>Customer</th><th>Event Type</th><th>Requested Services / Requirements</th><th>Event Date</th><th>Budget</th><th>Status</th><th>Priority</th><th>Actions</th></tr></thead><tbody id="requestsBody"><tr><td colspan="9" class="table-empty">Loading custom requests...</td></tr></tbody></table></div></article>
         </section>
 
-        <section class="page-panel page" id="page-ai" data-title="AI Insights" data-crumb="AI Insights">
-          <div class="page-heading"><div><h2>AI Insights</h2><p>Forecast bookings, monitor demand, and get smart recommendations for your event business.</p></div></div>
+       <section
+        class="page-panel page"
+        id="page-ai"
+        data-title="AI Business Insights"
+        data-crumb="AI Business Insights">
+  <div class="page-heading">
+    <div>
+      <h2>AI Business Insights</h2>
+
+      <p>
+        Review verified business metrics,
+        forecasts, risks, and AI-generated
+        recommendations.
+      </p>
+    </div>
+
+    <div class="filter-actions">
+      <button
+        type="button"
+        class="btn-secondary"
+        id="refreshAiInsightsBtn"
+      >
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          auto_awesome
+        </span>
+
+        <span id="refreshAiInsightsText">
+          Generate AI Analysis
+        </span>
+      </button>
+
+      <span
+        class="chip"
+        id="aiGenerationStatus"
+      >
+        Not generated
+      </span>
+
+      <small
+        class="muted-text"
+        id="aiGeneratedAt"
+      >
+        Database metrics are available
+        without using the OpenAI API.
+      </small>
+    </div>
+  </div>
           <div class="kpi-grid four"><article class="kpi-card glow-pink"><span class="kpi-icon material-symbols-rounded">event_available</span><div><small>Total Bookings Forecast</small><strong id="aiBookingForecast">—</strong><span>Projected / estimated</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">payments</span><div><small>Projected Revenue</small><strong id="aiRevenueForecast">—</strong><span>Expected estimate</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">trending_up</span><div><small>High-Demand Services</small><strong id="aiHighDemand">—</strong><span>Rising demand</span></div></article><article class="kpi-card glow-blue"><span class="kpi-icon material-symbols-rounded">warning</span><div><small>Risk Alerts</small><strong id="aiRiskAlerts">—</strong><span>Need review</span></div></article></div>
-          <div class="dashboard-grid"><article class="glass-card chart-card"><div class="card-head"><div><h3>Booking & Revenue Forecast</h3><p>Forecasts are estimates based on historical bookings, seasonality, and current demand signals.</p></div><span class="chip">Forecast Cone</span></div><div class="chart-box"><canvas id="aiForecastChart"></canvas></div></article><article class="glass-card chart-card"><div class="card-head"><h3>Demand by Service Category</h3></div><div class="donut-layout"><div class="chart-box donut-box"><canvas id="aiDemandChart"></canvas></div><div class="legend-list" id="aiDemandLegend"></div></div></article></div>
-          <div class="insight-grid"><article class="glass-card"><div class="card-head"><h3>AI Insights Summary</h3></div><div class="stack-list" id="aiSummaryList"><p class="muted-text">Loading insights...</p></div></article><article class="glass-card"><div class="card-head"><h3>Smart Recommendations</h3></div><div class="stack-list" id="aiRecommendationsList"><p class="muted-text">Loading recommendations...</p></div></article><article class="glass-card"><div class="card-head"><h3>Risks & Alerts</h3></div><div class="stack-list" id="aiRisksList"><p class="muted-text">Loading alerts...</p></div></article><article class="glass-card"><div class="card-head"><h3>Philippine Seasonal Context</h3></div><div class="stack-list" id="aiSeasonalList"><p class="muted-text">Loading seasonal context...</p></div></article></div>
+          <article
+  class="glass-card ai-health-card is-loading"
+  id="aiBusinessHealthCard"
+>
+  <div class="card-head">
+    <div>
+      <h3>Business Health Score</h3>
+      <p>
+        Deterministic score based on booking
+        operations, payment health, revenue
+        momentum, outcomes, and inventory
+        readiness.
+      </p>
+    </div>
+    <span
+
+      class="chip"
+      id="aiBusinessHealthMethodology"
+    >
+      Loading methodology
+    </span>
+  </div>
+  <div class="ai-health-layout">
+    <div class="ai-health-overview">
+      <div
+        class="ai-health-score-ring"
+        id="aiBusinessHealthRing"
+        role="img"
+        aria-label="Business health score is loading"
+      >
+        <strong id="aiBusinessHealthScore">
+          —
+        </strong>
+        <span>/100</span>
+      </div>
+      <div class="ai-health-copy">
+        <span
+          class="ai-health-status"
+          id="aiBusinessHealthStatus"
+        >
+          Loading
+        </span>
+        <p id="aiBusinessHealthSummary">
+          Calculating the verified business
+          health breakdown.
+        </p>
+      </div>
+    </div>
+    <div
+      class="ai-health-components"
+      id="aiBusinessHealthComponents">
+      <p class="muted-text">
+        Loading health components.
+      </p>
+    </div>
+  </div>
+</article>
+
+  <article
+  class="glass-card ai-forecast-quality-card"
+>
+  <div class="card-head">
+    <div>
+      <h3>
+        Forecast Confidence &amp;
+        Model Quality
+      </h3>
+
+      <p>
+        Shows how much completed history
+        was used and how closely each
+        statistical model fitted the
+        historical data.
+      </p>
+    </div>
+
+    <span class="chip">
+      Estimates, not guarantees
+    </span>
+  </div>
+
+  <div class="ai-forecast-quality-grid">
+    <section
+      class="ai-forecast-quality-item"
+      id="aiRevenueForecastQuality"
+    >
+      <p class="muted-text">
+        Loading revenue forecast quality.
+      </p>
+    </section>
+
+    <section
+      class="ai-forecast-quality-item"
+      id="aiBookingForecastQuality"
+    >
+      <p class="muted-text">
+        Loading booking forecast quality.
+      </p>
+    </section>
+  </div>
+</article>
+          <div class="dashboard-grid"><article class="glass-card chart-card"><div class="card-head"><div><h3>Booking & Revenue Forecast</h3><p>Forecasts are estimates based on historical bookings, seasonality, and current demand signals.</p></div><span class="chip">Expected Projections</span></div><div class="chart-box"><canvas id="aiForecastChart"></canvas></div></article><article class="glass-card chart-card"><div class="card-head"><h3>Demand by Service Category</h3></div><div class="donut-layout"><div class="chart-box donut-box"><canvas id="aiDemandChart"></canvas></div><div class="legend-list" id="aiDemandLegend"></div></div></article></div>
+          <div class="ai-performance-grid">
+        <article
+          class="glass-card ai-performance-card"
+        >
+          <div class="card-head">
+            <div>
+              <h3>Package Performance</h3>
+
+              <p>
+                Bookings and collected revenue
+                attributed to each package.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              class="text-link"
+              data-page-target="packages"
+            >
+              View packages →
+            </button>
+          </div>
+
+          <div
+            class="ai-performance-list"
+            id="aiPackagePerformanceList"
+          >
+            <p class="muted-text">
+              Loading package performance.
+            </p>
+          </div>
+        </article>
+
+        <article
+          class="glass-card ai-performance-card"
+        >
+          <div class="card-head">
+            <div>
+              <h3>Shop Product Performance</h3>
+
+              <p>
+                Paid units, order reach, and
+                sales revenue by product.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              class="text-link"
+              data-page-target="shop-items"
+            >
+              View products →
+            </button>
+          </div>
+
+          <div
+            class="ai-performance-list"
+            id="aiShopProductPerformanceList"
+          >
+            <p class="muted-text">
+              Loading shop-product performance.
+            </p>
+          </div>
+        </article>
+      </div>
+          <div class="insight-grid">
+  <article class="glass-card">
+    <div class="card-head">
+      <h3>AI Insights Summary</h3>
+    </div>
+
+    <div
+      class="stack-list"
+      id="aiSummaryList"
+    >
+      <p class="muted-text">
+        Generate an AI analysis to view
+        the business summary.
+      </p>
+    </div>
+  </article>
+
+  <article class="glass-card">
+    <div class="card-head">
+      <h3>Generated Findings</h3>
+    </div>
+
+    <div
+      class="stack-list"
+      id="aiGeneratedInsightsList"
+    >
+      <p class="muted-text">
+        Generate an AI analysis to view
+        grounded business findings.
+      </p>
+    </div>
+  </article>
+
+  <article class="glass-card">
+    <div class="card-head">
+      <h3>Smart Recommendations</h3>
+    </div>
+
+    <div
+      class="stack-list"
+      id="aiRecommendationsList"
+    >
+      <p class="muted-text">
+        Generate an AI analysis to view
+        practical recommendations.
+      </p>
+    </div>
+  </article>
+
+  <article class="glass-card">
+    <div class="card-head">
+      <h3>Risks &amp; Alerts</h3>
+    </div>
+
+    <div
+      class="stack-list"
+      id="aiRisksList"
+    >
+      <p class="muted-text">
+        Loading alerts.
+      </p>
+    </div>
+  </article>
+
+  <article class="glass-card seasonal-card">
+    <div class="card-head">
+      <h3>Philippine Seasonal Context</h3>
+    </div>
+
+    <div
+      class="stack-list"
+      id="aiSeasonalList"
+    >
+      <p class="muted-text">
+        Loading seasonal context.
+      </p>
+    </div>
+  </article>
+</div>
+
+<article class="glass-card ai-usage-card">
+  <div class="card-head ai-usage-card-head">
+    <div>
+      <h3>AI Usage &amp; Cost Monitoring</h3>
+
+      <p>
+        Review actual OpenAI requests, cached analysis
+        reuse, token consumption, response time, and
+        estimated API cost.
+      </p>
+    </div>
+
+    <div class="ai-usage-controls">
+      <label>
+        <span>Monitoring Period</span>
+
+        <select id="aiUsagePeriod">
+          <option value="7">Last 7 days</option>
+          <option value="30" selected>
+            Last 30 days
+          </option>
+          <option value="90">Last 90 days</option>
+          <option value="365">Last 365 days</option>
+        </select>
+      </label>
+    </div>
+  </div>
+
+  <div class="ai-usage-notice">
+    <span
+      class="material-symbols-rounded"
+      aria-hidden="true"
+    >
+      info
+    </span>
+
+    <p>
+      Actual OpenAI requests may consume tokens and
+      create estimated cost. Cached analysis reuse does
+      not send a new request to OpenAI.
+    </p>
+  </div>
+
+  <div class="ai-usage-kpi-grid">
+    <article class="ai-usage-kpi">
+      <span class="material-symbols-rounded">
+        smart_toy
+      </span>
+
+      <div>
+        <small>Actual API Requests</small>
+        <strong id="aiUsageRequestCount">0</strong>
+        <p>Requests sent to OpenAI</p>
+      </div>
+    </article>
+
+    <article class="ai-usage-kpi">
+      <span class="material-symbols-rounded">
+        check_circle
+      </span>
+
+      <div>
+        <small>Successful</small>
+        <strong id="aiUsageSuccessCount">0</strong>
+        <p>Completed AI requests</p>
+      </div>
+    </article>
+
+    <article class="ai-usage-kpi">
+      <span class="material-symbols-rounded">
+        error
+      </span>
+
+      <div>
+        <small>Failed</small>
+        <strong id="aiUsageFailureCount">0</strong>
+        <p>Requests needing review</p>
+      </div>
+    </article>
+
+    <article class="ai-usage-kpi">
+      <span class="material-symbols-rounded">
+        cached
+      </span>
+
+      <div>
+        <small>Cached Reuse</small>
+        <strong id="aiUsageCachedCount">0</strong>
+        <p>No new OpenAI request</p>
+      </div>
+    </article>
+
+    <article class="ai-usage-kpi">
+      <span class="material-symbols-rounded">
+        data_usage
+      </span>
+
+      <div>
+        <small>Total Tokens</small>
+        <strong id="aiUsageTokenCount">0</strong>
+        <p id="aiUsageTokenBreakdown">
+          0 input · 0 output
+        </p>
+      </div>
+    </article>
+
+    <article class="ai-usage-kpi">
+      <span class="material-symbols-rounded">
+        payments
+      </span>
+
+      <div>
+        <small>Estimated Cost</small>
+        <strong id="aiUsageEstimatedCost">
+          $0.000000
+        </strong>
+        <p>Based on configured rates</p>
+      </div>
+    </article>
+
+    <article class="ai-usage-kpi">
+      <span class="material-symbols-rounded">
+        timer
+      </span>
+
+      <div>
+        <small>Average Response Time</small>
+        <strong id="aiUsageAverageDuration">
+          0 ms
+        </strong>
+        <p>Across actual requests</p>
+      </div>
+    </article>
+  </div>
+
+  <div class="ai-usage-dashboard-grid">
+    <article class="ai-usage-panel ai-usage-trend-panel">
+      <div class="ai-usage-panel-head">
+        <div>
+          <small>Daily Activity</small>
+          <h4>Request, Cache &amp; Cost Trend</h4>
+        </div>
+
+        <span class="chip" id="aiUsagePeriodLabel">
+          Last 30 days
+        </span>
+      </div>
+
+      <div class="chart-box ai-usage-chart-box">
+        <canvas id="aiUsageTrendChart"></canvas>
+
+        <div
+          class="ai-usage-empty is-hidden"
+          id="aiUsageTrendEmpty"
+        >
+          <span class="material-symbols-rounded">
+            monitoring
+          </span>
+
+          <div>
+            <strong>No AI usage recorded</strong>
+
+            <p>
+              New OpenAI requests and cached analysis
+              reuse will appear here.
+            </p>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <article class="ai-usage-panel">
+      <div class="ai-usage-panel-head">
+        <div>
+          <small>Request Categories</small>
+          <h4>Usage by Feature</h4>
+        </div>
+      </div>
+
+      <div
+        class="ai-usage-breakdown-list"
+        id="aiUsageByFeature"
+      >
+        <p class="muted-text">
+          Loading feature usage.
+        </p>
+      </div>
+    </article>
+
+    <article class="ai-usage-panel">
+      <div class="ai-usage-panel-head">
+        <div>
+          <small>Model Distribution</small>
+          <h4>Usage by Model</h4>
+        </div>
+      </div>
+
+      <div
+        class="ai-usage-breakdown-list"
+        id="aiUsageByModel"
+      >
+        <p class="muted-text">
+          Loading model usage.
+        </p>
+      </div>
+    </article>
+  </div>
+
+  <div class="ai-usage-recent">
+    <div class="ai-usage-panel-head">
+      <div>
+        <small>Audit Information</small>
+        <h4>Recent OpenAI Requests</h4>
+
+        <p>
+          Only actual API requests are included in this
+          table. Cached reuse appears in the summary and
+          trend instead.
+        </p>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Date / Time</th>
+            <th>Feature</th>
+            <th>Model</th>
+            <th>Requested By</th>
+            <th>Tokens</th>
+            <th>Estimated Cost</th>
+            <th>Duration</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+
+        <tbody id="aiUsageRecentBody">
+          <tr>
+            <td colspan="8" class="table-empty">
+              Loading recent AI requests.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</article>
+    <article class="glass-card ai-history-card">
+  <div class="card-head">
+    <div>
+      <h3>Previous Analyses</h3>
+
+      <p>
+        Review saved AI analyses and their
+        verified supporting evidence without
+        generating another OpenAI request.
+      </p>
+    </div>
+
+    <div class="filter-actions">
+      <span
+        class="chip"
+        id="aiSnapshotCount"
+      >
+        0 saved
+      </span>
+    </div>
+  </div>
+
+  <div
+    class="ai-snapshot-list"
+    id="aiSnapshotList"
+  >
+    <p class="muted-text">
+      Loading previous analyses.
+    </p>
+  </div>
+</article>
         </section>
 
         <section class="page-panel page" id="page-activity" data-title="Activity Logs" data-crumb="Activity Logs">
@@ -396,6 +971,7 @@
             </label>
             <label>Status<select id="pkgStatus" name="status"><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></label>
             <label class="switch-field"><input type="checkbox" id="pkgCustomizable" name="is_customizable"><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Customizable</span></label>
+            <label class="switch-field"><input type="checkbox" id="pkgAiBuilderEnabled" name="ai_builder_enabled"><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Allow AI Builder Recommendation</span></label>
           </div>
         </section>
 
@@ -419,12 +995,14 @@
 
         <section class="package-form-section package-images-section">
           <h4>Package Images</h4>
-          <label class="package-upload-box" for="pkgImages">
+          <button type="button" class="package-upload-box" id="pkgImagePickerButton" aria-controls="pkgImages">
             <span class="material-symbols-rounded">add_photo_alternate</span>
-            <strong>Choose package images</strong>
-            <small>Upload one photo or multiple images for slideshow/gallery.</small>
-          </label>
-          <input id="pkgImages" class="package-file-input" type="file" name="images" accept="image/*" multiple>
+            <span class="package-upload-copy">
+              <strong id="pkgImagePickerLabel">Add package images</strong>
+              <small>Select up to 10 images. You may select multiple files or reopen the picker to add more.</small>
+            </span>
+          </button>
+          <input id="pkgImages" class="package-file-input" type="file" name="images" accept=".jpg,.jpeg,.png,.webp,.gif,image/jpeg,image/png,image/webp,image/gif" multiple hidden>
           <p class="form-help">The first image becomes the cover image. Additional images are used for slideshow/gallery display.</p>
           <div class="package-attachment-list" id="pkgImagePreview"><p class="muted-text">No package images selected.</p></div>
         </section>
@@ -474,7 +1052,6 @@
     </section>
   </div>
 
-  <button type="button" class="chatbot-btn is-hidden" id="adminChatbotBtn" aria-label="Open AI assistant"><span class="material-symbols-rounded">smart_toy</span></button>
 
   <div class="toast-host" id="toastHost"></div>
 </body>

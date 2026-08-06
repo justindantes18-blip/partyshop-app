@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
   <title>Booking Verification</title>
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -485,17 +486,17 @@
 
           <div class="form-group">
             <label class="form-label" for="staff-name">Staff Name</label>
-            <input id="staff-name" class="form-input" placeholder="Enter staff name">
+            <input id="staff-name" class="form-input" placeholder="Enter staff name" required maxlength="100" autocomplete="name">
           </div>
 
           <div class="form-group">
             <label class="form-label" for="staff-pin">Staff PIN</label>
-            <input id="staff-pin" class="form-input" type="password" placeholder="Enter staff PIN">
+            <input id="staff-pin" class="form-input" type="password" placeholder="Enter staff PIN" required maxlength="128" autocomplete="off">
           </div>
 
           <div class="form-group">
             <label class="form-label" for="return-notes">Return Notes</label>
-            <textarea id="return-notes" class="form-input" rows="3" placeholder="Optional notes for returned items"></textarea>
+            <textarea id="return-notes" class="form-input" rows="3" maxlength="500" placeholder="Optional notes for returned items"></textarea>
           </div>
 
           <div class="actions">
@@ -533,12 +534,12 @@
 
             <div class="form-group">
               <label class="form-label" for="manual-payment-reference">Reference Number</label>
-              <input id="manual-payment-reference" class="form-input" placeholder="Optional reference number">
+              <input id="manual-payment-reference" class="form-input" maxlength="100" placeholder="Optional reference number">
             </div>
 
             <div class="form-group">
               <label class="form-label" for="manual-payment-notes">Payment Notes</label>
-              <textarea id="manual-payment-notes" class="form-input" rows="2" placeholder="Optional payment notes"></textarea>
+              <textarea id="manual-payment-notes" class="form-input" rows="2" maxlength="500" placeholder="Optional payment notes"></textarea>
             </div>
 
             <button type="button" class="btn btn-primary" id="manual-payment-btn" onclick="recordManualPayment()">
@@ -552,11 +553,28 @@
   </main>
 
   <script>
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get("token") || "";
+    function consumeQrTokenFromUrl() {
+      const url = new URL(window.location.href);
+      const token = String(url.searchParams.get("token") || "").trim().toLowerCase();
+      if (url.searchParams.has("token")) {
+        url.searchParams.delete("token");
+        const query = url.searchParams.toString();
+        history.replaceState(
+          {},
+          document.title,
+          `${url.pathname}${query ? `?${query}` : ""}${url.hash}`
+        );
+      }
+      return /^[a-f0-9]{64}$/.test(token) ? token : "";
+    }
+
+    const token = consumeQrTokenFromUrl();
 
     let currentBooking = null;
     let currentItems = [];
+    let releaseSubmitting = false;
+    let returnSubmitting = false;
+    let paymentSubmitting = false;
 
     function escHtml(value = "") {
       return String(value ?? "")
@@ -579,6 +597,24 @@
       message.className = "message";
       message.textContent = "";
       message.style.display = "none";
+    }
+
+    async function readJsonResponse(response) {
+      return response.json().catch(() => ({}));
+    }
+
+    function safeResponseMessage(response, data, fallback) {
+      if (response.status === 429) {
+        return "Too many verification attempts. Please try again later.";
+      }
+      return typeof data?.message === "string" && data.message.trim()
+        ? data.message
+        : fallback;
+    }
+
+    function clearStaffPin() {
+      const staffPin = document.getElementById("staff-pin");
+      if (staffPin) staffPin.value = "";
     }
 
     function formatDate(dateValue = "") {
@@ -693,7 +729,7 @@ function getVerificationFlow(booking = {}) {
   return {
     releaseStatus,
     returnStatus,
-    isdelivered: releaseStatus === "delivered",
+    isReleased: releaseStatus === "delivered",
     isReturned: returnStatus === "returned"
   };
 }
@@ -774,15 +810,6 @@ function setActionButton(button, icon, label, disabled = false) {
           <strong>${escHtml(booking.event_type || "Not set")}</strong>
         </div>
 
-        <div class="info-box">
-          <span>Contact</span>
-          <strong>${escHtml(booking.phone || booking.email || "Not set")}</strong>
-        </div>
-
-        <div class="info-box info-box--wide">
-          <span>Venue / Address</span>
-          <strong>${escHtml(booking.address || "Not set")}</strong>
-        </div>
       `;
 
       document.getElementById("release-status").innerHTML = statusBadge(flow.releaseStatus);
@@ -857,17 +884,22 @@ function setActionButton(button, icon, label, disabled = false) {
 
       if (!token) {
         document.getElementById("loading").style.display = "none";
-        showMessage("error", "Missing QR token.");
+        document.getElementById("verify-content").style.display = "none";
+        showMessage("error", "Invalid or missing QR code.");
         return;
       }
 
       try {
         const response = await fetch(`/api/booking-verification/${encodeURIComponent(token)}`);
-        const data = await response.json();
+        const data = await readJsonResponse(response);
 
         if (!response.ok) {
           document.getElementById("loading").style.display = "none";
-          showMessage("error", data.message || data.error || "Failed to load verification details.");
+          document.getElementById("verify-content").style.display = "none";
+          showMessage(
+            "error",
+            safeResponseMessage(response, data, "Unable to load verification details.")
+          );
           return;
         }
 
@@ -880,6 +912,7 @@ function setActionButton(button, icon, label, disabled = false) {
     }
 
     async function markReleased() {
+      if (releaseSubmitting) return;
       clearMessage();
 
       const flow = getVerificationFlow(currentBooking || {});
@@ -902,6 +935,8 @@ function setActionButton(button, icon, label, disabled = false) {
       }
 
       const btn = document.getElementById("deliver-btn");
+      releaseSubmitting = true;
+      clearStaffPin();
       setActionButton(btn, "hourglass_top", "Updating...", true);
 
       try {
@@ -916,10 +951,14 @@ function setActionButton(button, icon, label, disabled = false) {
           })
         });
 
-        const data = await response.json();
+        const data = await readJsonResponse(response);
 
         if (!response.ok) {
-          showMessage("error", data.message || data.error || "Failed to Confirm Release.");
+          clearStaffPin();
+          showMessage(
+            "error",
+            safeResponseMessage(response, data, "Unable to confirm the release.")
+          );
           setActionButton(btn, "local_shipping", "Confirm Release", false);
           return;
         }
@@ -929,12 +968,16 @@ function setActionButton(button, icon, label, disabled = false) {
         await loadVerification({ keepMessage: true });
       } catch (error) {
         console.error(error);
+        clearStaffPin();
         showMessage("error", "Unable to connect to the server.");
         setActionButton(btn, "local_shipping", "Confirm Release", false);
+      } finally {
+        releaseSubmitting = false;
       }
     }
 
     async function markReturned() {
+      if (returnSubmitting) return;
       clearMessage();
 
       if (!allItemsChecked()) {
@@ -950,6 +993,8 @@ function setActionButton(button, icon, label, disabled = false) {
       }
 
       const btn = document.getElementById("return-btn");
+      returnSubmitting = true;
+      clearStaffPin();
       btn.disabled = true;
       btn.innerHTML = `<span class="material-symbols-outlined">hourglass_top</span> Updating...`;
 
@@ -966,10 +1011,14 @@ function setActionButton(button, icon, label, disabled = false) {
           })
         });
 
-        const data = await response.json();
+        const data = await readJsonResponse(response);
 
         if (!response.ok) {
-          showMessage("error", data.message || data.error || "Failed to Confirm Return.");
+          clearStaffPin();
+          showMessage(
+            "error",
+            safeResponseMessage(response, data, "Unable to confirm the return.")
+          );
           btn.disabled = false;
           btn.innerHTML = `<span class="material-symbols-outlined">assignment_return</span> Confirm Return`;
           return;
@@ -980,13 +1029,17 @@ function setActionButton(button, icon, label, disabled = false) {
         await loadVerification({ keepMessage: true });
       } catch (error) {
         console.error(error);
+        clearStaffPin();
         showMessage("error", "Unable to connect to the server.");
         btn.disabled = false;
         btn.innerHTML = `<span class="material-symbols-outlined">assignment_return</span> Confirm Return`;
+      } finally {
+        returnSubmitting = false;
       }
     }
 
     async function recordManualPayment() {
+      if (paymentSubmitting) return;
       clearMessage();
 
       const { staffName, staffPin } = getStaffPayload();
@@ -1006,6 +1059,8 @@ function setActionButton(button, icon, label, disabled = false) {
       }
 
       const btn = document.getElementById("manual-payment-btn");
+      paymentSubmitting = true;
+      clearStaffPin();
       setActionButton(btn, "hourglass_top", "Recording...", true);
 
       try {
@@ -1024,15 +1079,20 @@ function setActionButton(button, icon, label, disabled = false) {
           })
         });
 
-        const data = await response.json();
+        const data = await readJsonResponse(response);
 
         if (!response.ok) {
-          showMessage("error", data.message || data.error || "Failed to record manual payment.");
+          clearStaffPin();
+          showMessage(
+            "error",
+            safeResponseMessage(response, data, "Unable to record the manual payment.")
+          );
           setActionButton(btn, "receipt_long", "Record Manual Payment", false);
           return;
         }
 
         showMessage("success", data.message || "Manual payment recorded successfully.");
+        clearStaffPin();
         document.getElementById("manual-payment-amount").value = "";
         document.getElementById("manual-payment-reference").value = "";
         document.getElementById("manual-payment-notes").value = "";
@@ -1040,8 +1100,11 @@ function setActionButton(button, icon, label, disabled = false) {
         setActionButton(btn, "receipt_long", "Record Manual Payment", false);
       } catch (error) {
         console.error(error);
+        clearStaffPin();
         showMessage("error", "Unable to connect to the server.");
         setActionButton(btn, "receipt_long", "Record Manual Payment", false);
+      } finally {
+        paymentSubmitting = false;
       }
     }
 

@@ -27,6 +27,8 @@ const appState = {
   editingInventoryId: "",
   calendarDate: new Date(),
   selectedCalendarDate: "",
+  aiUsageDays: 30,
+
   data: {
     dashboard: null,
     bookings: [],
@@ -39,6 +41,8 @@ const appState = {
     salesOrders: [],
     requests: [],
     insights: null,
+    insightSnapshots: [],
+    aiUsage: null,
     logs: [],
     settings: null,
     notifications: [],
@@ -48,7 +52,14 @@ const appState = {
 };
 
 const packageImageObjectUrls = new Map();
+const packageImageThumbnailTasks = new Map();
 const serviceDishObjectUrls = new Map();
+const PACKAGE_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const PACKAGE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+const PACKAGE_IMAGE_MAX_FILES = 10;
+const PACKAGE_IMAGE_THUMBNAIL_SIZE = 160;
+let packageImagePreviewRenderVersion = 0;
+let packageImagePickerScrollTop = 0;
 
 const API = {
   login: "/api/login",
@@ -65,6 +76,10 @@ const API = {
   adminSalesOrders: "/api/admin-sales-orders",
   requests: "/api/admin/custom-item-requests",
   insights: "/api/admin-business-insights",
+  insightsGenerate: "/api/admin-business-insights/generate",
+  insightUsage: "/api/admin-business-insights/usage",
+  insightSnapshots: "/api/admin-business-insights/snapshots",
+  insightSnapshot: id => `/api/admin-business-insights/snapshots/${encodeURIComponent(id)}`,
   logs: "/api/admin-activity-logs",
   settings: "/api/shop-settings",
   notifications: "/api/notifications",
@@ -191,6 +206,7 @@ function resetAdminAppState() {
   appState.editingServiceId = "";
   appState.editingInventoryId = "";
   appState.selectedCalendarDate = "";
+  appState.aiUsageDays = 30;
   appState.data = {
     dashboard: null,
     bookings: [],
@@ -203,6 +219,8 @@ function resetAdminAppState() {
     salesOrders: [],
     requests: [],
     insights: null,
+    insightSnapshots: [],
+    aiUsage: null,
     logs: [],
     settings: null,
     notifications: [],
@@ -216,7 +234,6 @@ function showAdminShell() {
   const shell = $("#adminShell");
   shell?.classList.remove("is-hidden");
   shell?.setAttribute("aria-hidden", "false");
-  $("#adminChatbotBtn")?.classList.remove("is-hidden");
 }
 
 function showAdminLoginScreen() {
@@ -225,7 +242,6 @@ function showAdminLoginScreen() {
   $("#adminShell")?.setAttribute("aria-hidden", "true");
   $("#adminAuthScreen")?.classList.remove("is-hidden");
   $("#adminAuthScreen")?.setAttribute("aria-hidden", "false");
-  $("#adminChatbotBtn")?.classList.add("is-hidden");
 }
 
 async function openAdminConsole(user) {
@@ -271,6 +287,28 @@ const SERVICE_CATEGORIES = new Set([
 ]);
 
 const PHYSICAL_SERVICE_EXCLUDES = SERVICE_CATEGORIES;
+
+const RENTAL_ASSET_CATEGORIES = [
+  "Furniture",
+  "Tables & Chairs",
+  "Linens & Tableware",
+  "Tents & Canopies",
+  "Backdrops & Decorations",
+  "Lighting Equipment",
+  "Sound Equipment",
+  "Party Equipment",
+];
+
+const SHOP_PRODUCT_CATEGORIES = [
+  "Balloons",
+  "Decorations",
+  "Party Favors & Souvenirs",
+  "Invitations & Stationery",
+  "Candles & Cake Accessories",
+  "Tableware & Disposables",
+  "Personalized Items",
+  "Party Accessories",
+];
 
 function $(selector, root = document) {
   return root.querySelector(selector);
@@ -463,14 +501,18 @@ function badge(status) {
   return `<span class="status ${statusClass(status)}">${esc(text)}</span>`;
 }
 
+function isEnabledFlag(value, defaultValue = false) {
+  if (value === undefined || value === null || value === "") return Boolean(defaultValue);
+  return ["1", "true", "yes", "on"].includes(normalize(value));
+}
+
 function boolLabel(value) {
-  const truthy = value === true || value === 1 || value === "1" || normalize(value) === "true" || normalize(value) === "yes";
-  return truthy ? `<span class="yes">Yes</span>` : `<span class="no">No</span>`;
+  return isEnabledFlag(value) ? `<span class="yes">Yes</span>` : `<span class="no">No</span>`;
 }
 
 function emptyStateMessage(entity = "records", state = "empty") {
   const label = String(entity || "records").trim().toLowerCase() || "records";
-  if (state === "filtered") return `No ${label} match your search or filters.`;
+  if (state === "filtered") return "No records match your search or filters.";
   if (state === "error") return `Unable to load ${label} right now. Please try again.`;
   return `No ${label} available.`;
 }
@@ -596,9 +638,184 @@ function syncAdminModalScrollLock() {
   document.body.classList.toggle("modal-open", hasOpenModal);
 }
 
+function handleAiRiskNavigation(
+  risk = {}
+) {
+  const targetPage =
+    String(
+      risk.targetPage || ""
+    ).trim();
+
+  const evidence =
+    risk.evidence &&
+    typeof risk.evidence === "object"
+      ? risk.evidence
+      : {};
+
+  if (targetPage === "bookings") {
+    resetFilters("booking");
+
+    appState.reviewBookingId =
+      String(
+        evidence.bookingId || ""
+      );
+
+    const bookingSearch =
+      document.getElementById(
+        "bookingSearch"
+      );
+
+    if (bookingSearch) {
+      bookingSearch.value =
+        String(
+          evidence.bookingCode ||
+          evidence.bookingId ||
+          ""
+        );
+    }
+
+    appState.activeBookingStatus =
+      "";
+
+    updateBookingTabs("");
+
+    showPage("bookings");
+    renderBookings();
+
+    requestAnimationFrame(() => {
+      document
+        .getElementById(
+          "bookingsBody"
+        )
+        ?.scrollIntoView({
+          behavior: "smooth",
+          block: "start"
+        });
+    });
+
+    return;
+  }
+
+  if (targetPage === "inventory") {
+    resetFilters("inventory");
+
+    const inventorySearch =
+      document.getElementById(
+        "inventorySearch"
+      );
+
+    if (inventorySearch) {
+      inventorySearch.value =
+        String(
+          evidence.itemName || ""
+        );
+    }
+
+    showPage("inventory");
+    renderInventory();
+
+    requestAnimationFrame(() => {
+      document
+        .getElementById(
+          "inventoryBody"
+        )
+        ?.scrollIntoView({
+          behavior: "smooth",
+          block: "start"
+        });
+    });
+
+    return;
+  }
+
+  if (
+    targetPage ===
+    "shop-items"
+  ) {
+    resetFilters("shop");
+
+    const shopSearch =
+      document.getElementById(
+        "shopSearch"
+      );
+
+    if (shopSearch) {
+      shopSearch.value =
+        String(
+          evidence.itemName || ""
+        );
+    }
+
+    showPage("shop-items");
+    renderShopItems();
+
+    requestAnimationFrame(() => {
+      document
+        .getElementById(
+          "shopItemsBody"
+        )
+        ?.scrollIntoView({
+          behavior: "smooth",
+          block: "start"
+        });
+    });
+
+    return;
+  }
+
+  if (
+    targetPage ===
+    "transactions"
+  ) {
+    resetFilters("txn");
+
+    showPage("transactions");
+    renderTransactions();
+
+    return;
+  }
+}
+
 function setupNavigation() {
-  document.addEventListener("click", (event) => {
-    const target = event.target.closest("[data-page-target]");
+  document.addEventListener(
+  "click",
+  event => {
+    const riskButton =
+      event.target.closest(
+        "[data-ai-risk-id]"
+      );
+
+    if (riskButton) {
+      const riskId =
+        String(
+          riskButton.dataset
+            .aiRiskId || ""
+        );
+
+      const risk =
+        asArray(
+          appState.data.insights
+            ?.risks
+        ).find(
+          item =>
+            String(
+              item?.id || ""
+            ) === riskId
+        );
+
+      if (risk) {
+        handleAiRiskNavigation(
+          risk
+        );
+      }
+
+      return;
+    }
+
+    const target =
+      event.target.closest(
+        "[data-page-target]"
+      );
     if (!target) return;
     const shortcut = target.dataset.shortcutFilter;
     if (shortcut) {
@@ -733,9 +950,7 @@ async function deleteNotification(id) {
 
 async function markAllNotificationsRead() {
   await fetchJson(API.notificationsReadAll, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ role: "admin" }),
+    method: "POST"
   });
   await loadNotifications();
 }
@@ -1031,6 +1246,14 @@ async function initializeAdminAuth() {
   }
 }
 
+function debounce(callback, delay = 180) {
+  let timer = null;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => callback(...args), delay);
+  };
+}
+
 function setupFilters() {
   const filterIds = [
     "bookingApplyFilter", "bookingResetFilter", "packageApplyFilter", "packageResetFilter",
@@ -1061,15 +1284,48 @@ function setupFilters() {
     });
   });
 
+  const renderDebounced = debounce(() => renderCurrentPage(), 180);
+  const transactionsDebounced = debounce(() => loadTransactions(), 300);
   ["bookingSearch", "packageSearch", "serviceSearch", "inventorySearch", "shopSearch", "txnSearch", "customerSearch", "requestSearch", "activitySearch"].forEach((id) => {
-    document.getElementById(id)?.addEventListener("input", () => {
+    const input = document.getElementById(id);
+    input?.addEventListener("input", () => {
       if (id.startsWith("request")) appState.activeRequestGroup = "";
       if (id === "txnSearch") {
-        loadTransactions();
+        transactionsDebounced();
         return;
       }
+      renderDebounced();
+    });
+    input?.addEventListener("keydown", event => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      if (id === "txnSearch") loadTransactions();
+      else renderCurrentPage();
+    });
+  });
+
+  const clientSelectIds = [
+    "bookingEventFilter", "bookingPaymentFilter", "packageEventFilter", "packageStatusFilter", "packageGuestFilter",
+    "serviceCategoryFilter", "serviceStatusFilter", "servicePricingFilter", "serviceCustomFilter",
+    "inventoryCategoryFilter", "inventoryStockFilter", "inventoryTypeFilter", "shopCategoryFilter", "shopStockFilter", "shopCustomFilter",
+    "customerTypeFilter", "customerActivityFilter", "customerEventFilter", "customerStatusFilter",
+    "requestStatusFilter", "requestEventFilter", "requestBudgetFilter", "activityModuleFilter", "activityActionFilter"
+  ];
+  clientSelectIds.forEach(id => document.getElementById(id)?.addEventListener("change", () => {
+    if (id.startsWith("request")) appState.activeRequestGroup = "";
+    renderCurrentPage();
+  }));
+  ["txnTypeFilter", "txnSourceFilter", "txnStatusFilter"].forEach(id => document.getElementById(id)?.addEventListener("change", transactionsDebounced));
+
+  ["bookingDateFilter", "requestDateFilter"].forEach(id => {
+    const input = document.getElementById(id);
+    input?.addEventListener("keydown", event => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      if (id.startsWith("request")) appState.activeRequestGroup = "";
       renderCurrentPage();
     });
+    input?.addEventListener("change", () => renderCurrentPage());
   });
 
   const txnDateFilter = document.getElementById("txnDateFilter");
@@ -1086,15 +1342,6 @@ if (txnDateFilter) {
     loadTransactions();
   });
 }
-
-
-
-  ["requestStatusFilter", "requestEventFilter", "requestBudgetFilter", "requestDateFilter"].forEach((id) => {
-    document.getElementById(id)?.addEventListener("change", () => {
-      appState.activeRequestGroup = "";
-    });
-  });
-
   $all("[data-booking-status]").forEach((tab) => {
     tab.addEventListener("click", () => {
       appState.activeBookingStatus = tab.dataset.bookingStatus || "";
@@ -1129,6 +1376,97 @@ function formatFileSize(bytes = 0) {
   if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
   if (size >= 1024) return `${Math.round(size / 1024)} KB`;
   return `${size} B`;
+}
+
+function packageImageFileSignature(file) {
+  return [
+    String(file?.name || ""),
+    Number(file?.size || 0),
+    Number(file?.lastModified || 0),
+    String(file?.type || "")
+  ].join(":");
+}
+
+function validatePackageImageSelection(files = []) {
+  const selectedSignatures = new Set(appState.packageImageFiles.map(packageImageFileSignature));
+  const acceptedFiles = [];
+  let hasUnsupportedType = false;
+  let hasOversizedFile = false;
+  let exceedsMaximum = false;
+  let hasDuplicate = false;
+
+  files.forEach((file) => {
+    if (!PACKAGE_IMAGE_TYPES.has(String(file.type || "").toLowerCase())) {
+      hasUnsupportedType = true;
+      return;
+    }
+    if (Number(file.size || 0) > PACKAGE_IMAGE_MAX_BYTES) {
+      hasOversizedFile = true;
+      return;
+    }
+
+    const signature = packageImageFileSignature(file);
+    if (selectedSignatures.has(signature)) {
+      hasDuplicate = true;
+      return;
+    }
+    if (appState.packageImageFiles.length + acceptedFiles.length >= PACKAGE_IMAGE_MAX_FILES) {
+      exceedsMaximum = true;
+      return;
+    }
+
+    selectedSignatures.add(signature);
+    acceptedFiles.push(file);
+  });
+
+  const validationMessages = [];
+  if (hasUnsupportedType) {
+    validationMessages.push("Unsupported files were skipped. Use JPEG, PNG, WebP, or GIF images.");
+  }
+  if (hasOversizedFile) validationMessages.push("Images larger than 5 MB were skipped.");
+  if (exceedsMaximum) validationMessages.push("You can select up to 10 new package images.");
+  if (hasDuplicate) validationMessages.push("Images already selected were skipped.");
+
+  return { acceptedFiles, validationMessages };
+}
+
+function syncPackageImagePickerState() {
+  const selectedCount = appState.packageImageFiles.length;
+  const pickerButton = document.getElementById("pkgImagePickerButton");
+  const pickerLabel = document.getElementById("pkgImagePickerLabel");
+
+  if (pickerLabel) {
+    pickerLabel.textContent = selectedCount >= PACKAGE_IMAGE_MAX_FILES
+      ? "Maximum images selected"
+      : selectedCount > 0
+        ? "Add more images"
+        : "Add package images";
+  }
+  if (pickerButton) pickerButton.disabled = selectedCount >= PACKAGE_IMAGE_MAX_FILES;
+}
+
+function restorePackageImagePickerPosition() {
+  requestAnimationFrame(() => {
+    const modal = document.getElementById("packageModal");
+    const panel = modal?.querySelector(".package-modal-panel");
+    const form = document.getElementById("packageForm");
+    const pickerButton = document.getElementById("pkgImagePickerButton");
+
+    if (modal) {
+      modal.scrollTop = 0;
+      modal.scrollLeft = 0;
+    }
+    if (panel) {
+      panel.scrollTop = 0;
+      panel.scrollLeft = 0;
+    }
+    if (form) {
+      const maxScrollTop = Math.max(0, form.scrollHeight - form.clientHeight);
+      form.scrollTop = Math.min(packageImagePickerScrollTop, maxScrollTop);
+    }
+
+    pickerButton?.focus({ preventScroll: true });
+  });
 }
 
 function packageImagePath(image) {
@@ -1263,11 +1601,100 @@ function setupRequestShortcutDropdown() {
   });
 }
 
-function packageImageObjectUrl(file) {
-  if (!packageImageObjectUrls.has(file)) {
-    packageImageObjectUrls.set(file, URL.createObjectURL(file));
+async function createPackageImageThumbnailBlob(file) {
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("Image thumbnail decoding is unavailable.");
   }
-  return packageImageObjectUrls.get(file);
+
+  const bitmap = await createImageBitmap(file);
+  try {
+    const sourceWidth = Number(bitmap.width || 0);
+    const sourceHeight = Number(bitmap.height || 0);
+    if (!sourceWidth || !sourceHeight) throw new Error("The selected image has invalid dimensions.");
+
+    const scale = Math.min(
+      1,
+      PACKAGE_IMAGE_THUMBNAIL_SIZE / sourceWidth,
+      PACKAGE_IMAGE_THUMBNAIL_SIZE / sourceHeight
+    );
+    const width = Math.max(1, Math.round(sourceWidth * scale));
+    const height = Math.max(1, Math.round(sourceHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d", { alpha: true });
+    if (!context) throw new Error("The image thumbnail canvas is unavailable.");
+    context.drawImage(bitmap, 0, 0, width, height);
+
+    return await new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => blob ? resolve(blob) : reject(new Error("The image thumbnail could not be created.")),
+        "image/webp",
+        0.82
+      );
+    });
+  } finally {
+    bitmap.close();
+  }
+}
+
+function getPackageImageThumbnailBlob(file) {
+  const existingTask = packageImageThumbnailTasks.get(file);
+  if (existingTask) return existingTask;
+
+  const task = createPackageImageThumbnailBlob(file);
+  packageImageThumbnailTasks.set(file, task);
+  task.then(
+    () => {
+      if (packageImageThumbnailTasks.get(file) === task) packageImageThumbnailTasks.delete(file);
+    },
+    () => {
+      if (packageImageThumbnailTasks.get(file) === task) packageImageThumbnailTasks.delete(file);
+    }
+  );
+  return task;
+}
+
+async function hydratePackageImageThumbnail(file, index, renderVersion) {
+  try {
+    const thumbnailBlob = await getPackageImageThumbnailBlob(file);
+    if (
+      renderVersion !== packageImagePreviewRenderVersion
+      || appState.packageImageFiles[index] !== file
+      || !$("#packageModal")?.classList.contains("is-open")
+    ) {
+      return;
+    }
+
+    const thumbnailUrl = URL.createObjectURL(thumbnailBlob);
+    if (
+      renderVersion !== packageImagePreviewRenderVersion
+      || appState.packageImageFiles[index] !== file
+    ) {
+      URL.revokeObjectURL(thumbnailUrl);
+      return;
+    }
+
+    const previousUrl = packageImageObjectUrls.get(file);
+    if (previousUrl && previousUrl !== thumbnailUrl) URL.revokeObjectURL(previousUrl);
+    packageImageObjectUrls.set(file, thumbnailUrl);
+
+    const thumbnail = document.querySelector(
+      `#pkgImagePreview [data-package-thumbnail-index="${index}"]`
+    );
+    if (!thumbnail || appState.packageImageFiles[index] !== file) {
+      clearPackageImageObjectUrls([file]);
+      return;
+    }
+
+    const image = document.createElement("img");
+    image.src = thumbnailUrl;
+    image.alt = "";
+    thumbnail.replaceChildren(image);
+    thumbnail.classList.remove("is-placeholder");
+  } catch (error) {
+    if (DEBUG) console.warn("Package image thumbnail generation failed:", error);
+  }
 }
 
 function truthyPackageFlag(row, keys) {
@@ -1514,6 +1941,12 @@ function openPackageModal(pkg = null) {
     $("#pkgMaxPax").value = firstValue(pkg, ["max_pax"], "");
     $("#pkgStatus").value = firstValue(pkg, ["status"], "active");
     $("#pkgCustomizable").checked = firstValue(pkg, ["is_customizable", "customizable"], false) === true || String(firstValue(pkg, ["is_customizable", "customizable"], "0")) === "1";
+    const packageAiBuilderInput = $("#pkgAiBuilderEnabled");
+    if (packageAiBuilderInput) {
+      packageAiBuilderInput.checked = isEnabledFlag(
+        firstValue(pkg, ["ai_builder_enabled"], 0)
+      );
+    }
     const inventoryRows = $("#pkgInventoryRows");
     const serviceRows = $("#pkgServiceRows");
     if (inventoryRows) inventoryRows.innerHTML = "";
@@ -1536,13 +1969,21 @@ function closePackageModal() {
   const modal = $("#packageModal");
   modal?.classList.remove("is-open");
   modal?.setAttribute("aria-hidden", "true");
+  packageImagePreviewRenderVersion += 1;
   clearPackageImageObjectUrls();
   syncAdminModalScrollLock();
 }
 
 function renderPackageImagePreview() {
+  syncPackageImagePickerState();
   const box = $("#pkgImagePreview");
   if (!box) return;
+  const renderVersion = ++packageImagePreviewRenderVersion;
+  const selectedFiles = new Set(appState.packageImageFiles);
+  const removedFiles = Array.from(packageImageObjectUrls.keys())
+    .filter((file) => !selectedFiles.has(file));
+  if (removedFiles.length) clearPackageImageObjectUrls(removedFiles);
+
   if (!appState.packageImageFiles.length && !appState.packageExistingImages.length) {
     box.innerHTML = `<p class="muted-text">No package images selected.</p>`;
     return;
@@ -1563,11 +2004,15 @@ function renderPackageImagePreview() {
     `;
   });
   const selected = appState.packageImageFiles.map((file, index) => {
-    const url = packageImageObjectUrl(file);
+    const thumbnailUrl = packageImageObjectUrls.get(file);
     const finalIndex = appState.packageExistingImages.length + index;
     return `
       <article class="package-attachment-row">
-        <span class="package-attachment-thumb"><img src="${esc(url)}" alt=""></span>
+        <span class="package-attachment-thumb${thumbnailUrl ? "" : " is-placeholder"}" data-package-thumbnail-index="${index}">
+          ${thumbnailUrl
+            ? `<img src="${esc(thumbnailUrl)}" alt="">`
+            : `<span class="material-symbols-rounded" aria-hidden="true">image</span>`}
+        </span>
         <div class="package-attachment-copy">
           <strong>${esc(file.name)}</strong>
           <small>${esc(formatFileSize(file.size))}</small>
@@ -1578,6 +2023,12 @@ function renderPackageImagePreview() {
     `;
   });
   box.innerHTML = [...existing, ...selected].join("");
+
+  appState.packageImageFiles.forEach((file, index) => {
+    if (!packageImageObjectUrls.has(file)) {
+      void hydratePackageImageThumbnail(file, index, renderVersion);
+    }
+  });
 }
 
 function collectInventoryPackageRows() {
@@ -1744,6 +2195,7 @@ async function savePackage(event) {
   formData.append("max_pax", String(maxPax));
   formData.append("status", status);
   formData.append("is_customizable", $("#pkgCustomizable")?.checked ? "1" : "0");
+  formData.append("ai_builder_enabled", $("#pkgAiBuilderEnabled")?.checked ? "1" : "0");
   formData.append("items", JSON.stringify(inventoryItems));
   formData.append("services", JSON.stringify(services));
   appState.packageImageFiles.forEach((file, index) => {
@@ -1874,6 +2326,9 @@ function setupPackageNumberLimits() {
 
 function setupPackageForm() {
   setupPackageNumberLimits();
+  const packageImagePickerButton = document.getElementById("pkgImagePickerButton");
+  const packageImageInput = document.getElementById("pkgImages");
+
   $("#addPackageBtn")?.addEventListener("click", openPackageModal);
   $("#packageModalClose")?.addEventListener("click", closePackageModal);
   $("#packageModalCancel")?.addEventListener("click", closePackageModal);
@@ -1946,18 +2401,32 @@ function setupPackageForm() {
     const ruleMode = event.target.closest(".pkg-dish-rule-mode");
     if (ruleMode) syncPackageDishRuleMode(ruleMode.closest(".package-combo-row"));
   });
-  $("#pkgImages")?.addEventListener("change", () => {
-    const imageInput = document.getElementById("pkgImages");
-    const files = Array.from(imageInput?.files || []);
-    const imageFiles = files.filter((file) => file.type.startsWith("image/"));
+  packageImagePickerButton?.addEventListener("click", () => {
+    packageImagePickerScrollTop = document.getElementById("packageForm")?.scrollTop || 0;
+    if (appState.packageImageFiles.length >= PACKAGE_IMAGE_MAX_FILES) {
+      showToast("You can select up to 10 new package images.", "warning");
+      return;
+    }
+    packageImageInput?.click();
+  });
 
-    appState.packageImageFiles = [
-      ...appState.packageImageFiles,
-      ...imageFiles
-    ];
+  packageImageInput?.addEventListener("change", () => {
+    const files = Array.from(packageImageInput.files || []);
+    const { acceptedFiles, validationMessages } = validatePackageImageSelection(files);
 
+    if (acceptedFiles.length) appState.packageImageFiles.push(...acceptedFiles);
     renderPackageImagePreview();
-    if (imageInput) imageInput.value = "";
+
+    if (validationMessages.length) showToast(validationMessages.join(" "), "error");
+
+    packageImageInput.value = "";
+    packageImageInput.blur();
+    restorePackageImagePickerPosition();
+  });
+
+  packageImageInput?.addEventListener("cancel", () => {
+    packageImageInput.blur();
+    restorePackageImagePickerPosition();
   });
 }
 
@@ -2012,7 +2481,11 @@ function openManagementModal(title, subtitle, bodyHtml, footerHtml = "") {
 }
 
 function closeManagementModal() {
-  $("#managementModal")?.classList.remove("is-open");
+$("#managementModal")
+  ?.classList.remove(
+    "is-open",
+    "ai-snapshot-viewer-modal"
+  );
   $("#managementModal")?.setAttribute("aria-hidden", "true");
   revokeServiceImageObjectUrl();
   appState.serviceImageFile = null;
@@ -2543,7 +3016,7 @@ function renderPhotographyCoverage(row = {}) {
 
 function renderPhotographyDeliverable(row = {}) {
   const isAddon = Boolean(firstValue(row, ["is_optional_addon"], false));
-  return `<article class="photography-deliverable-card service-record-card" data-photography-deliverable><div class="photography-deliverable-header"><label><span class="field-label-text">Deliverable Name<span class="required-marker" aria-hidden="true">*</span></span><span class="sr-only"> required</span><input class="photo-deliverable-name" value="${esc(firstValue(row,["deliverable_name"],""))}" required aria-required="true"></label><label><span class="field-label-text">Status</span><select class="photo-deliverable-status"><option value="active"${firstValue(row,["status"],"active")==="active"?" selected":""}>Active</option><option value="inactive"${firstValue(row,["status"],"")==="inactive"?" selected":""}>Inactive</option></select></label><button type="button" class="row-action danger remove-deliverable-btn" data-remove-photo-deliverable aria-label="Remove deliverable ${esc(firstValue(row,["deliverable_name"],"deliverable"))}"><span class="material-symbols-rounded">delete</span>Remove</button></div><div class="photography-deliverable-details"><label><span class="field-label-text">Default Quantity</span><input type="number" class="photo-deliverable-quantity" min="0" placeholder="Example: 150" value="${esc(firstValue(row,["default_quantity"],""))}"></label><label><span class="field-label-text">Unit</span>${renderPhotographyUnitField(firstValue(row,["unit"],""))}</label></div><label class="photography-deliverable-description"><span class="field-label-text">Description</span><textarea class="photo-deliverable-description-input" rows="2" placeholder="Describe the files or output the customer receives.">${esc(firstValue(row,["description"],""))}</textarea></label><div class="photography-deliverable-options service-choice-grid"><label class="switch-field"><input type="checkbox" class="photo-deliverable-included" ${firstValue(row,["is_included"],true) ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Included in base price</span></label><label class="switch-field"><input type="checkbox" class="photo-deliverable-addon" ${isAddon ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Available as optional add-on</span></label></div><label class="photo-deliverable-addon-price-field"${isAddon ? "" : " hidden"}><span class="field-label-text">Add-on Price</span><span class="input-with-unit currency-input"><span>₱</span><input type="number" class="photo-deliverable-addon-price" min="0" step="0.01" value="${esc(firstValue(row,["addon_price"],""))}"${isAddon ? " required aria-required=\"true\"" : ""}><span>PHP</span></span></label></article>`;
+  return `<article class="photography-deliverable-card service-record-card" data-photography-deliverable><input type="hidden" class="photo-deliverable-id" value="${esc(firstValue(row,["id"],""))}"><div class="photography-deliverable-header"><label><span class="field-label-text">Deliverable Name<span class="required-marker" aria-hidden="true">*</span></span><span class="sr-only"> required</span><input class="photo-deliverable-name" value="${esc(firstValue(row,["deliverable_name"],""))}" required aria-required="true"></label><label><span class="field-label-text">Status</span><select class="photo-deliverable-status"><option value="active"${firstValue(row,["status"],"active")==="active"?" selected":""}>Active</option><option value="inactive"${firstValue(row,["status"],"")==="inactive"?" selected":""}>Inactive</option></select></label><button type="button" class="row-action danger remove-deliverable-btn" data-remove-photo-deliverable aria-label="Remove deliverable ${esc(firstValue(row,["deliverable_name"],"deliverable"))}"><span class="material-symbols-rounded">delete</span>Remove</button></div><div class="photography-deliverable-details"><label><span class="field-label-text">Default Quantity</span><input type="number" class="photo-deliverable-quantity" min="0" placeholder="Example: 150" value="${esc(firstValue(row,["default_quantity"],""))}"></label><label><span class="field-label-text">Unit</span>${renderPhotographyUnitField(firstValue(row,["unit"],""))}</label></div><label class="photography-deliverable-description"><span class="field-label-text">Description</span><textarea class="photo-deliverable-description-input" rows="2" placeholder="Describe the files or output the customer receives.">${esc(firstValue(row,["description"],""))}</textarea></label><div class="photography-deliverable-options service-choice-grid"><label class="switch-field"><input type="checkbox" class="photo-deliverable-included" ${firstValue(row,["is_included"],true) ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Included in base price</span></label><label class="switch-field"><input type="checkbox" class="photo-deliverable-addon" ${isAddon ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Available as optional add-on</span></label></div><label class="photo-deliverable-addon-price-field"${isAddon ? "" : " hidden"}><span class="field-label-text">Add-on Price</span><span class="input-with-unit currency-input"><span>₱</span><input type="number" class="photo-deliverable-addon-price" min="0" step="0.01" value="${esc(firstValue(row,["addon_price"],""))}"${isAddon ? " required aria-required=\"true\"" : ""}><span>PHP</span></span></label></article>`;
 }
 
 function hostCodeFromName(value = "") {
@@ -3392,6 +3865,7 @@ function openServiceForm(service = null) {
           <label>Price Unit<select name="price_unit" required>${["per event", "per hour", "per pax", "per service", "per package", "per session", "fixed rate"].map(v => `<option value="${v}"${firstValue(service, ["price_unit"], "per event") === v ? " selected" : ""}>${v}</option>`).join("")}</select></label>
           <label>Status<select name="status" required>${["active", "inactive", "archived"].map(v => `<option value="${v}"${firstValue(service, ["status"], "active") === v ? " selected" : ""}>${v}</option>`).join("")}</select></label>
           <label class="switch-field"><input type="checkbox" name="is_customizable" ${String(firstValue(service, ["is_customizable"], "0")) === "1" || firstValue(service, ["is_customizable"], false) === true ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Customizable</span></label>
+          <label class="switch-field"><input type="checkbox" name="ai_builder_enabled" ${isEnabledFlag(firstValue(service, ["ai_builder_enabled"], 0)) ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Allow AI Builder Recommendation</span></label>
         </div>
       </section>
       ${renderPhotographyDetailsForm(service || {})}
@@ -3925,6 +4399,7 @@ async function saveService(event, id = "") {
   }
   const data = new FormData(form);
   data.set("is_customizable", form.elements.is_customizable?.checked ? "1" : "0");
+  data.set("ai_builder_enabled", form.elements.ai_builder_enabled?.checked ? "1" : "0");
   if (appState.serviceRemoveImage) data.set("remove_image", "1");
   const isCatering = normalizeAdminServiceCategory(data.get("category")) === "Catering";
   const priceText = String(data.get("price") || "").trim();
@@ -4117,6 +4592,13 @@ async function saveService(event, id = "") {
 function openInventoryView(id) {
   const item = findById(appState.data.inventory, id);
   if (!item) return showToast("Inventory item not found.", "error");
+  const isShop = isShopItem(item);
+  const priceUnit = firstValue(item, ["price_unit"], "per item");
+  const piecesPerPack = firstValue(item, ["pieces_per_pack"], null);
+  const setContents = firstValue(item, ["set_contents"], null);
+  const setComponents = asArray(firstValue(item, ["set_components"], []));
+  const isCompositeSet = !isShop && normalize(priceUnit) === "per set" && setComponents.length > 0;
+  const capacityPerSet = Number(firstValue(item, ["capacity_per_set"], 0));
   const rows = [
     ["Item Name", esc(firstValue(item, ["item_name", "name"], ""))],
     ["Category", esc(firstValue(item, ["category"], "—"))],
@@ -4124,8 +4606,22 @@ function openInventoryView(id) {
     ["Quantity / Stock", esc(formatCount(firstValue(item, ["quantity"], 0)))],
     ["Stock Status", badge(stockStatus(item))],
     ["Price", formatPeso(firstValue(item, ["price"], 0))],
-    ["Price Unit", esc(firstValue(item, ["price_unit"], "per item"))],
-    ["Item Type", esc(itemType(item))],
+    ["Price Unit", esc(priceUnit)],
+    ...(normalize(priceUnit) === "per pack"
+      ? [["Pieces per Pack", piecesPerPack == null ? "—" : `${formatCount(piecesPerPack)} pieces`]]
+      : []),
+    ...(normalize(priceUnit) === "per set"
+      ? (isCompositeSet
+        ? [
+            ["Guest Capacity per Set", Number.isFinite(capacityPerSet) && capacityPerSet > 0 ? `${formatCount(capacityPerSet)} guests` : "Not pax-based"],
+            ["Calculated Available Sets", formatCount(firstValue(item, ["calculated_set_quantity"], 0))]
+          ]
+        : [["Set Includes", setContents == null ? "—" : esc(setContents)]])
+      : []),
+    ["Base Item Type", isShop ? "Shop Item" : "Rental Item"],
+    ["Available as Event Add-on", boolLabel(firstValue(item, ["is_event_addon"], 0))],
+    ["AI Builder Enabled", boolLabel(firstValue(item, ["ai_builder_enabled"], 0))],
+    ["Visible to Customers", boolLabel(firstValue(item, ["is_visible"], 1))],
     ["Customizable", boolLabel(firstValue(item, ["is_customizable"], false))],
     ["Status", badge(firstValue(item, ["status"], "active"))],
     ["Created", esc(formatDate(firstValue(item, ["created_at"], "")))]
@@ -4134,35 +4630,239 @@ function openInventoryView(id) {
   const variantHtml = variants.length
     ? `<div class="management-list">${variants.map(v => `<div><strong>${esc([v.color, v.size].filter(Boolean).join(" / ") || "Variant")}</strong><small>Qty: ${formatCount(v.quantity)} | ${esc(v.status || "available")}</small></div>`).join("")}</div>`
     : `<p class="muted-text">No variants added.</p>`;
-  const isShop = isShopItem(item);
-  openManagementModal(isShop ? "Shop Product Details" : "Rental Asset Details", isShop ? "Review sale product stock, pricing, and variants." : "Review rental/event-use asset quantity, pricing, and availability.", `${imagePreview(firstValue(item, ["image"], ""))}${detailGrid(rows)}<section class="management-form-section"><h4>Variants</h4>${variantHtml}</section>`);
+  const componentHtml = isCompositeSet
+    ? `<section class="management-form-section"><h4>Components</h4><div class="management-list">${setComponents.map(component => `<div><strong>${esc(firstValue(component, ["component_item_name"], "Rental asset"))}</strong><small>Quantity per set: ${formatCount(firstValue(component, ["quantity_per_set"], 0))}</small></div>`).join("")}</div></section>`
+    : "";
+  openManagementModal(isShop ? "Shop Product Details" : "Rental Asset Details", isShop ? "Review sale product stock, pricing, and variants." : "Review rental/event-use asset quantity, pricing, and availability.", `${imagePreview(firstValue(item, ["image"], ""))}${detailGrid(rows)}${componentHtml}<section class="management-form-section"><h4>Variants</h4>${variantHtml}</section>`);
 }
 
-function inventoryTypeOptions(mode = "rental", selected = "") {
-  const options = mode === "shop"
-    ? [["for_sale", "For Sale"]]
-    : [["for_rent", "For Rent"], ["event_addon", "Event Add-on"]];
-  const current = normalize(selected || (mode === "shop" ? "for_sale" : "for_rent"));
-  return options.map(([value, label]) => `<option value="${value}"${current === value ? " selected" : ""}>${label}</option>`).join("");
+function inventoryCategoryOptions(categories, selected = "") {
+  return categories
+    .map(category => `<option value="${esc(category)}"${category === selected ? " selected" : ""}>${esc(category)}</option>`)
+    .join("");
+}
+
+function inventorySetComponentCandidates(parentId = "") {
+  return appState.data.inventory.filter(item => {
+    const id = Number(firstValue(item, ["id", "item_id"], 0));
+    const status = normalize(firstValue(item, ["status"], "available"));
+    const hasUsableStock = Number.isFinite(availableQty(item)) && availableQty(item) >= 0;
+    return id > 0
+      && id !== Number(parentId || 0)
+      && normalize(firstValue(item, ["item_type"], "")) === "for_rent"
+      && !["inactive", "deleted", "archived"].includes(status)
+      && normalize(firstValue(item, ["price_unit"], "")) !== "per set"
+      && asArray(firstValue(item, ["set_components"], [])).length === 0
+      && hasUsableStock;
+  });
+}
+
+function renderInventorySetComponentRow(component = {}, parentId = "") {
+  const selectedId = Number(firstValue(component, ["component_inventory_id", "id"], 0));
+  const savedName = firstValue(component, ["component_item_name", "item_name"], "Unavailable rental asset");
+  const candidates = inventorySetComponentCandidates(parentId);
+  const selectedExists = candidates.some(item => Number(firstValue(item, ["id", "item_id"], 0)) === selectedId);
+  const unavailableOption = selectedId && !selectedExists
+    ? `<option value="${selectedId}" selected>${esc(savedName)} (Unavailable)</option>`
+    : "";
+  const options = candidates.map(item => {
+    const id = Number(firstValue(item, ["id", "item_id"], 0));
+    const name = firstValue(item, ["item_name", "name"], "Rental asset");
+    return `<option value="${id}"${id === selectedId ? " selected" : ""}>${esc(name)} — ${formatCount(availableQty(item))} available</option>`;
+  }).join("");
+
+  return `<article class="inventory-set-component-row" data-inventory-set-component-row>
+    <label>Component Rental Asset*<select data-set-component-id required><option value="">Select a rental asset</option>${unavailableOption}${options}</select></label>
+    <label>Quantity per Set*<input type="number" data-set-component-quantity min="1" max="100000" step="1" inputmode="numeric" required value="${esc(firstValue(component, ["quantity_per_set"], 1))}"></label>
+    <div class="inventory-component-preview" data-set-component-preview>Choose a component to view availability.</div>
+    <button type="button" class="row-action danger" data-remove-set-component><span class="material-symbols-rounded" aria-hidden="true">delete</span>Remove</button>
+  </article>`;
+}
+
+function refreshInventorySetComponentAvailability(formRoot = document.getElementById("inventoryForm")) {
+  const rows = $all("[data-inventory-set-component-row]", formRoot);
+  const selectedIds = rows.map(row => Number(row.querySelector("[data-set-component-id]")?.value || 0)).filter(Boolean);
+  const duplicateIds = new Set(selectedIds.filter((id, index) => selectedIds.indexOf(id) !== index));
+  const candidateMap = new Map(inventorySetComponentCandidates(formRoot?.dataset?.inventoryId).map(item => [Number(firstValue(item, ["id", "item_id"], 0)), item]));
+  const supportedSetCounts = [];
+
+  rows.forEach(row => {
+    const select = row.querySelector("[data-set-component-id]");
+    const quantityInput = row.querySelector("[data-set-component-quantity]");
+    const preview = row.querySelector("[data-set-component-preview]");
+    const selectedId = Number(select?.value || 0);
+    const quantityPerSet = Number(quantityInput?.value || 0);
+    row.classList.toggle("is-duplicate", duplicateIds.has(selectedId));
+
+    Array.from(select?.options || []).forEach(option => {
+      const optionId = Number(option.value || 0);
+      option.disabled = optionId > 0 && optionId !== selectedId && selectedIds.includes(optionId);
+    });
+
+    const item = candidateMap.get(selectedId);
+    if (!item || !Number.isInteger(quantityPerSet) || quantityPerSet < 1) {
+      if (preview) preview.textContent = selectedId ? "Enter a valid quantity per set." : "Choose a component to view availability.";
+      return;
+    }
+
+    const available = Math.max(0, Math.floor(availableQty(item)));
+    const supports = Math.floor(available / quantityPerSet);
+    supportedSetCounts.push(supports);
+    if (preview) preview.textContent = `Available stock: ${formatCount(available)} · Required per set: ${formatCount(quantityPerSet)} · Supports: ${formatCount(supports)} sets`;
+  });
+
+  const calculated = rows.length >= 2
+    && supportedSetCounts.length === rows.length
+    && duplicateIds.size === 0
+      ? Math.min(...supportedSetCounts)
+      : 0;
+  const quantityInput = formRoot?.elements?.quantity;
+  const output = formRoot?.querySelector("[data-calculated-set-availability]");
+  if (quantityInput) quantityInput.value = String(calculated);
+  if (output) output.textContent = `${formatCount(calculated)} complete sets`;
+  return { rows, selectedIds, duplicateIds, calculated };
+}
+
+function addInventorySetComponentRow(formRoot = document.getElementById("inventoryForm"), component = {}) {
+  const container = formRoot?.querySelector("[data-inventory-set-components]");
+  if (!container) return;
+  container.insertAdjacentHTML("beforeend", renderInventorySetComponentRow(component, formRoot.dataset.inventoryId));
+  sanitizeWholeNumberInput(container.lastElementChild?.querySelector("[data-set-component-quantity]"), 100000, 6);
+  refreshInventorySetComponentAvailability(formRoot);
+}
+
+function syncInventoryCustomCategory(formRoot = document.getElementById("inventoryForm"), focusCustom = false) {
+  const categoryChoice = formRoot?.elements?.category_choice;
+  const categoryCustom = formRoot?.elements?.category_custom;
+  const customWrap = formRoot?.querySelector("[data-inventory-custom-category-wrap]");
+  if (!categoryChoice || !categoryCustom || !customWrap) return;
+
+  const customSelected = categoryChoice.value === "__custom__";
+  customWrap.hidden = !customSelected;
+  categoryCustom.required = customSelected;
+  if (customSelected && focusCustom) categoryCustom.focus();
+}
+
+function syncInventoryUnitDetails(formRoot = document.getElementById("inventoryForm")) {
+  const priceUnit = formRoot?.elements?.price_unit;
+  const piecesPerPack = formRoot?.elements?.pieces_per_pack;
+  const setContents = formRoot?.elements?.set_contents;
+  const packWrap = formRoot?.querySelector("[data-inventory-pack-size-wrap]");
+  const setWrap = formRoot?.querySelector("[data-inventory-set-contents-wrap]");
+  const compositeSection = formRoot?.querySelector("[data-inventory-composite-set-section]");
+  const componentsContainer = formRoot?.querySelector("[data-inventory-set-components]");
+  const capacityPerSet = formRoot?.elements?.capacity_per_set;
+  const quantityNote = formRoot?.querySelector("[data-inventory-unit-quantity-note]");
+  const quantityLabel = formRoot?.querySelector("[data-inventory-quantity-label]");
+  const quantityInput = formRoot?.elements?.quantity;
+  if (!priceUnit || !piecesPerPack || !setContents || !packWrap || !setWrap || !compositeSection) return;
+
+  const normalizedUnit = normalize(priceUnit.value);
+  const isRental = normalize(formRoot.elements?.item_type?.value) === "for_rent";
+  const usesPacks = normalizedUnit === "per pack";
+  const usesSets = normalizedUnit === "per set";
+  const usesCompositeSet = isRental && usesSets;
+  packWrap.hidden = !usesPacks;
+  setWrap.hidden = !usesSets || isRental;
+  compositeSection.hidden = !usesCompositeSet;
+  piecesPerPack.required = usesPacks;
+  setContents.required = usesSets && !isRental;
+  if (!usesPacks) piecesPerPack.value = "";
+  if (!usesSets || isRental) setContents.value = "";
+
+  if (usesCompositeSet) {
+    if (componentsContainer && !componentsContainer.children.length) {
+      addInventorySetComponentRow(formRoot);
+      addInventorySetComponentRow(formRoot);
+    }
+    if (quantityInput) {
+      quantityInput.readOnly = true;
+      quantityInput.setAttribute("aria-readonly", "true");
+    }
+    if (quantityLabel) quantityLabel.textContent = "Available Sets";
+    refreshInventorySetComponentAvailability(formRoot);
+  } else {
+    if (componentsContainer) componentsContainer.innerHTML = "";
+    if (capacityPerSet) capacityPerSet.value = "";
+    if (quantityInput) {
+      quantityInput.readOnly = false;
+      quantityInput.removeAttribute("aria-readonly");
+    }
+    if (quantityLabel) quantityLabel.textContent = "Quantity";
+  }
+
+  if (quantityNote) {
+    quantityNote.textContent = usesPacks
+      ? "Quantity means the number of complete packs currently in stock."
+      : usesCompositeSet
+        ? "Calculated automatically from the available stock of the selected components."
+        : usesSets
+        ? "Quantity means the number of complete sets currently in stock."
+        : "Quantity unit guidance";
+    quantityNote.classList.toggle("is-visible", usesPacks || usesSets);
+    quantityNote.setAttribute("aria-hidden", usesPacks || usesSets ? "false" : "true");
+  }
 }
 
 function openInventoryForm(item = null, mode = "rental") {
   const isEdit = Boolean(item);
   const isShop = mode === "shop" || normalize(firstValue(item, ["item_type"], "")) === "for_sale";
+  const baseItemType = isShop ? "for_sale" : "for_rent";
+  const baseItemLabel = isShop ? "Shop Item" : "Rental Item";
+  const baseItemDescription = isShop
+    ? "This item is purchased and is not returned."
+    : "This item is reserved for an event and returned afterward.";
+  const eventAddonEnabled = isEnabledFlag(firstValue(item, ["is_event_addon"], 0));
+  const aiBuilderEnabled = isEnabledFlag(firstValue(item, ["ai_builder_enabled"], 0));
+  const customerVisible = isEnabledFlag(firstValue(item, ["is_visible"], 1), true);
+  const categories = isShop ? SHOP_PRODUCT_CATEGORIES : RENTAL_ASSET_CATEGORIES;
+  const savedCategory = String(firstValue(item, ["category"], "") || "").trim();
+  const matchedCategory = categories.find(category => normalize(category) === normalize(savedCategory)) || "";
+  const categoryChoice = matchedCategory || (savedCategory ? "__custom__" : "");
+  const customCategory = categoryChoice === "__custom__" ? savedCategory : "";
+  const savedPriceUnit = firstValue(item, ["price_unit"], "per item");
+  const usesPacks = normalize(savedPriceUnit) === "per pack";
+  const usesSets = normalize(savedPriceUnit) === "per set";
+  const usesCompositeSet = !isShop && usesSets;
+  const savedSetContents = usesSets && isShop ? firstValue(item, ["set_contents"], "") : "";
+  const itemId = firstValue(item, ["id", "item_id"], "");
+  const savedSetComponents = asArray(firstValue(item, ["set_components"], []));
+  const initialSetComponents = usesCompositeSet
+    ? (savedSetComponents.length ? savedSetComponents : [{}, {}])
+    : [];
   appState.inventoryRemoveImage = false;
   const body = `
-    <form id="inventoryForm" class="management-form">
+    <form id="inventoryForm" class="management-form" data-inventory-id="${esc(itemId)}">
       <section class="management-form-section"><h4>${isEdit ? "Edit" : "Add"} ${isShop ? "Shop Item" : "Rental Asset"}</h4>
-        <div class="management-form-grid">
-          <label>${isShop ? "Product Name" : "Asset Name"}<input name="item_name" required value="${esc(firstValue(item, ["item_name", "name"], ""))}"></label>
-          <label>Category<input name="category" required value="${esc(firstValue(item, ["category"], ""))}"></label>
-          <label class="wide">Description<textarea name="description" rows="3">${esc(firstValue(item, ["description"], ""))}</textarea></label>
-          <label>Quantity<input type="text" id="inventoryQuantity" name="quantity" inputmode="numeric" maxlength="6" required value="${esc(firstValue(item, ["quantity"], ""))}"></label>
+        <div class="inventory-top-grid">
+          <label class="inventory-name-field">${isShop ? "Product Name" : "Asset Name"}<input name="item_name" required value="${esc(firstValue(item, ["item_name", "name"], ""))}"></label>
+          <div class="inventory-category-column"><label class="inventory-category-field">Category<select name="category_choice" required><option value=""${categoryChoice ? "" : " selected"}>Select a category</option>${inventoryCategoryOptions(categories, matchedCategory)}<option value="__custom__"${categoryChoice === "__custom__" ? " selected" : ""}>Custom</option></select></label><div class="inventory-custom-category-row" data-inventory-custom-category-wrap${categoryChoice === "__custom__" ? "" : " hidden"}><label>Custom Category*<input name="category_custom" maxlength="100" value="${esc(customCategory)}"></label></div></div>
+        </div>
+        <label class="inventory-description-field">Description<textarea name="description" rows="3">${esc(firstValue(item, ["description"], ""))}</textarea></label>
+        <div class="inventory-pricing-grid">
+          <div class="inventory-quantity-field"><label><span data-inventory-quantity-label>${usesCompositeSet ? "Available Sets" : "Quantity"}</span><input type="text" id="inventoryQuantity" name="quantity" inputmode="numeric" maxlength="6" required value="${esc(firstValue(item, ["calculated_set_quantity", "quantity"], ""))}"${usesCompositeSet ? " readonly aria-readonly=\"true\"" : ""}></label><small class="inventory-unit-quantity-note${usesPacks || usesSets ? " is-visible" : ""}" data-inventory-unit-quantity-note aria-hidden="${usesPacks || usesSets ? "false" : "true"}">${usesPacks ? "Quantity means the number of complete packs currently in stock." : usesCompositeSet ? "Calculated automatically from the available stock of the selected components." : usesSets ? "Quantity means the number of complete sets currently in stock." : "Quantity unit guidance"}</small></div>
           <label>Price<input type="text" id="inventoryPrice" name="price" inputmode="decimal" maxlength="9" required value="${esc(firstValue(item, ["price"], ""))}"></label>
-          <label>Price Unit<select name="price_unit">${["per item", "per piece", "per set", "per rental", "per event", "per hour", "per pack", "per box"].map(v => `<option value="${v}"${firstValue(item, ["price_unit"], "per item") === v ? " selected" : ""}>${v}</option>`).join("")}</select></label>
-          <label>Item Type<select name="item_type" required>${inventoryTypeOptions(isShop ? "shop" : "rental", firstValue(item, ["item_type"], ""))}</select></label>
-          <label>Status<select name="status">${["active", "inactive", "low_stock", "out_of_stock", "archived"].map(v => `<option value="${v}"${firstValue(item, ["status"], "active") === v ? " selected" : ""}>${v.replaceAll("_", " ")}</option>`).join("")}</select></label>
+          <div class="inventory-price-unit-stack"><label>Price Unit<select name="price_unit">${["per item", "per piece", "per set", "per rental", "per event", "per hour", "per pack", "per box"].map(v => `<option value="${v}"${normalize(savedPriceUnit) === v ? " selected" : ""}>${v}</option>`).join("")}</select></label><label class="inventory-nested-field" data-inventory-pack-size-wrap${usesPacks ? "" : " hidden"}>Pieces per Pack*<input type="number" name="pieces_per_pack" min="1" max="100000" step="1" inputmode="numeric" placeholder="Example: 12" value="${usesPacks ? esc(firstValue(item, ["pieces_per_pack"], "")) : ""}"><small>Enter the number of individual pieces contained in one pack.</small></label><label class="inventory-nested-field" data-inventory-set-contents-wrap${usesSets && isShop ? "" : " hidden"}>Set Includes*<input type="text" name="set_contents" maxlength="255" placeholder="Example: 1 table + 4 chairs" value="${esc(savedSetContents)}"><small>Describe everything included in one complete set.</small></label></div>
+        </div>
+        <section class="inventory-composite-set-section" data-inventory-composite-set-section${usesCompositeSet ? "" : " hidden"}>
+          <div class="inventory-composite-heading"><div><h5>Set Components and Capacity</h5><p>Build one complete rental set from separate Rental Asset stock records.</p></div><button type="button" class="row-action" data-add-set-component><span class="material-symbols-rounded" aria-hidden="true">add</span>Add Component</button></div>
+          <label class="inventory-capacity-field">Guest Capacity per Set (Optional)<input type="number" name="capacity_per_set" min="1" max="100000" step="1" inputmode="numeric" placeholder="Example: 4" value="${usesCompositeSet ? esc(firstValue(item, ["capacity_per_set"], "")) : ""}"><small>Enter the number of guests one complete set can accommodate. Leave this blank for decoration, equipment, souvenir, or other sets that are not based on guest capacity.</small></label>
+          <div class="inventory-set-components" data-inventory-set-components>${initialSetComponents.map(component => renderInventorySetComponentRow(component, itemId)).join("")}</div>
+          <div class="inventory-calculated-sets"><span>Calculated Available Sets</span><strong data-calculated-set-availability>${formatCount(firstValue(item, ["calculated_set_quantity"], 0))} complete sets</strong></div>
+          <p class="inventory-composite-stock-note"><span class="material-symbols-rounded" aria-hidden="true">info</span>Component stock remains separate. This preview does not reserve or mutate inventory.</p>
+        </section>
+        <div class="management-form-grid inventory-classification-grid">
+          <input type="hidden" name="item_type" value="${baseItemType}">
+          <div class="inventory-classification-field"><span>Base Item Type</span><strong><span class="material-symbols-rounded" aria-hidden="true">${isShop ? "shopping_bag" : "event_seat"}</span>${baseItemLabel}</strong><small>${baseItemDescription}</small></div>
+          <p class="inventory-stock-status-note"><span class="material-symbols-rounded" aria-hidden="true">inventory_2</span>Stock status is calculated automatically from the available quantity.</p>
           <label class="switch-field"><input type="checkbox" name="is_customizable" ${String(firstValue(item, ["is_customizable"], "0")) === "1" || firstValue(item, ["is_customizable"], false) === true ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Customizable</span></label>
+        </div>
+      </section>
+      <section class="management-form-section inventory-availability-section"><h4>Availability and Recommendations</h4><p class="form-help">Control where this item can appear without changing whether it is rented or sold.</p>
+        <div class="inventory-setting-list">
+          <label class="switch-field inventory-setting-row"><input type="checkbox" name="is_event_addon" ${eventAddonEnabled ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="inventory-switch-copy"><span class="switch-label">Available as an event add-on</span><small>Allow this rental or shop item to be included in event packages and booking add-ons.</small></span></label>
+          <label class="switch-field inventory-setting-row"><input type="checkbox" name="ai_builder_enabled" ${aiBuilderEnabled ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="inventory-switch-copy"><span class="switch-label">Allow AI Builder recommendation</span><small>Allow the Custom Package Builder to recommend this item when it matches the customer's preferences.</small></span></label>
+          <label class="switch-field inventory-setting-row"><input type="checkbox" name="is_visible" ${customerVisible ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="inventory-switch-copy"><span class="switch-label">Visible to customers</span><small>Show this item in the appropriate customer catalogue.</small></span></label>
         </div>
       </section>
       <section class="management-form-section"><h4>${isShop ? "Product Image" : "Asset Image"}</h4>
@@ -4172,7 +4872,6 @@ function openInventoryForm(item = null, mode = "rental") {
         <button type="button" class="row-action danger" id="inventoryRemoveImage">Remove Image</button>
       </section>
     </form>`;
-  const itemId = firstValue(item, ["id", "item_id"], "");
   const footer = `
     <div class="modal-footer-left">${isEdit ? `<button type="button" class="btn-primary danger" id="inventoryDeleteModalBtn">Delete Item</button>` : ""}</div>
     <div class="modal-footer-actions">
@@ -4182,6 +4881,30 @@ function openInventoryForm(item = null, mode = "rental") {
   openManagementModal(isEdit ? `Edit ${isShop ? "Shop Product" : "Rental Asset"}` : `Add ${isShop ? "Shop Product" : "Rental Asset"}`, isShop ? "Manage sale products, variants, pricing, and stock." : "Add an item used for rental or event setup only.", body, footer);
   sanitizeNonNegativeWholeNumberInput(document.getElementById("inventoryQuantity"), 999999, 6);
   sanitizeMoneyInput(document.getElementById("inventoryPrice"));
+  const inventoryForm = document.getElementById("inventoryForm");
+  sanitizeWholeNumberInput(inventoryForm?.elements?.pieces_per_pack, 100000, 6);
+  sanitizeWholeNumberInput(inventoryForm?.elements?.capacity_per_set, 100000, 6);
+  $all("[data-set-component-quantity]", inventoryForm).forEach(input => sanitizeWholeNumberInput(input, 100000, 6));
+  inventoryForm?.elements?.category_choice?.addEventListener("change", () => syncInventoryCustomCategory(inventoryForm, true));
+  inventoryForm?.elements?.price_unit?.addEventListener("change", () => {
+    syncInventoryUnitDetails(inventoryForm);
+  });
+  inventoryForm?.addEventListener("click", event => {
+    if (event.target.closest("[data-add-set-component]")) addInventorySetComponentRow(inventoryForm);
+    const removeButton = event.target.closest("[data-remove-set-component]");
+    if (removeButton) {
+      removeButton.closest("[data-inventory-set-component-row]")?.remove();
+      refreshInventorySetComponentAvailability(inventoryForm);
+    }
+  });
+  inventoryForm?.addEventListener("input", event => {
+    if (event.target.matches("[data-set-component-quantity]")) refreshInventorySetComponentAvailability(inventoryForm);
+  });
+  inventoryForm?.addEventListener("change", event => {
+    if (event.target.matches("[data-set-component-id]")) refreshInventorySetComponentAvailability(inventoryForm);
+  });
+  syncInventoryCustomCategory(inventoryForm);
+  syncInventoryUnitDetails(inventoryForm);
   $("#inventoryImageInput")?.addEventListener("change", event => {
     const file = event.target.files?.[0];
     appState.inventoryRemoveImage = false;
@@ -4223,7 +4946,82 @@ async function saveInventory(event, id = "") {
   event.preventDefault();
   const form = event.target;
   const data = new FormData(form);
+  const categoryChoice = String(form.elements.category_choice?.value || "").trim();
+  const categoryCustom = String(form.elements.category_custom?.value || "").trim();
+  const finalCategory = categoryChoice === "__custom__" ? categoryCustom : categoryChoice;
+  if (!finalCategory) return showToast("Select or enter a category.", "error");
+  if (finalCategory.length > 100) return showToast("Category must not exceed 100 characters.", "error");
+  data.set("category", finalCategory);
+  data.delete("category_choice");
+  data.delete("category_custom");
+
+  const isShopForm = appState.currentPage === "shop-items";
+  data.set("item_type", isShopForm ? "for_sale" : "for_rent");
+  data.set("management_context", isShopForm ? "shop_products" : "rental_assets");
+  const priceUnit = String(form.elements.price_unit?.value || "").trim().toLowerCase();
+  const isCompositeRentalSet = !isShopForm && priceUnit === "per set";
+  const piecesPerPack = String(form.elements.pieces_per_pack?.value || "").trim();
+  const setContents = String(form.elements.set_contents?.value || "").trim();
+  if (priceUnit === "per pack") {
+    if (!/^\d+$/.test(piecesPerPack) || Number(piecesPerPack) < 1 || Number(piecesPerPack) > 100000) {
+      return showToast("Enter how many pieces are included in each pack.", "error");
+    }
+    data.set("pieces_per_pack", String(Number(piecesPerPack)));
+    data.set("set_contents", "");
+  } else if (priceUnit === "per set" && isShopForm) {
+    if (!setContents) return showToast("Describe what is included in one complete set.", "error");
+    if (setContents.length > 255) return showToast("Set Includes must not exceed 255 characters.", "error");
+    data.set("pieces_per_pack", "");
+    data.set("set_contents", setContents);
+  } else {
+    data.set("pieces_per_pack", "");
+    data.set("set_contents", "");
+  }
+
+  if (isCompositeRentalSet) {
+    const capacityText = String(form.elements.capacity_per_set?.value || "").trim();
+    if (capacityText && (!/^\d+$/.test(capacityText) || Number(capacityText) < 1 || Number(capacityText) > 100000)) {
+      return showToast("Guest Capacity per Set must be a positive whole number.", "error");
+    }
+
+    const availability = refreshInventorySetComponentAvailability(form);
+    if (availability.rows.length < 2) {
+      return showToast("Add at least two rental components to create a complete set.", "error");
+    }
+    if (availability.duplicateIds.size) {
+      return showToast("Each component can only be added once. Increase its Quantity per Set instead.", "error");
+    }
+
+    const candidates = new Set(inventorySetComponentCandidates(id).map(item => Number(firstValue(item, ["id", "item_id"], 0))));
+    const components = availability.rows.map(row => ({
+      component_inventory_id: Number(row.querySelector("[data-set-component-id]")?.value || 0),
+      quantity_per_set: Number(row.querySelector("[data-set-component-quantity]")?.value || 0)
+    }));
+    const invalidRow = availability.rows.find((row, index) => {
+      const component = components[index];
+      const invalid = !Number.isInteger(component.component_inventory_id)
+        || component.component_inventory_id <= 0
+        || component.component_inventory_id === Number(id || 0)
+        || !candidates.has(component.component_inventory_id)
+        || !Number.isInteger(component.quantity_per_set)
+        || component.quantity_per_set < 1
+        || component.quantity_per_set > 100000;
+      row.classList.toggle("is-invalid", invalid);
+      return invalid;
+    });
+    if (invalidRow) return showToast("Select a valid Rental Asset and quantity for every set component.", "error");
+
+    data.set("capacity_per_set", capacityText ? String(Number(capacityText)) : "");
+    data.set("set_components_json", JSON.stringify(components));
+    data.set("quantity", String(availability.calculated));
+  } else {
+    data.set("capacity_per_set", "");
+    data.set("set_components_json", "");
+  }
   data.set("is_customizable", form.elements.is_customizable?.checked ? "1" : "0");
+  data.set("is_event_addon", form.elements.is_event_addon?.checked ? "1" : "0");
+  data.set("is_visible", form.elements.is_visible?.checked ? "1" : "0");
+  data.set("ai_builder_enabled", form.elements.ai_builder_enabled?.checked ? "1" : "0");
   if (appState.inventoryRemoveImage) data.set("remove_image", "1");
   const quantityText = String(data.get("quantity") || "").trim();
   const priceText = String(data.get("price") || "").trim();
@@ -4232,16 +5030,6 @@ async function saveInventory(event, id = "") {
   if (Number(data.get("quantity") || 0) < 0) return showToast("Quantity cannot be negative.", "error");
   const price = Number(data.get("price") || 0);
   if (price < 0 || price > 999999) return showToast("Price must be between 0 and 999,999 only.", "error");
-  const itemType = normalize(data.get("item_type"));
-  if (appState.currentPage === "shop-items") {
-    data.set("item_type", "for_sale");
-    data.set("management_context", "shop_products");
-  } else if (!["for_rent", "event_addon"].includes(itemType)) {
-    data.set("item_type", "for_rent");
-    data.set("management_context", "rental_assets");
-  } else {
-    data.set("management_context", "rental_assets");
-  }
   try {
     await fetchJson(id ? `/api/inventory/${encodeURIComponent(id)}` : API.inventory, { method: id ? "PUT" : "POST", body: data });
     showToast(id ? "Inventory record updated successfully." : "Inventory record added successfully.", "success");
@@ -4389,6 +5177,14 @@ function resetFilters(prefix) {
     if (el) el.value = "";
   });
   if (prefix === "request") appState.activeRequestGroup = "";
+  if (prefix === "booking") {
+    appState.activeBookingStatus = "";
+    updateBookingTabs("");
+  }
+  if (prefix === "txn") {
+    appState.activeTransactionTab = "all";
+    updateTransactionTabs();
+  }
 }
 
 function renderCurrentPage() {
@@ -4580,15 +5376,48 @@ async function loadPackages() {
 }
 
 function isServiceItem(item) {
-  const type = normalize(firstValue(item, ["type", "item_type", "inventory_type", "category_type"]));
-  const category = normalizeAdminServiceCategory(firstValue(item, ["category", "cat", "service_category"])).toLowerCase();
-  return type === "service" || type === "event_service" || SERVICE_CATEGORIES.has(category);
+  const type = normalize(
+    firstValue(
+      item,
+      ["type", "item_type", "inventory_type", "category_type"]
+    )
+  );
+
+  if (["for_sale", "for_rent", "event_addon"].includes(type)) {
+    return false;
+  }
+
+  const category = normalizeAdminServiceCategory(
+    firstValue(item, ["category", "cat", "service_category"])
+  ).toLowerCase();
+
+  return (
+    type === "service" ||
+    type === "event_service" ||
+    SERVICE_CATEGORIES.has(category)
+  );
 }
 
 function isPhysicalItem(item) {
-  const type = normalize(firstValue(item, ["type", "item_type", "inventory_type", "category_type"]));
-  const category = normalizeAdminServiceCategory(firstValue(item, ["category", "cat", "service_category"])).toLowerCase();
-  if (type === "service" || type === "event_service") return false;
+  const type = normalize(
+    firstValue(
+      item,
+      ["type", "item_type", "inventory_type", "category_type"]
+    )
+  );
+
+  if (["for_sale", "for_rent", "event_addon"].includes(type)) {
+    return true;
+  }
+
+  if (type === "service" || type === "event_service") {
+    return false;
+  }
+
+  const category = normalizeAdminServiceCategory(
+    firstValue(item, ["category", "cat", "service_category"])
+  ).toLowerCase();
+
   return !PHYSICAL_SERVICE_EXCLUDES.has(category);
 }
 
@@ -4613,11 +5442,11 @@ async function loadCustomers() {
 
 function transactionQueryString() {
   const params = new URLSearchParams();
-  const dateRange = $("#txnDateFilter")?.value || "";
+  const dateRange = String($("#txnDateFilter")?.value || "").trim();
   const type = $("#txnTypeFilter")?.value || "";
   const source = $("#txnSourceFilter")?.value || "";
   const status = $("#txnStatusFilter")?.value || "";
-  const search = $("#txnSearch")?.value || "";
+  const search = String($("#txnSearch")?.value || "").trim().replace(/\s+/g, " ");
 
   if (dateRange) params.set("date_range", dateRange);
   if (type) params.set("payment_type", type);
@@ -4637,12 +5466,17 @@ function transactionSummaryUrl() {
   return transactionUrl(API.transactionCollections);
 }
 
+let transactionLoadSequence = 0;
+
 async function loadTransactions() {
+  const requestSequence = ++transactionLoadSequence;
   const [salesData, collectionsData, orderData] = await Promise.all([
     fetchFirstAvailable([transactionUrl(API.adminSales)], {}),
     fetchFirstAvailable([transactionSummaryUrl()], null),
     fetchFirstAvailable([transactionUrl(API.adminSalesOrders)], {}),
   ]);
+
+  if (requestSequence !== transactionLoadSequence) return appState.data.transactions;
 
   appState.data.transactions = asArray(salesData?.transactions || salesData);
   appState.data.monthlyCollections = collectionsData;
@@ -4669,11 +5503,2907 @@ async function loadRequests() {
   return appState.data.requests;
 }
 
+function formatAiUsageCost(
+  value
+) {
+  const amount =
+    Number(value);
+
+  if (!Number.isFinite(amount)) {
+    return "$0.000000";
+  }
+
+  return amount.toLocaleString(
+    "en-US",
+    {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 6,
+      maximumFractionDigits: 6
+    }
+  );
+}
+
+function formatAiUsageDuration(
+  value
+) {
+  const milliseconds =
+    Math.max(
+      0,
+      Number(value) || 0
+    );
+
+  if (milliseconds < 1000) {
+    return `${Math.round(
+      milliseconds
+    ).toLocaleString("en-PH")} ms`;
+  }
+
+  const seconds =
+    milliseconds / 1000;
+
+  if (seconds < 60) {
+    return `${seconds.toLocaleString(
+      "en-PH",
+      {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1
+      }
+    )} sec`;
+  }
+
+  const minutes =
+    seconds / 60;
+
+  return `${minutes.toLocaleString(
+    "en-PH",
+    {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1
+    }
+  )} min`;
+}
+
+function formatAiUsageFeature(
+  value
+) {
+  const labels = {
+    ai_business_insights:
+      "AI Business Insights",
+
+    customer_party_assistant:
+      "Customer Party Assistant",
+
+    ai_workspace:
+      "AI Workspace",
+
+    budget_estimator:
+      "Budget Estimator",
+
+    openai_request:
+      "General OpenAI Request"
+  };
+
+  const normalized =
+    normalize(value);
+
+  return (
+    labels[normalized] ||
+    String(value || "Unknown feature")
+      .replaceAll("_", " ")
+      .replace(/\b\w/g, character =>
+        character.toUpperCase()
+      )
+  );
+}
+
+function formatAiUsageDateTime(
+  value
+) {
+  const date =
+    toDate(value);
+
+  if (!date) {
+    return "—";
+  }
+
+  return `${formatDate(date)} ${formatTime(
+    date
+  )}`;
+}
+
+function renderAiUsageBreakdown(
+  items,
+  {
+    hostId,
+    type
+  }
+) {
+  const host =
+    document.getElementById(hostId);
+
+  if (!host) {
+    return;
+  }
+
+  const rows =
+    asArray(items);
+
+  if (!rows.length) {
+    host.innerHTML = `
+      <div class="ai-usage-empty">
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          ${type === "model"
+            ? "deployed_code"
+            : "category"}
+        </span>
+
+        <div>
+          <strong>
+            No ${esc(type)} usage recorded
+          </strong>
+
+          <p>
+            New OpenAI requests will be grouped
+            here.
+          </p>
+        </div>
+      </div>
+    `;
+
+    return;
+  }
+
+  host.innerHTML =
+    rows
+      .map(item => {
+        const label =
+          type === "model"
+            ? item.model ||
+              "Unknown model"
+            : formatAiUsageFeature(
+                item.feature
+              );
+
+        return `
+          <article
+            class="ai-usage-breakdown-item"
+          >
+            <div
+              class="ai-usage-breakdown-head"
+            >
+              <div>
+                <strong>
+                  ${esc(label)}
+                </strong>
+
+                <small>
+                  ${formatCount(
+                    item.requestCount
+                  )}
+                  actual request(s)
+                </small>
+              </div>
+
+              <span>
+                ${esc(
+                  formatAiUsageCost(
+                    item.estimatedCostUsd
+                  )
+                )}
+              </span>
+            </div>
+
+            <div
+              class="ai-usage-breakdown-metrics"
+            >
+              <div>
+                <span>Successful</span>
+
+                <strong>
+                  ${formatCount(
+                    item.successfulRequests
+                  )}
+                </strong>
+              </div>
+
+              <div>
+                <span>Failed</span>
+
+                <strong>
+                  ${formatCount(
+                    item.failedRequests
+                  )}
+                </strong>
+              </div>
+
+              <div>
+                <span>Tokens</span>
+
+                <strong>
+                  ${formatCount(
+                    item.totalTokens
+                  )}
+                </strong>
+              </div>
+
+              <div>
+                <span>Average Time</span>
+
+                <strong>
+                  ${esc(
+                    formatAiUsageDuration(
+                      item.averageDurationMs
+                    )
+                  )}
+                </strong>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+}
+
+function renderAiUsageTrend(
+  rows
+) {
+  const data =
+    asArray(rows);
+
+  const empty =
+    document.getElementById(
+      "aiUsageTrendEmpty"
+    );
+
+  const canvas =
+    document.getElementById(
+      "aiUsageTrendChart"
+    );
+
+  if (!data.length) {
+    destroyChart(
+      "aiUsageTrendChart"
+    );
+
+    empty?.classList.remove(
+      "is-hidden"
+    );
+
+    if (canvas) {
+      canvas.hidden = true;
+    }
+
+    return;
+  }
+
+  empty?.classList.add(
+    "is-hidden"
+  );
+
+  if (canvas) {
+    canvas.hidden = false;
+  }
+
+  const labels =
+    data.map(row =>
+      formatDate(row.date)
+    );
+
+  createLineChart(
+    "aiUsageTrendChart",
+    labels,
+    [
+      {
+        label:
+          "Actual OpenAI Requests",
+
+        data:
+          data.map(row =>
+            Number(
+              row.requestCount || 0
+            )
+          ),
+
+        borderColor:
+          "#168cff",
+
+        backgroundColor:
+          "rgba(22, 140, 255, 0.12)",
+
+        tension: 0.3,
+        fill: false,
+        yAxisID: "y"
+      },
+
+      {
+        label:
+          "Cached Analysis Reuse",
+
+        data:
+          data.map(row =>
+            Number(
+              row.cachedAnalysisReuses ||
+              0
+            )
+          ),
+
+        borderColor:
+          "#8a3ffc",
+
+        backgroundColor:
+          "rgba(138, 63, 252, 0.12)",
+
+        tension: 0.3,
+        fill: false,
+        yAxisID: "y"
+      },
+
+      {
+        label:
+          "Estimated Cost (USD)",
+
+        data:
+          data.map(row =>
+            Number(
+              row.estimatedCostUsd || 0
+            )
+          ),
+
+        borderColor:
+          "#29df75",
+
+        backgroundColor:
+          "rgba(41, 223, 117, 0.10)",
+
+        borderDash: [6, 5],
+        tension: 0.3,
+        fill: false,
+        yAxisID: "yCost"
+      }
+    ],
+    {
+      tooltip: {
+        callbacks: {
+          label: context => {
+            if (
+              context.dataset.yAxisID ===
+              "yCost"
+            ) {
+              return (
+                `${context.dataset.label}: ` +
+                formatAiUsageCost(
+                  context.raw
+                )
+              );
+            }
+
+            return (
+              `${context.dataset.label}: ` +
+              formatCount(
+                context.raw
+              )
+            );
+          }
+        }
+      },
+
+      scales: {
+        x: {
+          grid: {
+            display: false
+          }
+        },
+
+        y: {
+          beginAtZero: true,
+          position: "left",
+
+          ticks: {
+            precision: 0
+          },
+
+          grid: {
+            color:
+              "rgba(151,174,209,.13)"
+          }
+        },
+
+        yCost: {
+          beginAtZero: true,
+          position: "right",
+
+          grid: {
+            drawOnChartArea: false
+          },
+
+          ticks: {
+            callback: value =>
+              `$${Number(
+                value
+              ).toFixed(4)}`
+          }
+        }
+      }
+    }
+  );
+}
+
+function renderAiUsageRecentRequests(
+  rows
+) {
+  const body =
+    document.getElementById(
+      "aiUsageRecentBody"
+    );
+
+  if (!body) {
+    return;
+  }
+
+  const requests =
+    asArray(rows);
+
+  if (!requests.length) {
+    body.innerHTML = `
+      <tr>
+        <td
+          colspan="8"
+          class="table-empty"
+        >
+          <span
+            class="table-empty-state"
+          >
+            <span
+              class="material-symbols-rounded"
+              aria-hidden="true"
+            >
+              smart_toy
+            </span>
+
+            <span>
+              No actual OpenAI requests were
+              recorded in this period.
+            </span>
+          </span>
+        </td>
+      </tr>
+    `;
+
+    return;
+  }
+
+  body.innerHTML =
+    requests
+      .map(request => {
+        const actor =
+          request.actor || {};
+
+        const status =
+          normalize(
+            request.status
+          ) || "unknown";
+
+        return `
+          <tr>
+            <td>
+              <strong>
+                ${esc(
+                  formatAiUsageDateTime(
+                    request.createdAt
+                  )
+                )}
+              </strong>
+            </td>
+
+            <td>
+              ${esc(
+                formatAiUsageFeature(
+                  request.feature
+                )
+              )}
+            </td>
+
+            <td>
+              <strong>
+                ${esc(
+                  request.model ||
+                  "Unknown model"
+                )}
+              </strong>
+            </td>
+
+            <td>
+              <strong>
+                ${esc(
+                  actor.name ||
+                  "System or unknown user"
+                )}
+              </strong>
+
+              ${
+                actor.role
+                  ? `
+                    <small class="table-subtext">
+                      ${esc(actor.role)}
+                    </small>
+                  `
+                  : ""
+              }
+            </td>
+
+            <td>
+              <strong>
+                ${formatCount(
+                  request.totalTokens
+                )}
+              </strong>
+
+              <small class="table-subtext">
+                ${formatCount(
+                  request.inputTokens
+                )}
+                input ·
+                ${formatCount(
+                  request.cachedInputTokens
+                )}
+                cached ·
+                ${formatCount(
+                  request.outputTokens
+                )}
+                output
+              </small>
+            </td>
+
+            <td>
+              ${esc(
+                formatAiUsageCost(
+                  request.estimatedCostUsd
+                )
+              )}
+            </td>
+
+            <td>
+              ${esc(
+                formatAiUsageDuration(
+                  request.durationMs
+                )
+              )}
+            </td>
+
+            <td>
+              ${badge(status)}
+
+              ${
+                request.errorCode
+                  ? `
+                    <small
+                      class="table-subtext is-error"
+                    >
+                      ${esc(
+                        request.errorCode
+                      )}
+                    </small>
+                  `
+                  : ""
+              }
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+}
+
+function renderAiUsage() {
+  const data =
+    appState.data.aiUsage || {};
+
+  const summary =
+    data.summary || {};
+
+  const periodDays =
+    Number(
+      data.periodDays ||
+      appState.aiUsageDays ||
+      30
+    );
+
+  setText(
+    "aiUsageRequestCount",
+    formatCount(
+      summary.actualOpenAiRequests
+    )
+  );
+
+  setText(
+    "aiUsageSuccessCount",
+    formatCount(
+      summary.successfulRequests
+    )
+  );
+
+  setText(
+    "aiUsageFailureCount",
+    formatCount(
+      summary.failedRequests
+    )
+  );
+
+  setText(
+    "aiUsageCachedCount",
+    formatCount(
+      summary.cachedAnalysisReuses
+    )
+  );
+
+  setText(
+    "aiUsageTokenCount",
+    formatCount(
+      summary.totalTokens
+    )
+  );
+
+  setText(
+    "aiUsageTokenBreakdown",
+    `${formatCount(
+      summary.inputTokens
+    )} input · ${formatCount(
+      summary.cachedInputTokens
+    )} cached · ${formatCount(
+      summary.outputTokens
+    )} output`
+  );
+
+  setText(
+    "aiUsageEstimatedCost",
+    formatAiUsageCost(
+      summary.estimatedCostUsd
+    )
+  );
+
+  setText(
+    "aiUsageAverageDuration",
+    formatAiUsageDuration(
+      summary.averageDurationMs
+    )
+  );
+
+  setText(
+    "aiUsagePeriodLabel",
+    `Last ${formatCount(
+      periodDays
+    )} days`
+  );
+
+  const periodInput =
+    document.getElementById(
+      "aiUsagePeriod"
+    );
+
+  if (periodInput) {
+    periodInput.value =
+      String(periodDays);
+  }
+
+  renderAiUsageTrend(
+    data.dailyTrend
+  );
+
+  renderAiUsageBreakdown(
+    data.byFeature,
+    {
+      hostId:
+        "aiUsageByFeature",
+
+      type: "feature"
+    }
+  );
+
+  renderAiUsageBreakdown(
+    data.byModel,
+    {
+      hostId:
+        "aiUsageByModel",
+
+      type: "model"
+    }
+  );
+
+  renderAiUsageRecentRequests(
+    data.recentRequests
+  );
+}
+
+async function loadAiUsage({
+  days =
+    appState.aiUsageDays,
+
+  silent = false
+} = {}) {
+  const parsedDays =
+    Number(days);
+
+  appState.aiUsageDays =
+    [7, 30, 90, 365]
+      .includes(parsedDays)
+      ? parsedDays
+      : 30;
+
+  try {
+    const data =
+      await fetchJson(
+        `${API.insightUsage}?days=${encodeURIComponent(
+          appState.aiUsageDays
+        )}`
+      );
+
+    appState.data.aiUsage =
+      data || {
+        periodDays:
+          appState.aiUsageDays,
+
+        summary: {},
+        byFeature: [],
+        byModel: [],
+        dailyTrend: [],
+        recentRequests: []
+      };
+
+    renderAiUsage();
+
+    return appState.data.aiUsage;
+  } catch (error) {
+    appState.data.aiUsage =
+      null;
+
+    destroyChart(
+      "aiUsageTrendChart"
+    );
+
+    const body =
+      document.getElementById(
+        "aiUsageRecentBody"
+      );
+
+    if (body) {
+      body.innerHTML = `
+        <tr>
+          <td
+            colspan="8"
+            class="table-empty"
+          >
+            Unable to load AI usage and
+            cost monitoring.
+          </td>
+        </tr>
+      `;
+    }
+
+    for (
+      const hostId of [
+        "aiUsageByFeature",
+        "aiUsageByModel"
+      ]
+    ) {
+      const host =
+        document.getElementById(
+          hostId
+        );
+
+      if (host) {
+        host.innerHTML = `
+          <div
+            class="ai-usage-empty is-error"
+          >
+            <span
+              class="material-symbols-rounded"
+              aria-hidden="true"
+            >
+              error
+            </span>
+
+            <div>
+              <strong>
+                Unable to load usage data
+              </strong>
+
+              <p>
+                ${esc(
+                  error?.message ||
+                  "Please try again."
+                )}
+              </p>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    if (!silent) {
+      showToast(
+        error?.message ||
+        "Unable to load AI usage monitoring.",
+        "error"
+      );
+    }
+
+    return null;
+  } 
+}
+
+function formatInsightSnapshotMode(
+  value
+) {
+  return {
+    cached:
+      "Cached AI result",
+
+    llm_generated:
+      "New AI generation",
+
+    metrics_fallback:
+      "Metrics fallback",
+
+    metrics_only:
+      "Metrics only",
+
+    disabled:
+      "AI disabled"
+  }[normalize(value)] ||
+    "Saved analysis";
+}
+
+function formatInsightSnapshotNumber(
+  value
+) {
+  const number =
+    Number(value);
+
+  if (!Number.isFinite(number)) {
+    return "—";
+  }
+
+  return number.toLocaleString(
+    "en-PH",
+    {
+      minimumFractionDigits:
+        Number.isInteger(number)
+          ? 0
+          : 1,
+
+      maximumFractionDigits: 2
+    }
+  );
+}
+
+function getInsightSnapshotHealthClass(
+  score
+) {
+  const value =
+    Number(score);
+
+  if (!Number.isFinite(value)) {
+    return "unknown";
+  }
+
+  if (value >= 90) {
+    return "excellent";
+  }
+
+  if (value >= 75) {
+    return "good";
+  }
+
+  if (value >= 60) {
+    return "attention";
+  }
+
+  if (value >= 40) {
+    return "risk";
+  }
+
+  return "critical";
+}
+
+function fitInsightSnapshotListToTwoCards() {
+  const host =
+    document.getElementById(
+      "aiSnapshotList"
+    );
+
+  if (!host) {
+    return;
+  }
+
+  const cards =
+    Array.from(
+      host.children
+    ).filter(element =>
+      element.classList.contains(
+        "ai-snapshot-card"
+      )
+    );
+
+  host.style.removeProperty(
+    "--ai-snapshot-list-height"
+  );
+
+  /*
+   * One or two cards do not need a
+   * restricted scrollable height.
+   */
+  if (cards.length <= 2) {
+    return;
+  }
+
+  const computedStyle =
+    window.getComputedStyle(host);
+
+  const gap =
+    Number.parseFloat(
+      computedStyle.rowGap ||
+      computedStyle.gap
+    ) || 0;
+
+  const visibleCards =
+    cards.slice(0, 2);
+
+  const visibleHeight =
+    visibleCards.reduce(
+      (total, card) =>
+        total +
+        card.getBoundingClientRect()
+          .height,
+      0
+    ) + gap;
+
+  host.style.setProperty(
+    "--ai-snapshot-list-height",
+    `${Math.ceil(visibleHeight)}px`
+  );
+}
+
+function renderInsightSnapshots() {
+  const host =
+    document.getElementById(
+      "aiSnapshotList"
+    );
+
+  const snapshots =
+    asArray(
+      appState.data
+        .insightSnapshots
+    );
+
+  setText(
+    "aiSnapshotCount",
+    `${formatCount(
+      snapshots.length
+    )} saved`
+  );
+
+  if (!host) {
+    return;
+  }
+
+  if (!snapshots.length) {
+    host.innerHTML = `
+      <div class="ai-snapshot-empty">
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          history
+        </span>
+
+        <div>
+          <strong>
+            No saved analyses yet
+          </strong>
+
+          <p>
+            Generate or refresh the AI
+            analysis to save a read-only
+            historical snapshot.
+          </p>
+        </div>
+      </div>
+    `;
+
+    return;
+  }
+
+  host.innerHTML =
+    snapshots
+      .map(snapshot => {
+        const score =
+          snapshot
+            .businessHealthScore ===
+              null ||
+          snapshot
+            .businessHealthScore ===
+              undefined
+            ? null
+            : Number(
+                snapshot
+                  .businessHealthScore
+              );
+
+        const hasScore =
+          Number.isFinite(score);
+
+        const generatedBy =
+          snapshot.generatedBy ||
+          {};
+
+        const savedTime =
+          formatTime(
+            snapshot.savedAt
+          );
+
+        const periodStart =
+          formatDate(
+            snapshot.periodStart
+          );
+
+        const periodEnd =
+          formatDate(
+            snapshot.periodEnd
+          );
+
+        return `
+          <article
+            class="ai-snapshot-card"
+          >
+            <div
+              class="ai-snapshot-card-head"
+            >
+              <div>
+                <span>
+                  Saved Analysis
+                  #${esc(snapshot.id)}
+                </span>
+
+                <h4>
+                  ${esc(
+                    snapshot
+                      .businessHealthStatus ||
+                    "Status unavailable"
+                  )}
+                </h4>
+              </div>
+
+              <div
+                class="ai-snapshot-score is-${esc(
+                  getInsightSnapshotHealthClass(
+                    score
+                  )
+                )}"
+              >
+                <strong>
+                  ${
+                    hasScore
+                      ? esc(
+                          formatInsightSnapshotNumber(
+                            score
+                          )
+                        )
+                      : "—"
+                  }
+                </strong>
+
+                <small>/100</small>
+              </div>
+            </div>
+
+            <div
+              class="ai-snapshot-meta-grid"
+            >
+              <div>
+                <span>Period</span>
+
+                <strong>
+                  ${esc(periodStart)}
+                  –
+                  ${esc(periodEnd)}
+                </strong>
+              </div>
+
+              <div>
+                <span>Saved</span>
+
+                <strong>
+                  ${esc(
+                    formatDate(
+                      snapshot.savedAt
+                    )
+                  )}
+                  ${
+                    savedTime
+                      ? esc(savedTime)
+                      : ""
+                  }
+                </strong>
+              </div>
+
+              <div>
+                <span>Generated By</span>
+
+                <strong>
+                  ${esc(
+                    generatedBy.name ||
+                    "Former or unknown user"
+                  )}
+                </strong>
+              </div>
+
+              <div>
+                <span>Model / Mode</span>
+
+                <strong>
+                  ${esc(
+                    snapshot.model ||
+                    "Unavailable"
+                  )}
+                  ·
+                  ${esc(
+                    formatInsightSnapshotMode(
+                      snapshot
+                        .generationMode
+                    )
+                  )}
+                </strong>
+              </div>
+            </div>
+
+            <p>
+              ${esc(
+                snapshot.summaryPreview ||
+                "No saved summary was recorded."
+              )}
+            </p>
+
+            <footer>
+              <div>
+                <span>
+                  ${formatCount(
+                    snapshot.findingCount
+                  )}
+                  finding(s)
+                </span>
+
+                <span>
+                  ${formatCount(
+                    snapshot
+                      .recommendationCount
+                  )}
+                  recommendation(s)
+                </span>
+              </div>
+
+              <button
+                type="button"
+                class="btn-secondary small"
+                data-view-ai-snapshot="${esc(
+                  snapshot.id
+                )}"
+              >
+                <span
+                  class="material-symbols-rounded"
+                  aria-hidden="true"
+                >
+                  visibility
+                </span>
+
+                View Analysis
+              </button>
+            </footer>
+          </article>
+        `;
+            })
+      .join("");
+
+  host.scrollTop = 0;
+
+  requestAnimationFrame(() => {
+    fitInsightSnapshotListToTwoCards();
+  });
+}
+
+let insightSnapshotResizeFrame = 0;
+
+window.addEventListener(
+  "resize",
+  () => {
+    cancelAnimationFrame(
+      insightSnapshotResizeFrame
+    );
+
+    insightSnapshotResizeFrame =
+      requestAnimationFrame(() => {
+        fitInsightSnapshotListToTwoCards();
+      });
+  }
+);
+
+async function loadInsightSnapshots({
+  silent = false
+} = {}) {
+  const host =
+    document.getElementById(
+      "aiSnapshotList"
+    );
+
+  if (host && !silent) {
+    host.innerHTML = `
+      <p class="muted-text">
+        Loading previous analyses.
+      </p>
+    `;
+  }
+
+  try {
+    const data =
+      await fetchJson(
+        `${API.insightSnapshots}?limit=20`
+      );
+
+    appState.data
+      .insightSnapshots =
+        asArray(data);
+
+    renderInsightSnapshots();
+
+    return appState.data
+      .insightSnapshots;
+  } catch (error) {
+    appState.data
+      .insightSnapshots = [];
+
+    setText(
+      "aiSnapshotCount",
+      "Unavailable"
+    );
+
+    if (host) {
+      host.innerHTML = `
+        <div
+          class="ai-snapshot-empty is-error"
+        >
+          <span
+            class="material-symbols-rounded"
+            aria-hidden="true"
+          >
+            error
+          </span>
+
+          <div>
+            <strong>
+              Unable to load previous
+              analyses
+            </strong>
+
+            <p>
+              ${esc(
+                error?.message ||
+                "Please try again."
+              )}
+            </p>
+          </div>
+        </div>
+      `;
+    }
+
+    if (!silent) {
+      showToast(
+        error?.message ||
+        "Unable to load previous AI analyses.",
+        "error"
+      );
+    }
+
+    return [];
+  }
+}
+
+function formatInsightEvidenceValue(
+  item = {}
+) {
+  if (
+    item.textValue !== null &&
+    item.textValue !== undefined &&
+    item.textValue !== ""
+  ) {
+    return String(
+      item.textValue
+    );
+  }
+
+  const value =
+    Number(
+      item.numericValue
+    );
+
+  if (!Number.isFinite(value)) {
+    return "Recorded evidence";
+  }
+
+  const unit =
+    normalize(item.unit);
+
+  if (unit === "php") {
+    return formatPeso(value);
+  }
+
+  if (unit === "percent") {
+    return (
+      `${formatInsightSnapshotNumber(
+        value
+      )}%`
+    );
+  }
+
+  return (
+    `${formatInsightSnapshotNumber(
+      value
+    )}${
+      item.unit
+        ? ` ${item.unit}`
+        : ""
+    }`
+  );
+}
+
+function formatInsightEvidenceGroup(
+  value
+) {
+  return {
+    business_health:
+      "Business Health",
+
+    bookings:
+      "Bookings",
+
+    revenue:
+      "Revenue",
+
+    revenue_momentum:
+      "Revenue Momentum",
+
+    forecast_quality:
+      "Forecast Quality",
+
+    risk:
+      "Risks",
+
+    package_performance:
+      "Package Performance",
+
+    shop_product_performance:
+      "Shop Product Performance",
+
+    service_demand:
+      "Service Demand"
+  }[normalize(value)] ||
+    String(
+      value ||
+      "Other Evidence"
+    ).replaceAll("_", " ");
+}
+
+function renderInsightEvidenceGroups(
+  evidence = []
+) {
+  const groups =
+    new Map();
+
+  asArray(evidence)
+    .forEach(item => {
+      const key =
+        String(
+          item?.group ||
+          "other"
+        );
+
+      if (!groups.has(key)) {
+        groups.set(key, []);
+      }
+
+      groups
+        .get(key)
+        .push(item);
+    });
+
+  if (!groups.size) {
+    return `
+      <p class="muted-text">
+        No supporting evidence was saved.
+      </p>
+    `;
+  }
+
+  return [...groups.entries()]
+    .map(
+      ([group, items]) => `
+        <details
+          class="ai-snapshot-evidence-group"
+          ${
+            [
+              "business_health",
+              "revenue_momentum",
+              "risk"
+            ].includes(group)
+              ? "open"
+              : ""
+          }
+        >
+          <summary>
+            <span>
+              ${esc(
+                formatInsightEvidenceGroup(
+                  group
+                )
+              )}
+            </span>
+
+            <small>
+              ${formatCount(
+                items.length
+              )}
+              item(s)
+            </small>
+          </summary>
+
+          <div>
+            ${items
+              .map(item => `
+                <article
+                  class="ai-snapshot-evidence-row"
+                >
+                  <div>
+                    <strong>
+                      ${esc(
+                        item.label ||
+                        "Evidence"
+                      )}
+                    </strong>
+
+                    ${
+                      item.sourceTable
+                        ? `
+                          <small>
+                            Source:
+                            ${esc(
+                              item.sourceTable
+                            )}
+                            ${
+                              item
+                                .sourceRecordId
+                                ? ` #${esc(
+                                    item
+                                      .sourceRecordId
+                                  )}`
+                                : ""
+                            }
+                          </small>
+                        `
+                        : ""
+                    }
+                  </div>
+
+                  <span>
+                    ${esc(
+                      formatInsightEvidenceValue(
+                        item
+                      )
+                    )}
+                  </span>
+                </article>
+              `)
+              .join("")}
+          </div>
+        </details>
+      `
+    )
+    .join("");
+}
+
+function renderInsightSnapshotItems(
+  items = [],
+  emptyMessage =
+    "No saved entries."
+) {
+  const rows =
+    asArray(items);
+
+  if (!rows.length) {
+    return `
+      <p class="muted-text">
+        ${esc(emptyMessage)}
+      </p>
+    `;
+  }
+
+  return rows
+    .map(
+      (item, index) => `
+        <article
+          class="ai-snapshot-text-item"
+        >
+          <strong>
+            ${esc(
+              firstValue(
+                item,
+                [
+                  "title",
+                  "type",
+                  "priority"
+                ],
+                `Item ${index + 1}`
+              )
+                .toString()
+                .replaceAll("_", " ")
+            )}
+          </strong>
+
+          <p>
+            ${esc(
+              firstValue(
+                item,
+                [
+                  "message",
+                  "description",
+                  "text"
+                ],
+                "No saved message."
+              )
+            )}
+          </p>
+        </article>
+      `
+    )
+    .join("");
+}
+
+function renderInsightSnapshotHealth(
+  snapshot = {}
+) {
+  const metrics =
+    snapshot.metrics || {};
+
+  const health =
+    metrics.businessHealth || {};
+
+  const summary =
+    metrics.summary || {};
+
+  const score =
+    Number(
+      health.score ??
+      summary.businessHealthScore
+    );
+
+  const components =
+    asArray(
+      health.components
+    );
+
+  return `
+    <section
+      class="ai-snapshot-viewer-section"
+    >
+      <div
+        class="ai-snapshot-section-head"
+      >
+        <div>
+          <span>
+            Deterministic Score
+          </span>
+
+          <h4>Business Health</h4>
+        </div>
+
+        <div
+          class="ai-snapshot-score is-${esc(
+            getInsightSnapshotHealthClass(
+              score
+            )
+          )}"
+        >
+          <strong>
+            ${
+              Number.isFinite(score)
+                ? esc(
+                    formatInsightSnapshotNumber(
+                      score
+                    )
+                  )
+                : "—"
+            }
+          </strong>
+
+          <small>/100</small>
+        </div>
+      </div>
+
+      <p>
+        ${esc(
+          health.summary ||
+          summary
+            .businessHealthStatus ||
+          "No saved health summary."
+        )}
+      </p>
+
+      <div
+        class="ai-snapshot-component-grid"
+      >
+        ${
+          components.length
+            ? components
+                .map(component => `
+                  <article>
+                    <div>
+                      <strong>
+                        ${esc(
+                          component.label ||
+                          component.key ||
+                          "Component"
+                        )}
+                      </strong>
+
+                      <span>
+                        ${esc(
+                          formatInsightSnapshotNumber(
+                            component.score
+                          )
+                        )}
+                        /
+                        ${esc(
+                          formatInsightSnapshotNumber(
+                            component.maximum
+                          )
+                        )}
+                      </span>
+                    </div>
+
+                    ${
+                      asArray(
+                        component
+                          .deductions
+                      ).length
+                        ? `
+                          <ul>
+                            ${asArray(
+                              component
+                                .deductions
+                            )
+                              .map(
+                                deduction => `
+                                  <li>
+                                    ${esc(
+                                      deduction
+                                        .message ||
+                                      "Deduction"
+                                    )}
+
+                                    <strong>
+                                      −${esc(
+                                        formatInsightSnapshotNumber(
+                                          deduction
+                                            .points
+                                        )
+                                      )}
+                                    </strong>
+                                  </li>
+                                `
+                              )
+                              .join("")}
+                          </ul>
+                        `
+                        : `
+                          <small>
+                            No deduction identified.
+                          </small>
+                        `
+                    }
+                  </article>
+                `)
+                .join("")
+            : `
+              <p class="muted-text">
+                No health-component breakdown
+                was saved.
+              </p>
+            `
+        }
+      </div>
+    </section>
+  `;
+}
+
+function renderInsightSnapshotForecast(
+  snapshot = {}
+) {
+  const metrics =
+    snapshot.metrics || {};
+
+  const forecasts = [
+    [
+      "Revenue Forecast",
+
+      metrics.salesForecast ||
+        {},
+
+      "forecast_revenue",
+
+      value =>
+        formatPeso(value)
+    ],
+
+    [
+      "Booking Forecast",
+
+      metrics
+        .bookingDemandForecast ||
+        {},
+
+      "forecast_bookings",
+
+      value =>
+        `${formatInsightSnapshotNumber(
+          value
+        )} booking(s)`
+    ]
+  ];
+
+  return `
+    <section
+      class="ai-snapshot-viewer-section"
+    >
+      <div
+        class="ai-snapshot-section-head"
+      >
+        <div>
+          <span>
+            Statistical Estimates
+          </span>
+
+          <h4>
+            Forecast Quality &amp;
+            Projections
+          </h4>
+        </div>
+      </div>
+
+      <div
+        class="ai-snapshot-forecast-grid"
+      >
+        ${forecasts
+          .map(
+            ([
+              title,
+              forecast,
+              valueKey,
+              formatter
+            ]) => {
+              const quality =
+                forecast
+                  .modelQuality ||
+                {};
+
+              return `
+                <article
+                  class="ai-snapshot-forecast-card"
+                >
+                  <div>
+                    <span>
+                      ${esc(title)}
+                    </span>
+
+                    <strong>
+                      ${esc(
+                        forecast.model ||
+                        "Model unavailable"
+                      )}
+                    </strong>
+
+                    <small>
+                      ${esc(
+                        forecast
+                          .confidenceLabel ||
+                        "Confidence unavailable"
+                      )}
+                    </small>
+                  </div>
+
+                  <div
+                    class="ai-snapshot-forecast-metrics"
+                  >
+                    <div>
+                      <span>History</span>
+
+                      <strong>
+                        ${
+                          forecast
+                            .historicalMonthsUsed
+                            ? `${formatCount(
+                                forecast
+                                  .historicalMonthsUsed
+                              )} months`
+                            : "—"
+                        }
+                      </strong>
+                    </div>
+
+                    <div>
+                      <span>Fit</span>
+
+                      <strong>
+                        ${
+                          quality.fitScore ===
+                            undefined ||
+                          quality.fitScore ===
+                            null
+                            ? "—"
+                            : `${esc(
+                                formatInsightSnapshotNumber(
+                                  quality
+                                    .fitScore
+                                )
+                              )}/100`
+                        }
+                      </strong>
+                    </div>
+
+                    <div>
+                      <span>MAE</span>
+
+                      <strong>
+                        ${
+                          quality
+                            .meanAbsoluteError ===
+                            undefined ||
+                          quality
+                            .meanAbsoluteError ===
+                            null
+                            ? "—"
+                            : esc(
+                                formatter(
+                                  quality
+                                    .meanAbsoluteError
+                                )
+                              )
+                        }
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div
+                    class="ai-snapshot-forecast-points"
+                  >
+                    ${
+                      asArray(
+                        forecast.points
+                      )
+                        .map(
+                          point => `
+                            <div>
+                              <span>
+                                ${esc(
+                                  point
+                                    .month_label ||
+                                  point
+                                    .month_key ||
+                                  "Forecast"
+                                )}
+                              </span>
+
+                              <strong>
+                                ${esc(
+                                  formatter(
+                                    point[
+                                      valueKey
+                                    ]
+                                  )
+                                )}
+                              </strong>
+                            </div>
+                          `
+                        )
+                        .join("") ||
+                      `
+                        <p class="muted-text">
+                          No forecast points
+                          were saved.
+                        </p>
+                      `
+                    }
+                  </div>
+                </article>
+              `;
+            }
+          )
+          .join("")}
+      </div>
+    </section>
+  `;
+}
+
+function renderInsightSnapshotRisks(
+  risks = []
+) {
+  const rows =
+    asArray(risks);
+
+  if (!rows.length) {
+    return `
+      <p class="muted-text">
+        No saved risks or alerts.
+      </p>
+    `;
+  }
+
+  return rows
+    .map(risk => {
+      const severity =
+        normalizeAiRiskSeverity(
+          risk.severity
+        );
+
+      const evidenceRows =
+        getAiRiskEvidenceRows(
+          risk
+        );
+
+      return `
+        <article
+          class="ai-snapshot-risk is-${esc(
+            severity
+          )}"
+        >
+          <div>
+            <span>
+              ${esc(
+                severity.toUpperCase()
+              )}
+            </span>
+
+            <strong>
+              ${esc(
+                risk.title ||
+                "Saved risk"
+              )}
+            </strong>
+
+            <small>
+              ${esc(
+                String(
+                  risk.category ||
+                  "risk"
+                ).replaceAll(
+                  "_",
+                  " "
+                )
+              )}
+            </small>
+          </div>
+
+          <p>
+            ${esc(
+              risk.message ||
+              "No saved risk message."
+            )}
+          </p>
+
+          ${
+            evidenceRows.length
+              ? `
+                <div
+                  class="ai-snapshot-risk-evidence"
+                >
+                  ${evidenceRows
+                    .map(
+                      row => `
+                        <div>
+                          <span>
+                            ${esc(
+                              row.label
+                            )}
+                          </span>
+
+                          <strong>
+                            ${esc(
+                              row.value
+                            )}
+                          </strong>
+                        </div>
+                      `
+                    )
+                    .join("")}
+                </div>
+              `
+              : ""
+          }
+        </article>
+      `;
+    })
+    .join("");
+}
+
+function renderInsightSnapshotUsage(
+  snapshot = {}
+) {
+  const generationMode =
+    normalize(
+      snapshot.generationMode
+    );
+
+  const usage =
+    snapshot.usage;
+
+  if (generationMode === "cached") {
+    return `
+      <section
+        class="
+          ai-snapshot-viewer-section
+          ai-snapshot-usage-section
+        "
+      >
+        <div
+          class="ai-snapshot-section-head"
+        >
+          <div>
+            <span>API Audit</span>
+
+            <h4>
+              OpenAI Request Details
+            </h4>
+          </div>
+        </div>
+
+        <div
+          class="
+            ai-snapshot-usage-note
+            is-cached
+          "
+        >
+          <span
+            class="material-symbols-rounded"
+            aria-hidden="true"
+          >
+            cached
+          </span>
+
+          <div>
+            <strong>
+              Cached response reuse
+            </strong>
+
+            <p>
+              This analysis reused a cached
+              response and did not create a
+              new OpenAI request or additional
+              token cost.
+            </p>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  if (
+    !usage ||
+    typeof usage !== "object"
+  ) {
+    return `
+      <section
+        class="
+          ai-snapshot-viewer-section
+          ai-snapshot-usage-section
+        "
+      >
+        <div
+          class="ai-snapshot-section-head"
+        >
+          <div>
+            <span>API Audit</span>
+
+            <h4>
+              OpenAI Request Details
+            </h4>
+          </div>
+        </div>
+
+        <div
+          class="
+            ai-snapshot-usage-note
+            is-unavailable
+          "
+        >
+          <span
+            class="material-symbols-rounded"
+            aria-hidden="true"
+          >
+            link_off
+          </span>
+
+          <div>
+            <strong>
+              Request record unavailable
+            </strong>
+
+            <p>
+              No linked OpenAI usage record
+              was found for this saved
+              analysis.
+            </p>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  const actor =
+    usage.actor || {};
+
+  const normalizedStatus =
+    normalize(
+      usage.status
+    );
+
+  const status =
+    [
+      "success",
+      "failed"
+    ].includes(normalizedStatus)
+      ? normalizedStatus
+      : "unknown";
+
+  const actorRole =
+    String(
+      actor.role || ""
+    )
+      .trim()
+      .replaceAll("_", " ");
+
+  const requestId =
+    String(
+      usage.requestId || ""
+    ).trim();
+
+  const errorCode =
+    String(
+      usage.errorCode || ""
+    ).trim();
+
+  return `
+    <section
+      class="
+        ai-snapshot-viewer-section
+        ai-snapshot-usage-section
+      "
+    >
+      <div
+        class="ai-snapshot-section-head"
+      >
+        <div>
+          <span>API Audit</span>
+
+          <h4>
+            OpenAI Request Details
+          </h4>
+        </div>
+
+        <span
+          class="
+            ai-snapshot-usage-status
+            is-${esc(status)}
+          "
+        >
+          ${esc(status)}
+        </span>
+      </div>
+
+      <div
+        class="ai-snapshot-usage-grid"
+      >
+        <article>
+          <span>Requested By</span>
+
+          <strong>
+            ${esc(
+              actor.name ||
+              "System or unknown user"
+            )}
+          </strong>
+
+          ${
+            actorRole
+              ? `
+                <small>
+                  ${esc(actorRole)}
+                </small>
+              `
+              : ""
+          }
+        </article>
+
+        <article>
+          <span>Feature</span>
+
+          <strong>
+            ${esc(
+              formatAiUsageFeature(
+                usage.feature
+              )
+            )}
+          </strong>
+        </article>
+
+        <article>
+          <span>Model</span>
+
+          <strong>
+            ${esc(
+              usage.model ||
+              "Unknown model"
+            )}
+          </strong>
+        </article>
+
+        <article>
+          <span>Requested At</span>
+
+          <strong>
+            ${esc(
+              formatAiUsageDateTime(
+                usage.createdAt
+              )
+            )}
+          </strong>
+        </article>
+
+        <article>
+          <span>Input Tokens</span>
+
+          <strong>
+            ${formatCount(
+              usage.inputTokens
+            )}
+          </strong>
+        </article>
+
+        <article>
+          <span>Cached Input</span>
+
+          <strong>
+            ${formatCount(
+              usage.cachedInputTokens
+            )}
+          </strong>
+        </article>
+
+        <article>
+          <span>Output Tokens</span>
+
+          <strong>
+            ${formatCount(
+              usage.outputTokens
+            )}
+          </strong>
+        </article>
+
+        <article>
+          <span>Total Tokens</span>
+
+          <strong>
+            ${formatCount(
+              usage.totalTokens
+            )}
+          </strong>
+        </article>
+
+        <article>
+          <span>Estimated Cost</span>
+
+          <strong>
+            ${esc(
+              formatAiUsageCost(
+                usage.estimatedCostUsd
+              )
+            )}
+          </strong>
+        </article>
+
+        <article>
+          <span>Duration</span>
+
+          <strong>
+            ${esc(
+              formatAiUsageDuration(
+                usage.durationMs
+              )
+            )}
+          </strong>
+        </article>
+
+        <article class="is-wide">
+          <span>OpenAI Request ID</span>
+
+          ${
+            requestId
+              ? `
+                <code>
+                  ${esc(requestId)}
+                </code>
+              `
+              : `
+                <strong>
+                  Request ID unavailable
+                </strong>
+              `
+          }
+        </article>
+
+        ${
+          errorCode
+            ? `
+              <article
+                class="is-wide is-error"
+              >
+                <span>Error Code</span>
+
+                <code>
+                  ${esc(errorCode)}
+                </code>
+              </article>
+            `
+            : ""
+        }
+      </div>
+    </section>
+  `;
+}
+
+function renderInsightSnapshotViewer(
+  snapshot = {}
+) {
+  const generatedBy =
+    snapshot.generatedBy ||
+    {};
+
+  const generatedTime =
+    formatTime(
+      snapshot.generatedAt
+    );
+
+  const savedTime =
+    formatTime(
+      snapshot.savedAt
+    );
+
+  return `
+    <div class="ai-snapshot-viewer">
+      <div
+        class="ai-snapshot-readonly-banner"
+      >
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          lock
+        </span>
+
+        <div>
+          <strong>
+            Saved historical analysis —
+            read only
+          </strong>
+
+          <p>
+            Opening this record does not
+            call OpenAI or change current
+            business records.
+          </p>
+        </div>
+      </div>
+
+      <div
+        class="management-detail-grid ai-snapshot-viewer-meta"
+      >
+        <div>
+          <small>Analysis Period</small>
+
+          <strong>
+            ${esc(
+              formatDate(
+                snapshot.periodStart
+              )
+            )}
+            –
+            ${esc(
+              formatDate(
+                snapshot.periodEnd
+              )
+            )}
+          </strong>
+        </div>
+
+        <div>
+          <small>Generated By</small>
+
+          <strong>
+            ${esc(
+              generatedBy.name ||
+              "Former or unknown user"
+            )}
+          </strong>
+        </div>
+
+        <div>
+          <small>AI Generated</small>
+
+          <strong>
+            ${esc(
+              formatDate(
+                snapshot.generatedAt
+              )
+            )}
+            ${
+              generatedTime
+                ? esc(generatedTime)
+                : ""
+            }
+          </strong>
+        </div>
+
+        <div>
+          <small>Snapshot Saved</small>
+
+          <strong>
+            ${esc(
+              formatDate(
+                snapshot.savedAt
+              )
+            )}
+            ${
+              savedTime
+                ? esc(savedTime)
+                : ""
+            }
+          </strong>
+        </div>
+
+        <div>
+          <small>Model</small>
+
+          <strong>
+            ${esc(
+              snapshot.model ||
+              "Model unavailable"
+            )}
+          </strong>
+        </div>
+
+        <div>
+          <small>
+            Generation Mode
+          </small>
+
+          <strong>
+            ${esc(
+              formatInsightSnapshotMode(
+                snapshot
+                  .generationMode
+              )
+            )}
+          </strong>
+        </div>
+      </div>
+
+      ${renderInsightSnapshotUsage(
+        snapshot
+      )}
+
+      ${renderInsightSnapshotHealth(
+        snapshot
+      )}
+
+      ${renderInsightSnapshotForecast(
+        snapshot
+      )}
+
+      <div
+        class="ai-snapshot-viewer-grid"
+      >
+        <section
+          class="ai-snapshot-viewer-section"
+        >
+          <div
+            class="ai-snapshot-section-head"
+          >
+            <div>
+              <span>
+                OpenAI Explanation
+              </span>
+
+              <h4>AI Summary</h4>
+            </div>
+          </div>
+
+          <p>
+            ${esc(
+              snapshot.aiSummary ||
+              "No saved AI summary."
+            )}
+          </p>
+        </section>
+
+        <section
+          class="ai-snapshot-viewer-section"
+        >
+          <div
+            class="ai-snapshot-section-head"
+          >
+            <div>
+              <span>
+                Grounded Results
+              </span>
+
+              <h4>
+                Generated Findings
+              </h4>
+            </div>
+          </div>
+
+          <div
+            class="ai-snapshot-text-list"
+          >
+            ${renderInsightSnapshotItems(
+              snapshot.aiInsights,
+              "No saved findings."
+            )}
+          </div>
+        </section>
+
+        <section
+          class="ai-snapshot-viewer-section"
+        >
+          <div
+            class="ai-snapshot-section-head"
+          >
+            <div>
+              <span>
+                Manual Actions
+              </span>
+
+              <h4>
+                Smart Recommendations
+              </h4>
+            </div>
+          </div>
+
+          <div
+            class="ai-snapshot-text-list"
+          >
+            ${renderInsightSnapshotItems(
+              snapshot
+                .aiRecommendations,
+              "No saved recommendations."
+            )}
+          </div>
+        </section>
+
+        <section
+          class="ai-snapshot-viewer-section"
+        >
+          <div
+            class="ai-snapshot-section-head"
+          >
+            <div>
+              <span>
+                Verified Conditions
+              </span>
+
+              <h4>
+                Risks &amp; Alerts
+              </h4>
+            </div>
+          </div>
+
+          <div
+            class="ai-snapshot-risk-list"
+          >
+            ${renderInsightSnapshotRisks(
+              snapshot.risks
+            )}
+          </div>
+        </section>
+      </div>
+
+      <section
+        class="ai-snapshot-viewer-section"
+      >
+        <div
+          class="ai-snapshot-section-head"
+        >
+          <div>
+            <span>
+              Audit Trail
+            </span>
+
+            <h4>
+              Supporting Evidence
+            </h4>
+          </div>
+        </div>
+
+        <div
+          class="ai-snapshot-evidence-groups"
+        >
+          ${renderInsightEvidenceGroups(
+            snapshot.evidence
+          )}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+async function openInsightSnapshot(
+  snapshotId
+) {
+  const id =
+    Number(snapshotId);
+
+  if (
+    !Number.isInteger(id) ||
+    id <= 0
+  ) {
+    showToast(
+      "A valid saved analysis is required.",
+      "error"
+    );
+
+    return;
+  }
+
+  openManagementModal(
+    `Saved Analysis #${id}`,
+
+    "Loading saved historical analysis.",
+
+    `
+      <div
+        class="ai-snapshot-viewer-loading"
+      >
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          progress_activity
+        </span>
+
+        <p>
+          Loading the saved analysis and
+          supporting evidence.
+        </p>
+      </div>
+    `
+  );
+
+  document
+    .getElementById(
+      "managementModal"
+    )
+    ?.classList.add(
+      "ai-snapshot-viewer-modal"
+    );
+
+  try {
+    const snapshot =
+      await fetchJson(
+        API.insightSnapshot(id)
+      );
+
+    setText(
+      "managementModalTitle",
+      `Saved Analysis #${snapshot.id}`
+    );
+
+    setText(
+      "managementModalSubtitle",
+      "Saved historical analysis — read only"
+    );
+
+    const body =
+      document.getElementById(
+        "managementModalBody"
+      );
+
+    if (body) {
+      body.innerHTML =
+        renderInsightSnapshotViewer(
+          snapshot
+        );
+    }
+  } catch (error) {
+    const body =
+      document.getElementById(
+        "managementModalBody"
+      );
+
+    if (body) {
+      body.innerHTML = `
+        <div
+          class="ai-snapshot-empty is-error"
+        >
+          <span
+            class="material-symbols-rounded"
+            aria-hidden="true"
+          >
+            error
+          </span>
+
+          <div>
+            <strong>
+              Unable to open this saved
+              analysis
+            </strong>
+
+            <p>
+              ${esc(
+                error?.message ||
+                "Please try again."
+              )}
+            </p>
+          </div>
+        </div>
+      `;
+    }
+  }
+}
+
 async function loadInsights() {
   const data = await fetchFirstAvailable([API.insights], null);
   appState.data.insights = data || null;
   renderInsights();
   return appState.data.insights;
+}
+
+async function generateBusinessInsights() {
+  const button =
+    document.getElementById(
+      "refreshAiInsightsBtn"
+    );
+
+  const buttonText =
+    document.getElementById(
+      "refreshAiInsightsText"
+    );
+
+  if (button?.disabled) {
+    return;
+  }
+
+  if (button) {
+    button.disabled = true;
+  }
+
+  if (buttonText) {
+    buttonText.textContent =
+      "Generating analysis...";
+  }
+
+  try {
+    const data = await fetchJson(
+      API.insightsGenerate,
+      {
+        method: "POST",
+
+        headers: {
+          "Content-Type":
+            "application/json"
+        },
+
+        body: JSON.stringify({})
+      }
+    );
+
+    appState.data.insights =
+      data || null;
+
+    renderInsights();
+
+    await Promise.all([
+      loadInsightSnapshots({
+        silent: true
+      }),
+
+      loadAiUsage({
+        days:
+          appState.aiUsageDays,
+
+        silent: true
+      })
+    ]);
+
+    showToast(
+      data?.ai?.cached
+        ? "The existing AI analysis was reused because the business data has not changed."
+        : "AI Business Insights generated successfully.",
+      "success"
+    );
+  } catch (error) {
+    showToast(
+      error?.message ||
+      "Unable to generate AI Business Insights right now.",
+      "error"
+    );
+  } finally {
+    if (button) {
+      button.disabled = false;
+    }
+
+    if (buttonText) {
+      buttonText.textContent =
+        "Refresh AI Analysis";
+    }
+  }
+}
+
+function setupBusinessInsightsActions() {
+  document
+    .getElementById(
+      "refreshAiInsightsBtn"
+    )
+
+    ?.addEventListener(
+      "click",
+      generateBusinessInsights
+    );
+  document
+  .getElementById(
+    "aiUsagePeriod"
+  )
+  ?.addEventListener(
+    "change",
+    event => {
+      loadAiUsage({
+        days:
+          Number(
+            event.target.value
+          )
+      });
+    }
+  );
+
+  document
+    .getElementById(
+      "aiSnapshotList"
+    )
+    ?.addEventListener(
+      "click",
+      event => {
+        const button =
+          event.target.closest(
+            "[data-view-ai-snapshot]"
+          );
+
+        if (!button) {
+          return;
+        }
+
+        openInsightSnapshot(
+          button.dataset
+            .viewAiSnapshot
+        );
+      }
+    );
 }
 
 async function loadActivityLogs() {
@@ -4709,7 +8439,28 @@ const pageLoaders = {
   transactions: () => { if (!appState.data.transactions.length && !appState.data.salesOrders.length) loadTransactions(); else renderTransactions(); },
   customers: () => { if (!appState.data.customers.length) loadCustomers(); else renderCustomers(); },
   requests: () => { if (!appState.data.requests.length) loadRequests(); else renderRequests(); },
-  ai: () => { if (!appState.data.insights) loadInsights(); else renderInsights(); },
+  ai: () => {
+    if (!appState.data.insights) {
+      loadInsights();
+    } else {
+      renderInsights();
+    }
+
+    if (
+      !appState.data
+        .insightSnapshots.length
+    ) {
+      loadInsightSnapshots();
+    } else {
+      renderInsightSnapshots();
+    }
+
+    if (!appState.data.aiUsage) {
+      loadAiUsage();
+    } else {
+      renderAiUsage();
+    }
+  },
   activity: () => { if (!appState.data.logs.length) loadActivityLogs(); else renderActivityLogs(); },
   settings: () => renderSettings(),
 };
@@ -4830,15 +8581,30 @@ function populateSelect(id, values, defaultLabel) {
   const el = document.getElementById(id);
   if (!el) return;
   const current = el.value;
-  const unique = Array.from(new Set(values.filter(Boolean).map(String))).sort();
+  const unique = Array.from(new Set([...values, current].filter(Boolean).map(String))).sort();
   el.innerHTML = `<option value="">${esc(defaultLabel)}</option>` + unique.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
-  el.value = current;
+  if (Array.from(el.options).some(option => option.value === current)) el.value = current;
+}
+
+function normalizeSearchText(value) {
+  return String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function filterValueMatches(value, selected) {
+  return !selected || normalizeSearchText(value) === normalizeSearchText(selected);
+}
+
+function flattenSearchValue(value) {
+  if (Array.isArray(value)) return value.map(flattenSearchValue).join(" ");
+  if (value && typeof value === "object") return Object.values(value).map(flattenSearchValue).join(" ");
+  return String(value ?? "");
 }
 
 function textMatches(item, query, keys) {
-  if (!query) return true;
-  const haystack = keys.map((k) => firstValue(item, [k], "")).join(" ").toLowerCase();
-  return haystack.includes(query.toLowerCase());
+  const needle = normalizeSearchText(query);
+  if (!needle) return true;
+  const haystack = normalizeSearchText(keys.map((key) => flattenSearchValue(item?.[key])).join(" "));
+  return haystack.includes(needle);
 }
 
 function renderBookings() {
@@ -4864,9 +8630,9 @@ function renderBookings() {
     const bookingStatus = normalize(firstValue(b, ["status", "booking_status"]));
     if (active && !bookingMatchesRentalTab(b, active, bookingStatus)) return false;
     if (!bookingOverlapsDateRange(b, dateRange)) return false;
-    if (eventFilter && firstValue(b, ["event_type", "type"]) !== eventFilter) return false;
-    if (paymentFilter && firstValue(b, ["payment_status"]) !== paymentFilter) return false;
-    return textMatches(b, query, ["booking_code", "customer_name", "event_type", "package_name", "status", "payment_status"]);
+    if (!filterValueMatches(firstValue(b, ["event_type", "type"]), eventFilter)) return false;
+    if (!filterValueMatches(firstValue(b, ["payment_status"]), paymentFilter)) return false;
+    return textMatches(b, query, ["booking_code", "reference_code", "customer_name", "contact_number", "phone", "mobile_number", "event_type", "package_name", "status", "payment_status", "event_date"]);
   });
 
   const body = $("#bookingsBody");
@@ -5175,6 +8941,15 @@ function renderCateringSelectionList(booking) {
 
 function renderAdminStructuredServiceSelection(service = {}) {
   const category = normalizeAdminServiceCategory(firstValue(service, ["category"], ""));
+  if (category === "Catering") {
+    const dishGroups = asArray(service.dish_groups).filter(group => asArray(group.dishes).length);
+    return `<div class="management-list"><strong>${esc(firstValue(service, ["service_name"], "Catering"))}</strong>${firstValue(service, ["guest_count"], "") ? `<small>Guest count: ${esc(firstValue(service, ["guest_count"], ""))}</small>` : ""}${firstValue(service, ["serving_style_name"], "") ? `<small>Serving style: ${esc(firstValue(service, ["serving_style_name"], ""))}</small>` : ""}${dishGroups.map(group => `<small>${esc(firstValue(group, ["category_name"], "Menu"))}: ${asArray(group.dishes).map(dish => esc(firstValue(dish, ["dish_name"], "Dish"))).join(", ")}</small>`).join("")}${firstValue(service, ["customer_notes"], "") ? `<small>Catering notes: ${esc(firstValue(service, ["customer_notes"], ""))}</small>` : ""}</div>`;
+  }
+  if (category === "Photography & Video") {
+    const included = asArray(service.included_deliverables);
+    const optional = asArray(service.optional_deliverables);
+    return `<div class="management-list"><strong>${esc(firstValue(service, ["service_name"], category))}</strong>${firstValue(service, ["coverage_name"], "") ? `<small>Coverage: ${esc(firstValue(service, ["coverage_name"], ""))}</small>` : ""}${firstValue(service, ["duration_hours"], "") ? `<small>Coverage duration: ${esc(firstValue(service, ["duration_hours"], ""))} hours</small>` : ""}${included.length ? `<small>Included deliverables: ${included.map(item => esc(firstValue(item, ["deliverable_name"], "Deliverable"))).join(", ")}</small>` : ""}${optional.length ? `<small>Optional deliverables: ${optional.map(item => esc(firstValue(item, ["deliverable_name"], "Deliverable"))).join(", ")}</small>` : ""}${firstValue(service, ["customer_notes"], "") ? `<small>Photography notes: ${esc(firstValue(service, ["customer_notes"], ""))}</small>` : ""}${Number(firstValue(service, ["additional_charge"], 0)) > 0 ? `<small>Additional charges: ${formatPeso(firstValue(service, ["additional_charge"], 0))}</small>` : ""}</div>`;
+  }
   const isClown = category === "Clown / Magician";
   const isSoundOperator = category === "Sound Operator";
   const isLightOperator = category === "Light Operator";
@@ -5418,7 +9193,7 @@ function packageGuestRange(pkg) {
   const min = firstValue(pkg, ["min_pax", "minimum_pax", "min_guests"], "");
   const max = firstValue(pkg, ["max_pax", "maximum_pax", "max_guests"], "");
   if (min && max) return `${formatCount(min)}-${formatCount(max)} pax`;
-  return firstValue(pkg, ["guest_range", "pax_range", "capacity"], "Not set");
+  return firstValue(pkg, ["guest_range", "pax_range", "capacity"], "No guest limit");
 }
 
 function packageInclusionSummary(pkg) {
@@ -5438,14 +9213,17 @@ function renderPackages() {
   const packages = appState.data.packages;
   populateSelect("packageEventFilter", packages.map((p) => firstValue(p, ["event_type", "type"])), "All Event Types");
   populateSelect("packageStatusFilter", packages.map((p) => firstValue(p, ["status"])), "All Statuses");
+  populateSelect("packageGuestFilter", packages.map(packageGuestRange), "All Guest Ranges");
 
   const eventFilter = $("#packageEventFilter")?.value || "";
   const statusFilter = $("#packageStatusFilter")?.value || "";
+  const guestFilter = $("#packageGuestFilter")?.value || "";
   const query = $("#packageSearch")?.value || "";
   const filtered = packages.filter((p) => {
-    if (eventFilter && firstValue(p, ["event_type", "type"]) !== eventFilter) return false;
-    if (statusFilter && firstValue(p, ["status"]) !== statusFilter) return false;
-    return textMatches(p, query, ["package_name", "name", "event_type", "description", "status"]);
+    if (!filterValueMatches(firstValue(p, ["event_type", "type"]), eventFilter)) return false;
+    if (!filterValueMatches(firstValue(p, ["status"]), statusFilter)) return false;
+    if (!filterValueMatches(packageGuestRange(p), guestFilter)) return false;
+    return textMatches(p, query, ["package_name", "name", "event_type", "description", "status", "rawItems", "items", "rawServices", "services"]);
   });
 
   const body = $("#packagesBody");
@@ -5463,7 +9241,7 @@ function renderPackages() {
       <td>${badge(firstValue(p, ["status"], "active"))}</td>
       <td><div class="row-actions"><button class="row-action" type="button" data-package-id="${esc(packageId)}">View</button><button class="row-action" type="button" data-package-edit="${esc(packageId)}">Edit</button></div></td>
     </tr>`;
-  }).join("") : emptyRow(8, "packages", "filtered");
+  }).join("") : emptyRow(8, "packages", packages.length ? "filtered" : "empty");
 }
 
 function renderPills(value) {
@@ -5487,7 +9265,7 @@ function renderServices() {
 
   setText("serviceTotal", formatCount(services.length));
   setText("serviceActive", formatCount(services.filter((s) => normalize(firstValue(s, ["status"], "active")) === "active").length));
-  setText("serviceCustomizable", formatCount(services.filter((s) => firstValue(s, ["is_customizable", "customizable"]) === true || normalize(firstValue(s, ["is_customizable", "customizable"])) === "true").length));
+  setText("serviceCustomizable", formatCount(services.filter(isCustomizable).length));
   const most = mostCommon(appState.data.requests.flatMap((r) => String(firstValue(r, ["requested_items", "requested_services", "item_name"], "")).split(/,|\n/).map((x) => x.trim()).filter(Boolean)));
   setText("serviceMostRequested", most?.label || "—");
   setText("serviceMostRequestedSub", most ? `Requested ${most.count} times from custom requests` : "No request data yet");
@@ -5498,13 +9276,13 @@ function renderServices() {
   const customFilter = $("#serviceCustomFilter")?.value || "";
   const query = $("#serviceSearch")?.value || "";
   const filtered = services.filter((s) => {
-    const custom = firstValue(s, ["is_customizable", "customizable"], false) === true || normalize(firstValue(s, ["is_customizable", "customizable"])) === "true";
-    if (categoryFilter && displayCategory(firstValue(s, ["category", "cat", "service_category"])) !== categoryFilter) return false;
-    if (statusFilter && firstValue(s, ["status"]) !== statusFilter) return false;
-    if (priceFilter && firstValue(s, ["price_unit", "pricing_type", "unit"]) !== priceFilter) return false;
+    const custom = isCustomizable(s);
+    if (!filterValueMatches(displayCategory(firstValue(s, ["category", "cat", "service_category"])), categoryFilter)) return false;
+    if (!filterValueMatches(firstValue(s, ["status"]), statusFilter)) return false;
+    if (!filterValueMatches(firstValue(s, ["price_unit", "pricing_type", "unit"]), priceFilter)) return false;
     if (customFilter === "yes" && !custom) return false;
     if (customFilter === "no" && custom) return false;
-    return textMatches(s, query, ["name", "item_name", "service_name", "category", "description", "status"]);
+    return textMatches({ ...s, normalized_category: displayCategory(firstValue(s, ["category", "cat", "service_category"])) }, query, ["name", "item_name", "service_name", "category", "service_category", "normalized_category", "description", "price_unit", "status", "inclusions", "details", "menu_inclusions", "included_staff_materials"]);
   });
 
   const body = $("#servicesBody");
@@ -5559,10 +9337,10 @@ function renderInventory() {
   const typeFilter = $("#inventoryTypeFilter")?.value || "";
   const query = $("#inventorySearch")?.value || "";
   const filtered = inventory.filter((i) => {
-    if (categoryFilter && firstValue(i, ["category", "cat"]) !== categoryFilter) return false;
-    if (stockFilter && stockStatus(i) !== stockFilter) return false;
-    if (typeFilter && itemType(i) !== typeFilter) return false;
-    return textMatches(i, query, ["name", "item_name", "category", "description", "status"]);
+    if (!filterValueMatches(firstValue(i, ["category", "cat"]), categoryFilter)) return false;
+    if (!filterValueMatches(stockStatus(i), stockFilter)) return false;
+    if (!filterValueMatches(itemType(i), typeFilter)) return false;
+    return textMatches(i, query, ["name", "item_name", "category", "description", "price_unit", "status", "set_contents", "set_components", "components"]);
   });
 
   const body = $("#inventoryBody");
@@ -5581,7 +9359,7 @@ function renderInventory() {
       <td>${badge(firstValue(i, ["status"], stockStatus(i)))}</td>
       <td><div class="row-actions"><button class="row-action" type="button" data-inventory-view="${esc(firstValue(i, ["id", "item_id"], ""))}">View</button><button class="row-action" type="button" data-inventory-edit="${esc(firstValue(i, ["id", "item_id"], ""))}">Edit</button></div></td>
     </tr>`;
-  }).join("") : emptyRow(9, "rental assets", "filtered");
+  }).join("") : emptyRow(9, "rental assets", inventory.length ? "filtered" : "empty");
 }
 
 function renderShopItems() {
@@ -5600,11 +9378,11 @@ function renderShopItems() {
   const query = $("#shopSearch")?.value || "";
   const filtered = items.filter((i) => {
     const custom = isCustomizable(i);
-    if (categoryFilter && firstValue(i, ["category", "cat"]) !== categoryFilter) return false;
-    if (stockFilter && stockStatus(i) !== stockFilter) return false;
+    if (!filterValueMatches(firstValue(i, ["category", "cat"]), categoryFilter)) return false;
+    if (!filterValueMatches(stockStatus(i), stockFilter)) return false;
     if (customFilter === "yes" && !custom) return false;
     if (customFilter === "no" && custom) return false;
-    return textMatches(i, query, ["name", "item_name", "category", "description", "status"]);
+    return textMatches(i, query, ["name", "item_name", "category", "description", "price_unit", "status", "size_options", "color_options", "variants"]);
   });
 
   const body = $("#shopItemsBody");
@@ -5626,7 +9404,7 @@ function renderShopItems() {
       <td>${badge(firstValue(item, ["status"], stockStatus(item)))}</td>
       <td><div class="row-actions"><button class="row-action" type="button" data-inventory-view="${esc(id)}">View</button><button class="row-action" type="button" data-inventory-edit="${esc(id)}">Edit</button></div></td>
     </tr>`;
-  }).join("") : emptyRow(9, "products", "filtered");
+  }).join("") : emptyRow(9, "products", items.length ? "filtered" : "empty");
 }
 
 function inventoryItemTypeRaw(item) {
@@ -5838,18 +9616,18 @@ function transactionMatchesFilters(txn, filters) {
   if (filters.tab === "sales" && !isSales) return false;
   if (filters.tab === "balances" && !hasBalance) return false;
 
-  if (filters.type && firstValue(txn, ["payment_type", "type"]) !== filters.type) return false;
+  if (!filterValueMatches(firstValue(txn, ["payment_type", "type"]), filters.type)) return false;
 
   if (
     filters.source &&
-    firstValue(txn, ["source_label", "category_label", "source_category", "source_type", "source"]) !== filters.source
+    !filterValueMatches(firstValue(txn, ["source_label", "category_label", "source_category", "source_type", "source"]), filters.source)
   ) {
     return false;
   }
 
   if (
     filters.status &&
-    firstValue(txn, ["status", "transaction_payment_status", "payment_status"]) !== filters.status
+    !filterValueMatches(firstValue(txn, ["status", "transaction_payment_status", "payment_status"]), filters.status)
   ) {
     return false;
   }
@@ -5858,7 +9636,10 @@ function transactionMatchesFilters(txn, filters) {
     "receipt_no",
     "receipt_number",
     "transaction_id",
+    "reference_code",
     "booking_code",
+    "sales_order_code",
+    "order_code",
     "customer_name",
     "customer",
     "payment_type",
@@ -5886,23 +9667,29 @@ function salesOrderMatchesFilters(order, filters) {
   if (filters.tab === "booking") return false;
   if (filters.tab === "balances" && !hasBalance) return false;
 
-  if (filters.type && filters.type !== "sales_order") return false;
+  if (filters.type && !filterValueMatches("sales_order", filters.type)) return false;
 
-  if (filters.source && !["Sales Orders", "Sales Orders / Items Sold", "Sales Orders / Shop Item Orders", "Shop Products"].includes(filters.source)) return false;
+  if (filters.source && !["Sales Orders", "Sales Orders / Items Sold", "Sales Orders / Shop Item Orders", "Shop Products"].some(value => filterValueMatches(value, filters.source))) return false;
 
   if (
     filters.status &&
-    firstValue(order, ["status", "payment_status"]) !== filters.status &&
-    firstValue(order, ["payment_status", "status"]) !== filters.status
+    !filterValueMatches(firstValue(order, ["status", "payment_status"]), filters.status) &&
+    !filterValueMatches(firstValue(order, ["payment_status", "status"]), filters.status)
   ) {
     return false;
   }
 
   return textMatches(order, filters.query, [
     "order_code",
+    "sales_order_code",
+    "reference_code",
     "receipt_code",
+    "booking_code",
     "customer_name",
     "items_text",
+    "payment_method",
+    "source",
+    "category",
     "status",
     "payment_status",
     "fulfillment_method"
@@ -6213,7 +10000,7 @@ function renderTransactions() {
             </td>
           </tr>`;
         }).join("")
-      : emptyRow(10, "receipts", "filtered");
+      : emptyRow(10, "receipts", hasActiveFilter ? "filtered" : "empty");
   }
 
   const orderBody = $("#salesOrdersBody");
@@ -6238,7 +10025,7 @@ function renderTransactions() {
             </td>
           </tr>`;
         }).join("")
-      : emptyRow(8, "orders", "filtered");
+      : emptyRow(8, "orders", hasActiveFilter ? "filtered" : "empty");
   }
 
 renderTransactionCharts(visualSummary);
@@ -6292,13 +10079,13 @@ function renderCustomers() {
   const eventFilter = $("#customerEventFilter")?.value || "";
   const filtered = customers.filter((c) => {
     const totalBookings = Number(firstValue(c, ["bookings", "total_bookings"], 0));
-    if (typeFilter && firstValue(c, ["customer_type", "type"]) !== typeFilter) return false;
-    if (statusFilter && firstValue(c, ["status"]) !== statusFilter) return false;
-    if (eventFilter && firstValue(c, ["preferred_event_type", "event_type"]) !== eventFilter) return false;
+    if (!filterValueMatches(firstValue(c, ["customer_type", "type"]), typeFilter)) return false;
+    if (!filterValueMatches(firstValue(c, ["status"]), statusFilter)) return false;
+    if (!filterValueMatches(firstValue(c, ["preferred_event_type", "event_type"]), eventFilter)) return false;
     if (activityFilter === "active" && totalBookings <= 0) return false;
     if (activityFilter === "none" && totalBookings > 0) return false;
     if (activityFilter === "returning" && totalBookings <= 1) return false;
-    return textMatches(c, query, ["name", "email", "phone", "contact_number", "customer_code"]);
+    return textMatches(c, query, ["name", "full_name", "customer_name", "email", "email_address", "phone", "contact_number", "mobile_number", "customer_code", "address"]);
   });
 
   const body = $("#customersBody");
@@ -6316,7 +10103,7 @@ function renderCustomers() {
       <td>${esc(formatDate(firstValue(c, ["upcoming_event_date", "upcoming_event", "next_event_date"], "")))}</td>
       <td>${badge(firstValue(c, ["status"], Number(firstValue(c, ["total_bookings", "bookings"], 0)) > 0 ? "Active" : "New"))}</td>
     </tr>`;
-  }).join("") : emptyRow(8, "customers", "empty");
+  }).join("") : emptyRow(8, "customers", customers.length ? "filtered" : "empty");
 }
 
 function setupCustomerDrawer() {
@@ -6426,10 +10213,10 @@ function renderRequests() {
   const filtered = requests.filter((r) => {
     const requestStatus = normalize(firstValue(r, ["status"], ""));
     if (appState.activeRequestGroup === "pending" && !["pending", "new", "reviewed"].includes(requestStatus)) return false;
-    if (statusFilter && firstValue(r, ["status"]) !== statusFilter) return false;
-    if (eventFilter && firstValue(r, ["request_type", "event_type"]) !== eventFilter) return false;
+    if (!filterValueMatches(firstValue(r, ["status"]), statusFilter)) return false;
+    if (!filterValueMatches(firstValue(r, ["request_type", "event_type"]), eventFilter)) return false;
     if (dateRange) {
-      const d = toDate(firstValue(r, ["created_at", "requested_at", "date"]));
+      const d = toDate(firstValue(r, ["event_date", "requested_date", "created_at", "requested_at", "date"]));
       if (!d || d < dateRange.start || d > dateRange.end) return false;
     }
     const budget = Number(firstValue(r, ["budget", "estimated_budget", "amount"], 0));
@@ -6437,7 +10224,7 @@ function renderRequests() {
     if (budgetFilter === "5000-15000" && (budget < 5000 || budget > 15000)) return false;
     if (budgetFilter === "15000-50000" && (budget < 15000 || budget > 50000)) return false;
     if (budgetFilter === "50000+" && budget < 50000) return false;
-    return textMatches(r, query, ["request_code", "id", "customer_name", "event_type", "request_type", "requested_items", "requested_services", "requirements", "notes", "message", "item_name", "status"]);
+    return textMatches(r, query, ["request_code", "id", "customer_name", "phone", "contact", "contact_number", "email", "event_type", "request_type", "requested_items", "requested_services", "requirements", "notes", "message", "item_name", "status"]);
   });
 
   const body = $("#requestsBody");
@@ -6452,7 +10239,7 @@ function renderRequests() {
     <td>${badge(firstValue(r, ["status"], "pending"))}</td>
     <td><span class="priority ${statusClass(firstValue(r, ["priority"], "medium"))}">${esc(firstValue(r, ["priority"], "Medium"))}</span></td>
     <td>${requestActionMenu(r)}</td>
-  </tr>`).join("") : emptyRow(9, "custom requests", "empty");
+  </tr>`).join("") : emptyRow(9, "custom requests", requests.length ? "filtered" : "empty");
 }
 
 function requestActionMenu(request) {
@@ -6531,29 +10318,2070 @@ function highlightRequestRow(id) {
   }, 80);
 }
 
-function renderInsights() {
-  const data = appState.data.insights || {};
-  const summary = data.summary || {};
-  const salesForecast = data.salesForecast || data.revenueForecast || {};
-  const demandForecast = data.packageDemandForecast || data.bookingForecast || {};
-  const points = asArray(salesForecast.points || data.forecastPoints || []);
-  const demandPoints = asArray(demandForecast.points || []);
-  const recs = asArray(data.aiRecommendations || data.recommendations);
-  const risks = asArray(data.risks || data.alerts || data.operationalAlerts);
+function renderAiPackagePerformance(
+  packages = []
+) {
+  const box =
+    document.getElementById(
+      "aiPackagePerformanceList"
+    );
 
-  setText("aiBookingForecast", formatCount(firstValue(demandPoints[0] || summary, ["forecast", "bookings", "totalBookings", "projectedBookings"], 0)));
-  setText("aiRevenueForecast", formatPeso(firstValue(points[0] || summary, ["forecast", "revenue", "projectedRevenue", "paidRevenue"], 0)));
-  setText("aiHighDemand", formatCount(asArray(data.highDemandServices || data.demandByServiceCategory).length));
-  setText("aiRiskAlerts", formatCount(risks.length));
+  if (!box) {
+    return;
+  }
+
+  const rows = asArray(packages)
+    .filter(
+      item =>
+        item &&
+        typeof item === "object"
+    )
+    .slice(0, 5);
+
+  if (!rows.length) {
+    box.innerHTML = `
+      <div class="ai-performance-empty">
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          inventory_2
+        </span>
+
+        <div>
+          <strong>
+            No package-performance data
+          </strong>
+
+          <p>
+            No eligible package bookings
+            are available for this ranking.
+          </p>
+        </div>
+      </div>
+    `;
+
+    return;
+  }
+
+  box.innerHTML = rows
+    .map((item, index) => {
+      const bookingCount =
+        Number(
+          firstValue(
+            item,
+            [
+              "booking_count",
+              "total_orders"
+            ],
+            0
+          )
+        );
+
+      const revenue =
+        Number(
+          firstValue(
+            item,
+            [
+              "attributed_revenue",
+              "total_sales"
+            ],
+            0
+          )
+        );
+
+      const averageRevenue =
+        Number(
+          firstValue(
+            item,
+            [
+              "average_revenue_per_booking"
+            ],
+            bookingCount > 0
+              ? revenue / bookingCount
+              : 0
+          )
+        );
+
+      return `
+        <article
+          class="ai-performance-item"
+        >
+          <span
+            class="ai-performance-rank"
+          >
+            ${index + 1}
+          </span>
+
+          <div
+            class="ai-performance-copy"
+          >
+            <strong>
+              ${esc(
+                firstValue(
+                  item,
+                  [
+                    "package_name",
+                    "name"
+                  ],
+                  "Unnamed Package"
+                )
+              )}
+            </strong>
+
+            <span>
+              Ranked by eligible booking count
+            </span>
+          </div>
+
+          <div
+            class="ai-performance-metrics"
+          >
+            <div>
+              <span>Bookings</span>
+
+              <strong>
+                ${formatCount(
+                  bookingCount
+                )}
+              </strong>
+            </div>
+
+            <div>
+              <span>
+                Collected Revenue
+              </span>
+
+              <strong>
+                ${formatPeso(revenue)}
+              </strong>
+            </div>
+
+            <div>
+              <span>
+                Average / Booking
+              </span>
+
+              <strong>
+                ${formatPeso(
+                  averageRevenue
+                )}
+              </strong>
+            </div>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+function renderAiShopProductPerformance(
+  products = []
+) {
+  const box =
+    document.getElementById(
+      "aiShopProductPerformanceList"
+    );
+
+  if (!box) {
+    return;
+  }
+
+  const rows = asArray(products)
+    .filter(
+      item =>
+        item &&
+        typeof item === "object" &&
+        normalize(
+          firstValue(
+            item,
+            ["type"],
+            "sales_item"
+          )
+        ) !== "package"
+    )
+    .slice(0, 5);
+
+  if (!rows.length) {
+    box.innerHTML = `
+      <div class="ai-performance-empty">
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          storefront
+        </span>
+
+        <div>
+          <strong>
+            No shop-product sales data
+          </strong>
+
+          <p>
+            No paid product orders are
+            available for this ranking.
+          </p>
+        </div>
+      </div>
+    `;
+
+    return;
+  }
+
+  box.innerHTML = rows
+    .map((item, index) => {
+      const unitsSold =
+        Number(
+          firstValue(
+            item,
+            [
+              "units_sold",
+              "total_orders"
+            ],
+            0
+          )
+        );
+
+      const orderCount =
+        Number(
+          firstValue(
+            item,
+            ["order_count"],
+            0
+          )
+        );
+
+      const revenue =
+        Number(
+          firstValue(
+            item,
+            [
+              "sales_revenue",
+              "total_sales"
+            ],
+            0
+          )
+        );
+
+      return `
+        <article
+          class="ai-performance-item"
+        >
+          <span
+            class="ai-performance-rank"
+          >
+            ${index + 1}
+          </span>
+
+          <div
+            class="ai-performance-copy"
+          >
+            <strong>
+              ${esc(
+                firstValue(
+                  item,
+                  [
+                    "item_name",
+                    "name"
+                  ],
+                  "Unnamed Product"
+                )
+              )}
+            </strong>
+
+            <span>
+              Ranked by paid units sold
+            </span>
+          </div>
+
+          <div
+            class="ai-performance-metrics"
+          >
+            <div>
+              <span>Units Sold</span>
+
+              <strong>
+                ${formatCount(
+                  unitsSold
+                )}
+              </strong>
+            </div>
+
+            <div>
+              <span>Paid Orders</span>
+
+              <strong>
+                ${formatCount(
+                  orderCount
+                )}
+              </strong>
+            </div>
+
+            <div>
+              <span>Sales Revenue</span>
+
+              <strong>
+                ${formatPeso(revenue)}
+              </strong>
+            </div>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+function normalizeBusinessHealthStatusKey(
+  value,
+  score
+) {
+  const normalized =
+    normalize(value)
+      .replaceAll(" ", "_")
+      .replaceAll("-", "_");
+
+  if (
+    [
+      "excellent",
+      "good",
+      "needs_attention",
+      "at_risk",
+      "critical"
+    ].includes(normalized)
+  ) {
+    return normalized;
+  }
+
+  const safeScore = Math.max(
+    0,
+    Math.min(
+      100,
+      Number(score || 0)
+    )
+  );
+
+  if (safeScore >= 90) return "excellent";
+  if (safeScore >= 75) return "good";
+  if (safeScore >= 60) return "needs_attention";
+  if (safeScore >= 40) return "at_risk";
+
+  return "critical";
+}
+
+function businessHealthStatusLabel(key) {
+  const labels = {
+    excellent: "Excellent",
+    good: "Good",
+    needs_attention: "Needs attention",
+    at_risk: "At risk",
+    critical: "Critical"
+  };
+
+  return (
+    labels[key] ||
+    "Needs attention"
+  );
+}
+
+function formatBusinessHealthPoints(
+  value
+) {
+  const numeric =
+    Number(value || 0);
+
+  return Number.isInteger(numeric)
+    ? formatCount(numeric)
+    : numeric.toLocaleString(
+        "en-PH",
+        {
+          minimumFractionDigits: 0,
+          maximumFractionDigits: 2
+        }
+      );
+}
+
+function renderBusinessHealth(
+  data = {}
+) {
+  const card =
+    document.getElementById(
+      "aiBusinessHealthCard"
+    );
+
+  if (!card) {
+    return;
+  }
+
+  const summary =
+    data.summary &&
+    typeof data.summary === "object"
+      ? data.summary
+      : {};
+
+  const health =
+    data.businessHealth &&
+    typeof data.businessHealth === "object"
+      ? data.businessHealth
+      : {};
+
+  const score = Math.max(
+    0,
+    Math.min(
+      100,
+
+      Math.round(
+        Number(
+          firstValue(
+            health,
+            ["score"],
+
+            firstValue(
+              summary,
+              ["businessHealthScore"],
+              0
+            )
+          ) || 0
+        )
+      )
+    )
+  );
+
+  const statusKey =
+    normalizeBusinessHealthStatusKey(
+      firstValue(
+        health,
+        ["statusKey", "status_key"],
+
+        firstValue(
+          summary,
+          ["businessHealthStatus"],
+          ""
+        )
+      ),
+
+      score
+    );
+
+  const statusLabel =
+    String(
+      firstValue(
+        health,
+        ["status"],
+
+        businessHealthStatusLabel(
+          statusKey
+        )
+      )
+    ).trim();
+
+  const summaryText =
+    String(
+      firstValue(
+        health,
+        ["summary"],
+
+        "The detailed health breakdown is not available yet."
+      )
+    ).trim();
+
+  const methodologyVersion =
+    String(
+      firstValue(
+        health,
+        [
+          "methodologyVersion",
+          "methodology_version"
+        ],
+
+        firstValue(
+          data.settingsUsed || {},
+          ["methodologyVersion"],
+          "1.0"
+        )
+      )
+    ).trim();
+
+  const ring =
+    document.getElementById(
+      "aiBusinessHealthRing"
+    );
+
+  if (ring) {
+    ring.style.setProperty(
+      "--health-angle",
+      `${score * 3.6}deg`
+    );
+
+    ring.setAttribute(
+      "aria-label",
+
+      `Business health score is ${score} out of 100, ${statusLabel}.`
+    );
+  }
+
+  card.classList.remove(
+    "is-loading",
+    "is-excellent",
+    "is-good",
+    "is-needs-attention",
+    "is-at-risk",
+    "is-critical"
+  );
+
+  card.classList.add(
+    `is-${statusKey.replaceAll(
+      "_",
+      "-"
+    )}`
+  );
+
+  setText(
+    "aiBusinessHealthScore",
+    formatCount(score)
+  );
+
+  setText(
+    "aiBusinessHealthStatus",
+    statusLabel
+  );
+
+  setText(
+    "aiBusinessHealthSummary",
+    summaryText
+  );
+
+  setText(
+    "aiBusinessHealthMethodology",
+    `Methodology ${methodologyVersion}`
+  );
+
+  const componentBox =
+    document.getElementById(
+      "aiBusinessHealthComponents"
+    );
+
+  if (!componentBox) {
+    return;
+  }
+
+  const components =
+    asArray(health.components)
+      .filter(
+        component =>
+          component &&
+          typeof component === "object"
+      );
+
+  if (!components.length) {
+    componentBox.innerHTML = `
+      <div class="ai-health-empty">
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          monitoring
+        </span>
+
+        <div>
+          <strong>
+            Breakdown is not available
+          </strong>
+
+          <p>
+            The summary score is available,
+            but component details were not
+            returned.
+          </p>
+        </div>
+      </div>
+    `;
+
+    return;
+  }
+
+  componentBox.innerHTML =
+    components
+      .map(component => {
+        const componentScore =
+          Math.max(
+            0,
+            Number(
+              component.score || 0
+            )
+          );
+
+        const maximum =
+          Math.max(
+            0,
+            Number(
+              component.maximum || 0
+            )
+          );
+
+        const percent =
+          maximum > 0
+            ? Math.max(
+                0,
+                Math.min(
+                  100,
+
+                  componentScore /
+                  maximum *
+                  100
+                )
+              )
+            : 0;
+
+        const componentStatus =
+          normalize(
+            component.status ||
+            "watch"
+          );
+
+        const deductions =
+          asArray(
+            component.deductions
+          ).filter(
+            deduction =>
+              deduction &&
+              typeof deduction ===
+                "object"
+          );
+
+        const deductionsHtml =
+          deductions.length
+            ? `
+              <ul
+                class="ai-health-deductions"
+              >
+                ${deductions
+                  .map(
+                    deduction => `
+                      <li>
+                        <span>
+                          ${esc(
+                            deduction.message ||
+                            "Verified deduction"
+                          )}
+                        </span>
+
+                        <strong>
+                          −${esc(
+                            formatBusinessHealthPoints(
+                              deduction.points
+                            )
+                          )}
+                        </strong>
+                      </li>
+                    `
+                  )
+                  .join("")}
+              </ul>
+            `
+            : `
+              <p
+                class="ai-health-no-deduction"
+              >
+                No deduction identified.
+              </p>
+            `;
+
+        return `
+          <article
+            class="ai-health-component is-${esc(
+              componentStatus
+            )}"
+          >
+            <div
+              class="ai-health-component-head"
+            >
+              <div>
+                <strong>
+                  ${esc(
+                    component.label ||
+                    "Health Component"
+                  )}
+                </strong>
+
+                <span>
+                  ${esc(
+                    componentStatus
+                      .replaceAll(
+                        "_",
+                        " "
+                      )
+                  )}
+                </span>
+              </div>
+
+              <strong
+                class="ai-health-component-score"
+              >
+                ${esc(
+                  formatBusinessHealthPoints(
+                    componentScore
+                  )
+                )}
+
+                <small>
+                  /${esc(
+                    formatBusinessHealthPoints(
+                      maximum
+                    )
+                  )}
+                </small>
+              </strong>
+            </div>
+
+            <div
+              class="ai-health-progress"
+              role="progressbar"
+              aria-valuemin="0"
+              aria-valuemax="${esc(maximum)}"
+              aria-valuenow="${esc(
+                componentScore
+              )}"
+            >
+              <span
+                style="width: ${percent.toFixed(
+                  2
+                )}%"
+              ></span>
+            </div>
+
+            ${deductionsHtml}
+          </article>
+        `;
+      })
+      .join("");
+}
+
+function normalizeForecastConfidence(
+  value
+) {
+  const normalized =
+    normalize(value)
+      .replaceAll(" ", "_")
+      .replaceAll("-", "_");
+
+  if (
+    [
+      "good",
+      "high",
+      "strong"
+    ].includes(normalized)
+  ) {
+    return "good";
+  }
+
+  if (
+    [
+      "moderate",
+      "fair"
+    ].includes(normalized)
+  ) {
+    return "moderate";
+  }
+
+  if (
+    [
+      "insufficient",
+      "unavailable",
+      "none"
+    ].includes(normalized)
+  ) {
+    return "insufficient";
+  }
+
+  return "limited";
+}
+
+function renderForecastQualityItem({
+  targetId,
+  title,
+  forecast,
+  maeFormatter
+}) {
+  const box =
+    document.getElementById(
+      targetId
+    );
+
+  if (!box) {
+    return;
+  }
+
+  const safeForecast =
+    forecast &&
+    typeof forecast === "object"
+      ? forecast
+      : {};
+
+  const quality =
+    safeForecast.modelQuality &&
+    typeof safeForecast.modelQuality ===
+      "object"
+      ? safeForecast.modelQuality
+      : {};
+
+  const confidence =
+    normalizeForecastConfidence(
+      safeForecast.confidence
+    );
+
+  const confidenceLabel =
+    String(
+      safeForecast.confidenceLabel ||
+      "Limited forecast information"
+    ).trim();
+
+  const historyMonths =
+    Number(
+      safeForecast
+        .historicalMonthsUsed ||
+      0
+    );
+
+  const fitScore =
+    quality.fitScore === null ||
+    quality.fitScore === undefined
+      ? null
+      : Number(
+          quality.fitScore
+        );
+
+  const meanAbsoluteError =
+    quality.meanAbsoluteError ===
+      null ||
+    quality.meanAbsoluteError ===
+      undefined
+      ? null
+      : Number(
+          quality.meanAbsoluteError
+        );
+
+  const model =
+    String(
+      safeForecast.model ||
+      safeForecast.method ||
+      "Forecast model unavailable"
+    ).trim();
+
+  const note =
+    String(
+      safeForecast.note ||
+      "Forecasts are estimates based on completed historical data."
+    ).trim();
+
+  box.className =
+    `ai-forecast-quality-item ` +
+    `is-${confidence}`;
+
+  box.innerHTML = `
+    <div
+      class="ai-forecast-quality-head"
+    >
+      <div>
+        <span>
+          ${esc(title)}
+        </span>
+
+        <strong>
+          ${esc(model)}
+        </strong>
+      </div>
+
+      <span
+        class="ai-forecast-confidence"
+      >
+        ${esc(confidenceLabel)}
+      </span>
+    </div>
+
+    <div
+      class="ai-forecast-quality-metrics"
+    >
+      <div>
+        <span>History Used</span>
+
+        <strong>
+          ${
+            historyMonths > 0
+              ? `${formatCount(
+                  historyMonths
+                )} months`
+              : "Unavailable"
+          }
+        </strong>
+      </div>
+
+      <div>
+        <span>Fit Score</span>
+
+        <strong>
+          ${
+            Number.isFinite(fitScore)
+              ? `${fitScore.toFixed(
+                  0
+                )}/100`
+              : "Unavailable"
+          }
+        </strong>
+      </div>
+
+      <div>
+        <span>
+          Mean Absolute Error
+        </span>
+
+        <strong>
+          ${
+            Number.isFinite(
+              meanAbsoluteError
+            )
+              ? esc(
+                  maeFormatter(
+                    meanAbsoluteError
+                  )
+                )
+              : "Unavailable"
+          }
+        </strong>
+      </div>
+    </div>
+
+    <p>
+      ${esc(note)}
+    </p>
+
+    <small>
+      Model quality describes historical
+      fit. It does not guarantee future
+      results.
+    </small>
+  `;
+}
+
+function renderForecastQuality(
+  data = {}
+) {
+  const salesForecast =
+    data.salesForecast ||
+    data.revenueForecast ||
+    {};
+
+  const bookingForecast =
+    data.bookingDemandForecast ||
+    data.packageDemandForecast ||
+    data.bookingForecast ||
+    {};
+
+  renderForecastQualityItem({
+    targetId:
+      "aiRevenueForecastQuality",
+
+    title:
+      "Revenue Forecast",
+
+    forecast:
+      salesForecast,
+
+    maeFormatter:
+      value =>
+        formatPeso(value)
+  });
+
+  renderForecastQualityItem({
+    targetId:
+      "aiBookingForecastQuality",
+
+    title:
+      "Booking Forecast",
+
+    forecast:
+      bookingForecast,
+
+    maeFormatter:
+      value =>
+        `${formatCount(
+          value
+        )} booking(s)`
+  });
+}
+
+function renderInsights() {
+  const data =
+    appState.data.insights || {};
+
+  const summary =
+    data.summary || {};
+
+  const salesForecast =
+    data.salesForecast ||
+    data.revenueForecast ||
+    {};
+
+  const demandForecast =
+    data.bookingDemandForecast ||
+    data.packageDemandForecast ||
+    data.bookingForecast ||
+    {};
+
+  const points = asArray(
+    salesForecast.points ||
+    data.forecastPoints ||
+    []
+  );
+
+  const demandPoints = asArray(
+    demandForecast.points || []
+  );
+
+  const recommendations = asArray(
+    data.aiRecommendations ||
+    data.recommendations
+  );
+
+  const risks = asArray(
+    data.risks ||
+    data.alerts ||
+    data.operationalAlerts
+  );
+
+  setText(
+    "aiBookingForecast",
+    formatCount(
+      firstValue(
+        demandPoints[0] || summary,
+        [
+          "forecast_bookings",
+          "forecast",
+          "bookings",
+          "totalBookings",
+          "projectedBookings"
+        ],
+        0
+      )
+    )
+  );
+
+  setText(
+    "aiRevenueForecast",
+    formatPeso(
+      firstValue(
+        points[0] || summary,
+        [
+          "forecast_revenue",
+          "forecast",
+          "revenue",
+          "projectedRevenue",
+          "paidRevenue"
+        ],
+        0
+      )
+    )
+  );
+
+  setText(
+    "aiHighDemand",
+    formatCount(
+      asArray(
+        data.serviceDemand ||
+        data.highDemandServices ||
+        data.demandByServiceCategory
+      ).length
+    )
+  );
+
+  setText(
+    "aiRiskAlerts",
+    formatCount(risks.length)
+  );
+
+  renderBusinessHealth(data);
+  renderForecastQuality(data);
 
   renderForecastCone(data);
   renderDemandChart(data);
-  renderStackList("aiSummaryList", normalizeInsights(data.aiSummary || data.summaryText || data.observations || []));
-  renderStackList("aiRecommendationsList", recs.map((r) => firstValue(r, ["message", "text", "recommendation"], r)));
-  renderStackList("aiRisksList", risks.map((r) => firstValue(r, ["message", "text", "alert"], r)));
-  renderStackList("aiSeasonalList", normalizeInsights(data.philippineSeasonalContext || data.seasonalContext || data.localContext || []));
+
+  renderAiPackagePerformance(
+    data.topPackages
+  );
+
+  renderAiShopProductPerformance(
+    data.topShopProducts ||
+    data.bestSellingItems
+  );
+
+  renderStackList(
+    "aiSummaryList",
+    normalizeInsights(
+      data.aiSummary ||
+      data.summaryText ||
+      data.observations ||
+      []
+    )
+  );
+
+  const generatedInsights =
+    asArray(data.aiInsights)
+      .map(insight => {
+        const title = firstValue(
+          insight,
+          ["title", "type"],
+          ""
+        );
+
+        const message = firstValue(
+          insight,
+          ["message", "text"],
+          ""
+        );
+
+        if (title && message) {
+          return `${title}: ${message}`;
+        }
+
+        return message || title;
+      })
+      .filter(Boolean);
+
+  renderStackList(
+    "aiGeneratedInsightsList",
+    generatedInsights
+  );
+
+  renderStackList(
+    "aiRecommendationsList",
+    recommendations.map(item =>
+      firstValue(
+        item,
+        [
+          "message",
+          "text",
+          "recommendation"
+        ],
+        item
+      )
+    )
+  );
+
+    renderAiRiskCards(risks);
+
+  const seasonalContext =
+      asArray(
+        data.philippineSeasonalContext ||
+        data.seasonalContext ||
+        data.localContext
+      );
+
+    renderAiSeasonalContext(
+      seasonalContext
+    );
+
+  const aiMeta =
+    data.ai || {};
+
+  const statusLabel =
+    aiMeta.cached
+      ? "Cached AI result"
+      : aiMeta.mode === "llm_generated"
+        ? "AI generated"
+        : aiMeta.mode === "disabled"
+          ? "AI disabled"
+          : aiMeta.mode === "metrics_fallback"
+            ? "Metrics only"
+            : "Not generated";
+
+  setText(
+    "aiGenerationStatus",
+    statusLabel
+  );
+
+  const generatedAt =
+    aiMeta.generated_at;
+
+  setText(
+    "aiGeneratedAt",
+    generatedAt
+      ? `Last AI analysis: ${formatDate(
+          generatedAt
+        )} ${formatTime(generatedAt)}`
+      : "Database metrics are available without using the OpenAI API."
+  );
 }
 
+    function normalizeAiRiskSeverity(
+      severity
+    ) {
+      const normalized =
+        normalize(severity);
+
+      return [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ].includes(normalized)
+        ? normalized
+        : "medium";
+    }
+
+    function getAiRiskEvidenceRows(
+      risk = {}
+    ) {
+      const evidence =
+        risk.evidence &&
+        typeof risk.evidence === "object"
+          ? risk.evidence
+          : {};
+
+      const rows = [];
+
+      const addRow = (
+        label,
+        value,
+        formatter = null
+      ) => {
+        if (
+          value === undefined ||
+          value === null ||
+          value === ""
+        ) {
+          return;
+        }
+
+        rows.push({
+          label,
+          value:
+            typeof formatter ===
+            "function"
+              ? formatter(value)
+              : String(value)
+        });
+      };
+
+      addRow(
+        "Booking",
+        evidence.bookingCode
+      );
+
+      addRow(
+        "Event Date",
+        evidence.eventDate,
+        value => formatDate(value)
+      );
+
+      addRow(
+        "Booking Status",
+        evidence.bookingStatus,
+        value =>
+          String(value)
+            .replaceAll("_", " ")
+      );
+
+      addRow(
+        "Payment Status",
+        evidence.paymentStatus,
+        value =>
+          String(value)
+            .replaceAll("_", " ")
+      );
+
+      addRow(
+        "Outstanding Balance",
+        evidence.outstandingBalance,
+        value => formatPeso(value)
+      );
+
+      addRow(
+        "Time Remaining",
+        evidence.daysRemaining,
+        value => {
+          const days =
+            Number(value || 0);
+
+          if (days === 0) {
+            return "Today";
+          }
+
+          if (days === 1) {
+            return "1 day";
+          }
+
+          return `${formatCount(days)} days`;
+        }
+      );
+
+      addRow(
+        "Item",
+        evidence.itemName
+      );
+
+      addRow(
+        "Item Type",
+        evidence.itemType,
+        value =>
+          String(value)
+            .replaceAll("_", " ")
+      );
+
+      addRow(
+        "Current Quantity",
+        evidence.quantity,
+        value => formatCount(value)
+      );
+
+      addRow(
+        "Stock Level",
+        evidence.stockLevel,
+        value =>
+          String(value)
+            .replaceAll("_", " ")
+      );
+
+      addRow(
+        "Low-stock Threshold",
+        evidence.lowStockThreshold,
+        value => formatCount(value)
+      );
+
+      addRow(
+        "Critical Threshold",
+        evidence.criticalStockThreshold,
+        value => formatCount(value)
+      );
+
+      addRow(
+        "Pending Bookings",
+        evidence.pendingBookings,
+        value => formatCount(value)
+      );
+
+      addRow(
+        "Warning Threshold",
+        evidence.warningThreshold,
+        value => formatCount(value)
+      );
+
+      addRow(
+        "Cancellation Rate",
+        evidence.cancellationRatePercent,
+        value =>
+          `${Number(value || 0).toFixed(1)}%`
+      );
+
+            addRow(
+        "Previous 3-Month Period",
+        Array.isArray(
+          evidence.previousPeriodMonths
+        )
+          ? evidence
+              .previousPeriodMonths
+              .join(", ")
+          : ""
+      );
+
+      addRow(
+        "Previous Average",
+        evidence.previousAverage,
+        value =>
+          formatPeso(value)
+      );
+
+      addRow(
+        "Latest 3-Month Period",
+        Array.isArray(
+          evidence.recentPeriodMonths
+        )
+          ? evidence
+              .recentPeriodMonths
+              .join(", ")
+          : ""
+      );
+
+      addRow(
+        "Latest Average",
+        evidence.recentAverage,
+        value =>
+          formatPeso(value)
+      );
+
+      addRow(
+        "Revenue Decline",
+        evidence.declinePercent,
+        value =>
+          `${Number(
+            value || 0
+          ).toFixed(1)}%`
+      );
+
+      addRow(
+        "Zero-Revenue Months",
+        evidence
+          .recentZeroRevenueMonths,
+        value =>
+          formatCount(value)
+      );
+
+      addRow(
+        "Revenue Warning Threshold",
+        evidence
+          .warningThresholdPercent,
+        value =>
+          `${Number(
+            value || 0
+          ).toFixed(1)}%`
+      );
+
+      if (
+        Number(risk.affectedCount || 0) >
+        1
+      ) {
+        addRow(
+          "Affected Records",
+          risk.affectedCount,
+          value => formatCount(value)
+        );
+      }
+
+      return rows.slice(0, 8);
+    }
+
+    function getAiRiskActionLabel(
+      targetPage
+    ) {
+      const labels = {
+        bookings:
+          "Review Booking",
+
+        inventory:
+          "Open Rental Assets",
+
+        "shop-items":
+          "Open Shop Products",
+
+        transactions:
+          "View Transactions"
+      };
+
+      return (
+        labels[targetPage] ||
+        "Review Details"
+      );
+    }
+
+    function renderAiRiskCards(
+      risks = []
+    ) {
+      const box =
+        document.getElementById(
+          "aiRisksList"
+        );
+
+      if (!box) {
+        return;
+      }
+
+      const safeRisks =
+        Array.isArray(risks)
+          ? risks.filter(
+              risk =>
+                risk &&
+                typeof risk === "object"
+            )
+          : [];
+
+      box.classList.remove(
+        "stack-list"
+      );
+
+      box.classList.add(
+        "ai-risk-list"
+      );
+
+      if (!safeRisks.length) {
+        box.innerHTML = `
+          <div class="ai-risk-empty">
+            <span
+              class="material-symbols-rounded"
+              aria-hidden="true"
+            >
+              verified
+            </span>
+
+            <div>
+              <strong>
+                No active risk alerts
+              </strong>
+
+              <p>
+                No records currently meet the
+                configured warning thresholds.
+              </p>
+            </div>
+          </div>
+        `;
+
+        return;
+      }
+
+      box.innerHTML =
+        safeRisks
+          .map(risk => {
+            const severity =
+              normalizeAiRiskSeverity(
+                risk.severity
+              );
+
+            const category =
+              String(
+                risk.category ||
+                "operations"
+              )
+                .trim()
+                .replaceAll("_", " ");
+
+            const title =
+              String(
+                risk.title ||
+                "Business risk"
+              ).trim();
+
+            const message =
+              String(
+                risk.message ||
+                "This item needs review."
+              ).trim();
+
+            const evidenceRows =
+              getAiRiskEvidenceRows(
+                risk
+              );
+
+            const evidenceHtml =
+              evidenceRows.length
+                ? `
+                  <div
+                    class="ai-risk-evidence"
+                  >
+                    ${evidenceRows
+                      .map(
+                        row => `
+                          <div
+                            class="ai-risk-evidence-item"
+                          >
+                            <span>
+                              ${esc(row.label)}
+                            </span>
+
+                            <strong>
+                              ${esc(row.value)}
+                            </strong>
+                          </div>
+                        `
+                      )
+                      .join("")}
+                  </div>
+                `
+                : "";
+
+            const targetPage =
+              String(
+                risk.targetPage || ""
+              ).trim();
+
+            const actionHtml =
+              targetPage
+                ? `
+                  <div
+                    class="ai-risk-actions"
+                  >
+                    <button
+                      type="button"
+                      class="btn-secondary small ai-risk-review-btn"
+                      data-ai-risk-id="${esc(
+                        risk.id || ""
+                      )}"
+                    >
+                      <span
+                        class="material-symbols-rounded"
+                        aria-hidden="true"
+                      >
+                        open_in_new
+                      </span>
+
+                      ${esc(
+                        getAiRiskActionLabel(
+                          targetPage
+                        )
+                      )}
+                    </button>
+                  </div>
+                `
+                : "";
+
+            return `
+              <article
+                class="ai-risk-card is-${esc(
+                  severity
+                )}"
+              >
+                <div class="ai-risk-head">
+                  <div
+                    class="ai-risk-labels"
+                  >
+                    <span
+                      class="ai-risk-badge"
+                    >
+                      ${esc(
+                        severity.toUpperCase()
+                      )}
+                    </span>
+
+                    <span
+                      class="ai-risk-category"
+                    >
+                      ${esc(
+                        category.toUpperCase()
+                      )}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="ai-risk-content">
+                  <h4 class="ai-risk-title">
+                    ${esc(title)}
+                  </h4>
+
+                  <p class="ai-risk-message">
+                    ${esc(message)}
+                  </p>
+                </div>
+
+                ${evidenceHtml}
+                ${actionHtml}
+              </article>
+            `;
+          })
+          .join("");
+    }
+function formatAiSeasonalDate(
+  value
+) {
+  const raw =
+    String(value || "").trim();
+
+  const match =
+    raw.match(
+      /^(\d{4})-(\d{2})-(\d{2})$/
+    );
+
+  if (!match) {
+    return formatDate(value);
+  }
+
+  const date =
+    new Date(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3])
+    );
+
+  return date.toLocaleDateString(
+    "en-PH",
+    {
+      year: "numeric",
+      month: "short",
+      day: "2-digit"
+    }
+  );
+}
+
+function formatAiSeasonalType(
+  value
+) {
+  return String(
+    value || "custom"
+  )
+    .trim()
+    .replaceAll("_", " ")
+    .replace(
+      /\b\w/g,
+      character =>
+        character.toUpperCase()
+    );
+}
+
+function renderAiSeasonalContext(
+  items = []
+) {
+  const box =
+    document.getElementById(
+      "aiSeasonalList"
+    );
+
+  if (!box) {
+    return;
+  }
+
+  const contextItems =
+    (
+      Array.isArray(items)
+        ? items
+        : []
+    )
+      .filter(item =>
+        item &&
+        typeof item === "object"
+      );
+
+  box.classList.remove(
+    "stack-list"
+  );
+
+  box.classList.add(
+    "ai-seasonal-list"
+  );
+
+  if (!contextItems.length) {
+    box.innerHTML = `
+      <div class="ai-seasonal-empty">
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          event_available
+        </span>
+
+        <div>
+          <strong>
+            No seasonal occasions matched
+          </strong>
+
+          <p>
+            No active configured occasion
+            overlaps the current forecast
+            months.
+          </p>
+        </div>
+      </div>
+    `;
+
+    return;
+  }
+
+  box.innerHTML =
+    contextItems
+      .map(item => {
+        const occasionName =
+          String(
+            firstValue(
+              item,
+              [
+                "occasionName",
+                "occasion_name",
+                "name"
+              ],
+              "Seasonal Occasion"
+            )
+          ).trim();
+
+        const occasionType =
+          formatAiSeasonalType(
+            firstValue(
+              item,
+              [
+                "occasionType",
+                "occasion_type",
+                "type"
+              ],
+              "custom"
+            )
+          );
+
+        const forecastMonth =
+          String(
+            firstValue(
+              item,
+              [
+                "forecastMonthLabel",
+                "forecast_month_label",
+                "monthLabel",
+                "month_label"
+              ],
+              "Forecast period"
+            )
+          ).trim();
+
+        const phase =
+          normalize(
+            firstValue(
+              item,
+              ["phase"],
+              "active"
+            )
+          ) === "preparation"
+            ? "preparation"
+            : "active";
+
+        const phaseLabel =
+          String(
+            firstValue(
+              item,
+              [
+                "phaseLabel",
+                "phase_label"
+              ],
+              phase === "active"
+                ? "Active occasion period"
+                : "Preparation window"
+            )
+          ).trim();
+
+        const periodStart =
+          firstValue(
+            item,
+            [
+              "occasionPeriodStart",
+              "occasion_period_start"
+            ],
+            ""
+          );
+
+        const periodEnd =
+          firstValue(
+            item,
+            [
+              "occasionPeriodEnd",
+              "occasion_period_end"
+            ],
+            ""
+          );
+
+        const preparationStart =
+          firstValue(
+            item,
+            [
+              "preparationStart",
+              "preparation_start"
+            ],
+            ""
+          );
+
+        const preparationLeadDays =
+          Number(
+            firstValue(
+              item,
+              [
+                "preparationLeadDays",
+                "preparation_lead_days"
+              ],
+              0
+            )
+          );
+
+        const notes =
+          String(
+            firstValue(
+              item,
+              [
+                "notes",
+                "message",
+                "context"
+              ],
+              ""
+            )
+          ).trim();
+
+        const eventTypes =
+          asArray(
+            firstValue(
+              item,
+              [
+                "applicableEventTypes",
+                "applicable_event_types"
+              ],
+              []
+            )
+          )
+            .map(value =>
+              String(value || "")
+                .trim()
+            )
+            .filter(Boolean);
+
+        const periodText =
+          periodStart &&
+          periodEnd
+            ? `${formatAiSeasonalDate(
+                periodStart
+              )} – ${formatAiSeasonalDate(
+                periodEnd
+              )}`
+            : "Recurring configured period";
+
+        const preparationText =
+          preparationLeadDays > 0
+            ? `${formatCount(
+                preparationLeadDays
+              )} days`
+            : "No preparation period";
+
+        const eventTypesHtml =
+          eventTypes.length
+            ? `
+              <div
+                class="ai-seasonal-tags"
+                aria-label="Applicable event types"
+              >
+                ${eventTypes
+                  .map(
+                    eventType => `
+                      <span>
+                        ${esc(eventType)}
+                      </span>
+                    `
+                  )
+                  .join("")}
+              </div>
+            `
+            : "";
+
+        const preparationStartHtml =
+          phase === "preparation" &&
+          preparationStart
+            ? `
+              <div
+                class="ai-seasonal-detail"
+              >
+                <span>
+                  Preparation Starts
+                </span>
+
+                <strong>
+                  ${esc(
+                    formatAiSeasonalDate(
+                      preparationStart
+                    )
+                  )}
+                </strong>
+              </div>
+            `
+            : "";
+
+        return `
+          <article
+            class="ai-seasonal-card is-${esc(
+              phase
+            )}"
+          >
+            <div
+              class="ai-seasonal-head"
+            >
+              <div
+                class="ai-seasonal-labels"
+              >
+                <span
+                  class="ai-seasonal-phase"
+                >
+                  ${esc(
+                    phaseLabel
+                      .toUpperCase()
+                  )}
+                </span>
+
+                <span
+                  class="ai-seasonal-month"
+                >
+                  ${esc(forecastMonth)}
+                </span>
+              </div>
+
+              <span
+                class="material-symbols-rounded ai-seasonal-icon"
+                aria-hidden="true"
+              >
+                ${
+                  phase === "active"
+                    ? "celebration"
+                    : "calendar_clock"
+                }
+              </span>
+            </div>
+
+            <div
+              class="ai-seasonal-content"
+            >
+              <h4>
+                ${esc(occasionName)}
+              </h4>
+
+              <p
+                class="ai-seasonal-type"
+              >
+                ${esc(occasionType)}
+              </p>
+            </div>
+
+            <div
+              class="ai-seasonal-details"
+            >
+              <div
+                class="ai-seasonal-detail"
+              >
+                <span>
+                  Occasion Period
+                </span>
+
+                <strong>
+                  ${esc(periodText)}
+                </strong>
+              </div>
+
+              <div
+                class="ai-seasonal-detail"
+              >
+                <span>
+                  Preparation Lead
+                </span>
+
+                <strong>
+                  ${esc(preparationText)}
+                </strong>
+              </div>
+
+              ${preparationStartHtml}
+            </div>
+
+            ${
+              notes
+                ? `
+                  <div
+                    class="ai-seasonal-context"
+                  >
+                    <span
+                      class="material-symbols-rounded"
+                      aria-hidden="true"
+                    >
+                      lightbulb
+                    </span>
+
+                    <p>
+                      ${esc(notes)}
+                    </p>
+                  </div>
+                `
+                : ""
+            }
+
+            ${eventTypesHtml}
+          </article>
+        `;
+      })
+      .join("");
+}
+    
 function normalizeInsights(value) {
   if (Array.isArray(value)) return value.map((v) => firstValue(v, ["message", "text", "title"], v)).filter(Boolean);
   if (typeof value === "string" && value.trim()) return value.split(/\n|•/).map((x) => x.trim()).filter(Boolean);
@@ -6567,46 +12395,269 @@ function renderStackList(id, items) {
 }
 
 function renderForecastCone(data) {
-  const salesPoints = asArray(data?.salesForecast?.points || data?.revenueForecast?.points || data?.forecastPoints);
-  const demandPoints = asArray(data?.packageDemandForecast?.points || data?.bookingForecast?.points || data?.demandForecast?.points);
-  const labels = Array.from(new Set([...salesPoints, ...demandPoints].map((p) => firstValue(p, ["month", "label", "period", "date"], "")).filter(Boolean)));
-  const finalLabels = labels.length ? labels : [];
+  const salesPoints = asArray(
+    data?.salesForecast?.points ||
+    data?.revenueForecast?.points ||
+    data?.forecastPoints
+  );
 
-  const bookingExpected = finalLabels.map((label) => findPointValue(demandPoints, label, ["forecast", "expected", "bookings", "value"]));
-  const bookingLower = finalLabels.map((label) => findPointValue(demandPoints, label, ["lower", "low", "min"]));
-  const bookingUpper = finalLabels.map((label) => findPointValue(demandPoints, label, ["upper", "high", "max"]));
-  const revenueExpected = finalLabels.map((label) => findPointValue(salesPoints, label, ["forecast", "expected", "revenue", "value"]));
-  const revenueLower = finalLabels.map((label) => findPointValue(salesPoints, label, ["lower", "low", "min"]));
-  const revenueUpper = finalLabels.map((label) => findPointValue(salesPoints, label, ["upper", "high", "max"]));
+  const demandPoints = asArray(
+    data?.bookingDemandForecast?.points ||
+    data?.packageDemandForecast?.points ||
+    data?.bookingForecast?.points ||
+    data?.demandForecast?.points
+  );
 
-  createLineChart("aiForecastChart", finalLabels, [
-    { label: "Booking Lower Estimate", data: bookingLower, borderColor: "rgba(255,47,146,0)", pointRadius: 0, tension: .35, yAxisID: "y" },
-    { label: "Booking Forecast Cone", data: bookingUpper, borderColor: "rgba(255,47,146,0)", backgroundColor: "rgba(255,47,146,.18)", pointRadius: 0, tension: .35, fill: "-1", yAxisID: "y" },
-    { label: "Expected Booking Forecast", data: bookingExpected, borderColor: "#ff2f92", borderDash: [7, 7], pointRadius: 4, tension: .35, yAxisID: "y" },
-    { label: "Revenue Lower Estimate", data: revenueLower, borderColor: "rgba(22,140,255,0)", pointRadius: 0, tension: .35, yAxisID: "y1" },
-    { label: "Revenue Forecast Cone", data: revenueUpper, borderColor: "rgba(22,140,255,0)", backgroundColor: "rgba(22,140,255,.16)", pointRadius: 0, tension: .35, fill: "-1", yAxisID: "y1" },
-    { label: "Expected Revenue Forecast", data: revenueExpected, borderColor: "#168cff", borderDash: [7, 7], pointRadius: 4, tension: .35, yAxisID: "y1" },
-  ], {
-    tooltip: { callbacks: { label: (c) => c.dataset.yAxisID === "y1" ? `${c.dataset.label}: ${formatPeso(c.raw)}` : `${c.dataset.label}: ${c.raw ?? 0} bookings` } },
-    scales: {
-      x: { grid: { display: false } },
-      y: { beginAtZero: true, grid: { color: "rgba(151,174,209,.13)" }, title: { display: true, text: "Bookings" } },
-      y1: { position: "right", beginAtZero: true, grid: { drawOnChartArea: false }, ticks: { callback: (v) => `₱${Number(v).toLocaleString("en-PH")}` }, title: { display: true, text: "Revenue" } },
-    },
-  });
+  const labels = Array.from(
+    new Set(
+      [
+        ...salesPoints,
+        ...demandPoints
+      ]
+        .map(point =>
+          firstValue(
+            point,
+            [
+              "month_label",
+              "month_key",
+              "month",
+              "label",
+              "period",
+              "date"
+            ],
+            ""
+          )
+        )
+        .filter(Boolean)
+    )
+  );
+
+  const bookingExpected =
+    labels.map(label =>
+      findPointValue(
+        demandPoints,
+        label,
+        [
+          "forecast_bookings",
+          "forecast",
+          "expected",
+          "bookings",
+          "value"
+        ]
+      )
+    );
+
+  const revenueExpected =
+    labels.map(label =>
+      findPointValue(
+        salesPoints,
+        label,
+        [
+          "forecast_revenue",
+          "forecast",
+          "expected",
+          "revenue",
+          "value"
+        ]
+      )
+    );
+
+  createLineChart(
+    "aiForecastChart",
+    labels,
+    [
+      {
+        label:
+          "Expected Booking Forecast",
+
+        data:
+          bookingExpected,
+
+        borderColor:
+          "#ff2f92",
+
+        borderDash:
+          [7, 7],
+
+        pointRadius:
+          4,
+
+        tension:
+          0.35,
+
+        yAxisID:
+          "y"
+      },
+
+      {
+        label:
+          "Expected Revenue Forecast",
+
+        data:
+          revenueExpected,
+
+        borderColor:
+          "#168cff",
+
+        borderDash:
+          [7, 7],
+
+        pointRadius:
+          4,
+
+        tension:
+          0.35,
+
+        yAxisID:
+          "y1"
+      }
+    ],
+    {
+      tooltip: {
+        callbacks: {
+          label: context =>
+            context.dataset.yAxisID === "y1"
+              ? `${context.dataset.label}: ${formatPeso(
+                  context.raw
+                )}`
+              : `${context.dataset.label}: ${
+                  context.raw ?? 0
+                } bookings`
+        }
+      },
+
+      scales: {
+        x: {
+          grid: {
+            display: false
+          }
+        },
+
+        y: {
+          beginAtZero: true,
+
+          grid: {
+            color:
+              "rgba(151,174,209,.13)"
+          },
+
+          title: {
+            display: true,
+            text: "Bookings"
+          }
+        },
+
+        y1: {
+          position: "right",
+          beginAtZero: true,
+
+          grid: {
+            drawOnChartArea: false
+          },
+
+          ticks: {
+            callback: value =>
+              `₱${Number(
+                value
+              ).toLocaleString("en-PH")}`
+          },
+
+          title: {
+            display: true,
+            text: "Revenue"
+          }
+        }
+      }
+    }
+  );
 }
 
-function findPointValue(points, label, keys) {
-  const point = points.find((p) => String(firstValue(p, ["month", "label", "period", "date"], "")) === String(label));
-  if (!point) return null;
-  return Number(firstValue(point, keys, null));
+function findPointValue(
+  points,
+  label,
+  keys
+) {
+  const point = points.find(item => {
+    const pointLabel =
+      firstValue(
+        item,
+        [
+          "month_label",
+          "month_key",
+          "month",
+          "label",
+          "period",
+          "date"
+        ],
+        ""
+      );
+
+    return (
+      String(pointLabel) ===
+      String(label)
+    );
+  });
+
+  if (!point) {
+    return null;
+  }
+
+  const value =
+    firstValue(
+      point,
+      keys,
+      null
+    );
+
+  return value === null
+    ? null
+    : Number(value);
 }
 
 function renderDemandChart(data) {
-  const demand = asArray(data?.demandByServiceCategory || data?.serviceDemand || data?.highDemandServices);
-  const labels = demand.map((d) => firstValue(d, ["service", "category", "name", "label"], "Service"));
-  const values = demand.map((d) => Number(firstValue(d, ["demand", "count", "bookings", "value"], 0)));
-  createDoughnutChart("aiDemandChart", labels, values, "aiDemandLegend");
+  const demand = asArray(
+    data?.serviceDemand ||
+    data?.demandByServiceCategory ||
+    data?.highDemandServices
+  );
+
+  const labels = demand.map(item =>
+    firstValue(
+      item,
+      [
+        "service_name",
+        "service",
+        "name",
+        "category",
+        "label"
+      ],
+      "Service"
+    )
+  );
+
+  const values = demand.map(item =>
+    Number(
+      firstValue(
+        item,
+        [
+          "booking_count",
+          "total_quantity",
+          "demand",
+          "count",
+          "bookings",
+          "value"
+        ],
+        0
+      )
+    )
+  );
+
+  createDoughnutChart(
+    "aiDemandChart",
+    labels,
+    values,
+    "aiDemandLegend"
+  );
 }
 
 function renderActivityLogs() {
@@ -6617,9 +12668,9 @@ function renderActivityLogs() {
   const moduleFilter = $("#activityModuleFilter")?.value || "";
   const actionFilter = $("#activityActionFilter")?.value || "";
   const filtered = logs.filter((l) => {
-    if (moduleFilter && firstValue(l, ["module", "entity", "area"]) !== moduleFilter) return false;
-    if (actionFilter && firstValue(l, ["action_type", "action", "activity"]) !== actionFilter) return false;
-    return textMatches(l, query, ["staff_name", "admin_name", "action_type", "action", "activity", "module", "details", "description"]);
+    if (!filterValueMatches(firstValue(l, ["module", "entity", "area"]), moduleFilter)) return false;
+    if (!filterValueMatches(firstValue(l, ["action_type", "action", "activity"]), actionFilter)) return false;
+    return textMatches({ ...l, date_text: `${formatDate(firstValue(l, ["created_at", "date", "timestamp"]))} ${formatTime(firstValue(l, ["created_at", "time", "timestamp"]))}` }, query, ["staff_name", "admin_name", "user_name", "action_type", "action", "activity", "module", "entity", "area", "target_name", "details", "description", "created_at", "date", "timestamp", "date_text"]);
   });
   const body = $("#activityBody");
   if (!body) return;
@@ -6630,7 +12681,7 @@ function renderActivityLogs() {
     <td>${esc(firstValue(l, ["module", "entity", "area"], "—"))}</td>
     <td>${esc(firstValue(l, ["details", "description", "message"], "—"))}</td>
     <td>${badge(firstValue(l, ["status"], "Recorded"))}</td>
-  </tr>`).join("") : emptyRow(6, "activity logs", "empty");
+  </tr>`).join("") : emptyRow(6, "activity logs", logs.length ? "filtered" : "empty");
 }
 
 function renderSettings() {
@@ -6869,6 +12920,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupPackageForm();
   setupManagementActions();
   setupSettingsForm();
+  setupBusinessInsightsActions();
   setupBackendActionButtons();
   syncAdminRequiredFields(document);
   initializeAdminAuth().catch((error) => {
