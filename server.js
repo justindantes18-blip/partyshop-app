@@ -42,20 +42,10 @@ const OPENAI_OUTPUT_COST_PER_1M =
       0
     )
   );
-const DEBUG = process.env.NODE_ENV !== "production";
+
 const PACKAGE_DIAGNOSTICS = process.env.PACKAGE_DIAGNOSTICS === "true";
 
-function logServerError(operation, error) {
-  const details = {
-    operation: String(operation || "server operation").slice(0, 120),
-    errorName: String(error?.name || "Error").slice(0, 80),
-    errorCode: error?.code ? String(error.code).slice(0, 80) : undefined
-  };
-  if (DEBUG) {
-    details.message = String(error?.message || error || "Unknown error").slice(0, 1000);
-  }
-  console.error("Server operation failed:", details);
-}
+
 
 if (DEBUG) {
   console.log("RUNNING THIS SERVER FILE");
@@ -69,6 +59,13 @@ const {
   UPLOADS_DIR,
   UPLOAD_STAGING_DIR
 } = require("./src/config/paths");
+
+const {
+  DEBUG,
+  logServerError
+} = require("./src/utils/logger");
+
+
 const bcrypt = require("bcrypt");
 const session = require("express-session");
 const MySQLStoreFactory = require("express-mysql-session");
