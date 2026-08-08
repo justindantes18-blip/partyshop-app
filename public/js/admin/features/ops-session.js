@@ -1,0 +1,303 @@
+// Shared Owner, Admin, and Staff authentication and session handling.
+
+const ADMIN_STORAGE_KEY = "adminUser";
+const ADMIN_ROLES = new Set(["admin", "staff", "owner"]);
+
+function isAllowedAdminRole(role) {
+  return ADMIN_ROLES.has(normalize(role));
+}
+
+function safeAdminUser(user = {}) {
+  if (!user || typeof user !== "object") return null;
+  const role = normalize(firstValue(user, ["role"], ""));
+  if (!isAllowedAdminRole(role)) return null;
+  const name = String(firstValue(user, ["full_name", "name", "username"], "Admin User")).trim() || "Admin User";
+  return {
+    id: firstValue(user, ["id", "user_id"], ""),
+    full_name: name,
+    email: String(firstValue(user, ["email"], "")).trim(),
+    role,
+  };
+}
+
+
+
+function updateAdminProfile(user = {}) {
+  const name = String(firstValue(user, ["full_name", "name"], "Admin User")).trim() || "Admin User";
+  const role = normalize(firstValue(user, ["role"], "admin")) || "admin";
+  const roleLabel = role.charAt(0).toUpperCase() + role.slice(1);
+  setText("adminProfileName", name);
+  setText("adminProfileRole", roleLabel);
+  setText("adminAvatarInitial", name.charAt(0).toUpperCase() || "A");
+}
+
+function setAdminSession(user) {
+  const safeUser = safeAdminUser(user);
+
+  if (!safeUser) {
+    return null;
+  }
+
+  appState.adminUser = safeUser;
+  updateAdminProfile(safeUser);
+
+  // Remove old browser-based authorization data.
+  // The server session is now the source of truth.
+  localStorage.removeItem(ADMIN_STORAGE_KEY);
+  localStorage.removeItem("adminName");
+  localStorage.removeItem("adminRole");
+
+  return safeUser;
+}
+
+function clearAdminSession() {
+  appState.adminUser = null;
+  localStorage.removeItem(ADMIN_STORAGE_KEY);
+  localStorage.removeItem("adminName");
+  localStorage.removeItem("adminRole");
+}
+
+function setAdminAuthError(message = "") {
+  const errorEl = $("#adminLoginError");
+  if (!errorEl) return;
+  errorEl.textContent = message;
+  errorEl.classList.toggle("is-hidden", !message);
+}
+
+function setAdminLoginLoading(isLoading) {
+  const submitBtn = $("#adminLoginSubmit");
+  const submitText = $("#adminLoginSubmitText");
+  const emailInput = $("#adminLoginEmail");
+  const passwordInput = $("#adminLoginPassword");
+  const toggleBtn = $("#adminPasswordToggle");
+  if (submitBtn) submitBtn.disabled = isLoading;
+  if (emailInput) emailInput.disabled = isLoading;
+  if (passwordInput) passwordInput.disabled = isLoading;
+  if (toggleBtn) toggleBtn.disabled = isLoading;
+  if (submitText) submitText.textContent = isLoading ? "Signing in..." : "Login";
+}
+
+function showAdminShell() {
+  document.body.classList.remove("auth-pending");
+  $("#adminAuthScreen")?.classList.add("is-hidden");
+  $("#adminAuthScreen")?.setAttribute("aria-hidden", "true");
+  const shell = $("#adminShell");
+  shell?.classList.remove("is-hidden");
+  shell?.setAttribute("aria-hidden", "false");
+}
+
+function showAdminLoginScreen() {
+  document.body.classList.remove("auth-pending", "modal-open", "mobile-sidebar-open", "sidebar-collapsed");
+  $("#adminShell")?.classList.add("is-hidden");
+  $("#adminShell")?.setAttribute("aria-hidden", "true");
+  $("#adminAuthScreen")?.classList.remove("is-hidden");
+  $("#adminAuthScreen")?.setAttribute("aria-hidden", "false");
+}
+
+function resetAdminLoginForm() {
+  $("#adminLoginForm")?.reset();
+  const passwordInput = $("#adminLoginPassword");
+  const toggleIcon = $("#adminPasswordToggleIcon");
+  const toggleBtn = $("#adminPasswordToggle");
+  if (passwordInput) passwordInput.type = "password";
+  if (toggleIcon) toggleIcon.textContent = "visibility";
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-label", "Show password");
+    toggleBtn.setAttribute("aria-pressed", "false");
+  }
+  setAdminAuthError("");
+  setAdminLoginLoading(false);
+}
+
+function setupAdminAuth() {
+  $("#adminPasswordToggle")?.addEventListener("click", () => {
+    const passwordInput = $("#adminLoginPassword");
+    const toggleBtn = $("#adminPasswordToggle");
+    const toggleIcon = $("#adminPasswordToggleIcon");
+    if (!passwordInput || !toggleBtn || !toggleIcon) return;
+    const showPassword = passwordInput.type === "password";
+    passwordInput.type = showPassword ? "text" : "password";
+    toggleIcon.textContent = showPassword ? "visibility_off" : "visibility";
+    toggleBtn.setAttribute("aria-pressed", String(showPassword));
+    toggleBtn.setAttribute("aria-label", showPassword ? "Hide password" : "Show password");
+  });
+
+  $("#adminLoginForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const email = String($("#adminLoginEmail")?.value || "").trim();
+    const password = String($("#adminLoginPassword")?.value || "");
+
+    if (!email || !password) {
+      setAdminAuthError("Please enter your email and password.");
+      return;
+    }
+
+    setAdminAuthError("");
+    setAdminLoginLoading(true);
+
+    try {
+      const response = await fetchJson(API.login, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+
+   const user = response?.user || response?.account || response;
+    const safeUser = safeAdminUser(user);
+
+    if (!safeUser) {
+      // The login endpoint already created a session.
+      // Destroy it because this role cannot enter the management console.
+      try {
+        await fetchJson("/api/logout", {
+          method: "POST",
+        });
+      } catch (logoutError) {
+        if (DEBUG) {
+          console.warn(
+            "Unauthorized management session cleanup failed:",
+            logoutError.message
+          );
+        }
+      }
+
+      clearAdminSession();
+      showAdminLoginScreen();
+
+      setAdminAuthError(
+        "This account cannot access the management console."
+      );
+
+      return;
+    }
+
+    resetAdminLoginForm();
+    await openAdminConsole(safeUser);
+
+    } catch (error) {
+      const message = normalize(error.message) === "invalid email or password"
+        ? "Invalid email or password."
+        : (error.message || "Unable to sign in right now.");
+      clearAdminSession();
+      showAdminLoginScreen();
+      setAdminAuthError(message);
+    } finally {
+      setAdminLoginLoading(false);
+    }
+  });
+
+      $("#logoutBtn")?.addEventListener("click", async () => {
+      const logoutButton = $("#logoutBtn");
+
+      if (logoutButton) {
+        logoutButton.disabled = true;
+      }
+
+      try {
+        await fetchJson("/api/logout", {
+          method: "POST",
+        });
+      } catch (error) {
+        if (DEBUG) {
+          console.warn(
+            "Server logout failed:",
+            error.message
+          );
+        }
+      } finally {
+        clearAdminSession();
+        resetAdminAppState();
+        resetAdminLoginForm();
+
+        $all(".admin-modal.is-open").forEach((modal) => {
+          modal.classList.remove("is-open");
+          modal.setAttribute("aria-hidden", "true");
+        });
+
+        $("#customerDrawer")?.classList.remove("is-open");
+        $("#customerDrawer")?.setAttribute(
+          "aria-hidden",
+          "true"
+        );
+
+        $("#profileMenu")?.classList.remove("is-open");
+        $("#notifDropdown")?.classList.remove("is-open");
+        $("#requestShortcutDropdown")?.classList.remove(
+          "is-open"
+        );
+
+        syncAdminModalScrollLock();
+        showAdminLoginScreen();
+
+        if (logoutButton) {
+          logoutButton.disabled = false;
+        }
+
+        $("#adminLoginEmail")?.focus();
+      }
+    });
+}
+
+async function initializeAdminAuth() {
+  try {
+    const response = await fetchJson("/api/auth/me");
+    const safeUser = safeAdminUser(response?.user);
+
+    if (!safeUser) {
+      // A valid session exists, but it belongs to a role
+      // that cannot use the management console.
+      try {
+        await fetchJson("/api/logout", {
+          method: "POST",
+        });
+      } catch (logoutError) {
+        if (DEBUG) {
+          console.warn(
+            "Invalid management session cleanup failed:",
+            logoutError.message
+          );
+        }
+      }
+
+      clearAdminSession();
+      resetAdminAppState();
+      resetAdminLoginForm();
+      showAdminLoginScreen();
+
+      setAdminAuthError(
+        "This account cannot access the management console."
+      );
+
+      $("#adminLoginEmail")?.focus();
+      return;
+    }
+
+    await openAdminConsole(safeUser);
+  } catch (error) {
+    clearAdminSession();
+    resetAdminAppState();
+    resetAdminLoginForm();
+    showAdminLoginScreen();
+
+    $("#adminLoginEmail")?.focus();
+
+    const message = normalize(error.message);
+
+    // A missing session is normal when the user has not logged in.
+    if (
+      message !== "authentication required." &&
+      message !== "account not found."
+    ) {
+      setAdminAuthError(
+        "Unable to verify your login session. Please try again."
+      );
+
+      if (DEBUG) {
+        console.warn(
+          "Back-office session validation failed:",
+          error.message
+        );
+      }
+    }
+  }
+}
