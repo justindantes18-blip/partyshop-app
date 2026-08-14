@@ -18,7 +18,9 @@ function getNotificationPage(notification = {}) {
 function renderNotificationsDropdown() {
   const dropdown = $("#notifDropdown");
   if (!dropdown) return;
-  const notifications = appState.data.notifications || [];
+  const notifications = (appState.data.notifications || []).filter((notification) =>
+    normalize(firstValue(notification, ["type", "notification_type", "category"], "")) !== "custom_request"
+  );
   const unreadCount = notifications.filter((n) => !n.read_at && !n.is_read && n.read !== true).length;
   if (!notifications.length) {
     dropdown.innerHTML = `<div class="notif-dropdown-head"><strong>Notifications</strong></div><div class="notif-empty">No notifications yet.</div>`;
@@ -32,7 +34,9 @@ function renderNotificationsDropdown() {
     const unread = !notification.read_at && !notification.is_read && notification.read !== true;
     const page = getNotificationPage(notification);
     const id = firstValue(notification, ["id", "notification_id"], "");
-    return `<article class="notif-item${unread ? " is-unread" : ""}${index === 0 ? " is-latest" : ""}"><span class="notif-unread-dot" aria-hidden="true"></span><button type="button" class="notif-item-copy" data-notif-id="${esc(id)}" ${page ? `data-notif-page="${esc(page)}"` : ""}><strong>${esc(title)}</strong><small>${esc(message || "View notification details.")}</small><em>${esc(formatDate(date))}${formatTime(date) ? ` - ${esc(formatTime(date))}` : ""}</em></button><span class="notif-actions">${unread ? `<button type="button" data-notif-read="${esc(id)}">Mark as read</button>` : ""}<button type="button" data-notif-delete="${esc(id)}">Delete</button></span></article>`;
+    const refId = firstValue(notification, ["ref_id", "reference_id", "target_id"], "");
+    const type = firstValue(notification, ["type", "notification_type", "category"], "");
+    return `<article class="notif-item${unread ? " is-unread" : ""}${index === 0 ? " is-latest" : ""}"><span class="notif-unread-dot" aria-hidden="true"></span><button type="button" class="notif-item-copy" data-notif-id="${esc(id)}" data-notif-ref-id="${esc(refId)}" data-notif-type="${esc(type)}" ${page ? `data-notif-page="${esc(page)}"` : ""}><strong>${esc(title)}</strong><small>${esc(message || "View notification details.")}</small><em>${esc(formatDate(date))}${formatTime(date) ? ` - ${esc(formatTime(date))}` : ""}</em></button><span class="notif-actions">${unread ? `<button type="button" data-notif-read="${esc(id)}">Mark as read</button>` : ""}<button type="button" data-notif-delete="${esc(id)}">Delete</button></span></article>`;
   }).join("")}</div>`;
   setText("notifBadge", formatCount(unreadCount));
 }
@@ -93,7 +97,20 @@ function setupNotificationDropdown() {
     dropdown.classList.remove("is-open");
     button.setAttribute("aria-expanded", "false");
     appState.activeRequestGroup = "";
-    showPage(item.dataset.notifPage);
+    const page = item.dataset.notifPage;
+    const refId = item.dataset.notifRefId;
+    const type = normalize(item.dataset.notifType || "");
+    showPage(page);
+    if (type === "custom_request" && refId) {
+      await loadRequests();
+      await viewRequestDetails(refId);
+    } else if (type === "booking" && refId) {
+      await loadBookings();
+      await openBookingReviewModal(refId);
+    } else if (type === "sales_order" && refId) {
+      await loadTransactions();
+      openTransactionRecord(refId, "sales-order");
+    }
   });
 
   document.addEventListener("click", (event) => {
@@ -105,7 +122,9 @@ function setupNotificationDropdown() {
 
 async function loadNotifications() {
   const data = await fetchFirstAvailable([API.notifications], []);
-  const notifications = asArray(data?.notifications || data);
+  const notifications = asArray(data?.notifications || data).filter((notification) =>
+    normalize(firstValue(notification, ["type", "notification_type", "category"], "")) !== "custom_request"
+  );
   appState.data.notifications = notifications;
   const unread = notifications.filter((n) => !n.read_at && !n.is_read).length;
   setText("notifBadge", formatCount(unread));

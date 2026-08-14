@@ -115,7 +115,7 @@ async function restoreBookingSaleProducts(
         movement.inventory_id,
 
       movement_type:
-        "restock",
+        "stock_in",
 
       quantity:
         movement.quantity,

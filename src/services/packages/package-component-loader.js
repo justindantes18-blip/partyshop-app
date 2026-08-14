@@ -16,11 +16,18 @@ const {
   "./package-availability"
 );
 
+const {
+  packageSupportsEvent
+} = require(
+  "./package-event-compatibility"
+);
+
 const PACKAGE_DIAGNOSTICS =
   process.env.PACKAGE_DIAGNOSTICS === "true";
 
 async function loadTrustedPackageComponents(
-  packageId
+  packageId,
+  eventType = ""
 ) {
   const normalizedPackageId =
     Number(packageId || 0);
@@ -43,11 +50,17 @@ async function loadTrustedPackageComponents(
 
   const [
     packageRows,
+    eventTypeRows,
     services,
     inventoryItems
   ] = await Promise.all([
     dbQuery(
-      "SELECT id, name, price, status FROM packages WHERE id = ? LIMIT 1",
+      "SELECT id, name, price, status, event_type, applies_to_all_events FROM packages WHERE id = ? LIMIT 1",
+      [normalizedPackageId]
+    ),
+
+    dbQuery(
+      "SELECT event_type FROM package_event_types WHERE package_id = ? ORDER BY event_type",
       [normalizedPackageId]
     ),
 
@@ -88,6 +101,10 @@ async function loadTrustedPackageComponents(
          pi.requires_reference_image,
          i.item_name,
          i.item_type,
+         i.price_unit,
+         i.pieces_per_pack,
+         i.capacity_per_set,
+         i.is_customizable,
          i.status,
          i.quantity AS available_quantity,
          i.price
@@ -111,6 +128,15 @@ async function loadTrustedPackageComponents(
       {
         statusCode: 400
       }
+    );
+  }
+
+  packageRow.event_types = (eventTypeRows || []).map(row => String(row.event_type || "").trim()).filter(Boolean);
+
+  if (String(eventType || "").trim() && !packageSupportsEvent(packageRow, eventType)) {
+    throw Object.assign(
+      new Error("The selected package is not suitable for this event type."),
+      { statusCode: 400 }
     );
   }
 

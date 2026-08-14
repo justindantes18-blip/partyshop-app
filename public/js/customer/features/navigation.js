@@ -7,8 +7,10 @@ const CUSTOMER_NAVIGATION = Object.freeze({
   products: { buttonId: 'cnav-products', title: 'Shop Items' },
   bookings: { buttonId: 'cnav-bookings', title: 'My Bookings' },
   orders: { buttonId: 'cnav-orders', title: 'My Orders' },
+  requests: { buttonId: 'cnav-requests', title: 'My Custom Requests' },
   budget: { buttonId: 'cnav-budget', title: 'AI Helper' },
-  settings: { buttonId: 'cnav-settings', title: 'Settings' },
+  profile: { buttonId: 'cnav-profile', title: 'My Profile' },
+  'account-settings': { buttonId: 'cnav-account-settings', title: 'Account Settings' },
   checkout: { buttonId: '', title: 'Checkout' }
 });
 
@@ -48,13 +50,20 @@ function custNav(page){
   budget: custBudget,
   bookings: custBookings,
   orders: custOrders,
-  settings: custSettings,
+  requests: custRequests,
+  profile: custProfile,
+  'account-settings': custAccountSettings,
   checkout: custCheckout
   };
 
   closeCustomerSidebar({ returnFocus: false });
 
   if (main && pages[page]) main.innerHTML = pages[page]();
+  if (main && typeof syncCustomerRequiredFields === "function") syncCustomerRequiredFields(main);
+  if (page === "budget") {
+    window.initializeBudgetEstimatorUX?.("cbe");
+    window.initializeCustomPackageBuilderUX?.();
+  }
   if (page === "checkout") {
     setSelectedBookingPaymentPlan(getSelectedBookingPaymentPlan());
     updateCheckoutProgressState();
@@ -72,8 +81,16 @@ function custNav(page){
   setTimeout(loadCustomerOrdersPage, 0);
   }
 
-  if (page === 'settings') {
-    setTimeout(loadCustomerSettings, 0);
+  if (page === "requests") {
+    setTimeout(loadCustomerRequestsPage, 0);
+  }
+
+  if (page === 'profile') {
+    setTimeout(loadCustomerProfile, 0);
+  }
+
+  if (page === 'account-settings') {
+    setTimeout(bindCustomerPasswordChangeUx, 0);
   }
 
   if (page === 'products') {
@@ -93,7 +110,7 @@ function custNav(page){
   }
 
   if (page === 'checkout') {
-    setTimeout(renderCustomerCheckout, 0);
+    window.customerCheckoutRenderPromise = renderCustomerCheckout();
   }
 
   main?.scrollTo({ top: 0, left: 0 });

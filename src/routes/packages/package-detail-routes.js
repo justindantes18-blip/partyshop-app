@@ -26,6 +26,10 @@ const {
   resolveTrustedPackageAvailability
 } = require("../../services/packages/package-availability");
 
+const {
+  packageEventTypesFromRow
+} = require("../../services/packages/package-event-compatibility");
+
 function createPackageDetailRoutes({
   packageSetup,
   cateringSetup
@@ -77,8 +81,14 @@ router.get("/packages/:id", loadOptionalSessionUser, async (req, res) => {
              AND LOWER(b2.status) IN ('confirmed', 'completed')
            GROUP BY p2.id
          ) package_demand
-       ) AS max_booking_count
+       ) AS max_booking_count,
+       suitable_events.event_types_text
      FROM packages p
+     LEFT JOIN (
+       SELECT package_id, GROUP_CONCAT(event_type ORDER BY event_type SEPARATOR '|||') AS event_types_text
+       FROM package_event_types
+       GROUP BY package_id
+     ) suitable_events ON suitable_events.package_id = p.id
      WHERE p.id = ?
        AND (? = 1 OR p.status = 'active')`,
     [id, hasBackOfficeAccess ? 1 : 0],
@@ -260,6 +270,8 @@ router.get("/packages/:id", loadOptionalSessionUser, async (req, res) => {
                     name: pkg.name,
                     description: pkg.description || "",
                     event_type: pkg.event_type || "",
+                    applies_to_all_events: Boolean(normalizeStrictDatabaseFlag(pkg.applies_to_all_events)),
+                    event_types: packageEventTypesFromRow(pkg),
                     price: Number(pkg.price || 0),
                     min_pax: pkg.min_pax || "",
                     max_pax: pkg.max_pax || "",

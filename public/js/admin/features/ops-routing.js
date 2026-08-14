@@ -232,6 +232,16 @@ function applyShortcutFilter(filterName) {
     return;
   }
 
+  if (filterName === "payment-follow-ups") {
+    resetFilters("booking");
+    appState.activeBookingStatus = "payment_follow_up";
+    appState.activeRequestGroup = "";
+    updateBookingTabs("payment_follow_up");
+    showPage("bookings");
+    renderBookings();
+    return;
+  }
+
   if (filterName === "monthly-revenue") {
     appState.activeBookingStatus = "";
     appState.activeRequestGroup = "";
@@ -261,6 +271,7 @@ function showPage(pageName) {
 
   $("#adminShell")?.classList.remove("mobile-sidebar-open");
   $("#profileMenu")?.classList.remove("is-open");
+  $("#profileBtn")?.setAttribute("aria-expanded", "false");
   $("#notifDropdown")?.classList.remove("is-open");
   $("#notifBtn")?.setAttribute("aria-expanded", "false");
 
@@ -295,6 +306,7 @@ const pageLoaders = {
   transactions: () => { if (!appState.data.transactions.length && !appState.data.salesOrders.length) loadTransactions(); else renderTransactions(); },
   customers: () => { if (!appState.data.customers.length) loadCustomers(); else renderCustomers(); },
   requests: () => { if (!appState.data.requests.length) loadRequests(); else renderRequests(); },
+  "ai-workspace": () => renderAiWorkspace(),
   ai: () => {
     if (!appState.data.insights) {
       loadInsights();
@@ -318,5 +330,7 @@ const pageLoaders = {
     }
   },
   activity: () => { if (!appState.data.logs.length) loadActivityLogs(); else renderActivityLogs(); },
+  "account-profile": () => renderAdminAccountPages(),
+  "account-settings": () => renderAdminAccountPages(),
   settings: () => renderSettings(),
 };

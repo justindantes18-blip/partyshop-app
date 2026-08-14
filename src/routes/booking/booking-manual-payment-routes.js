@@ -20,6 +20,11 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  requireBackOffice,
+  getBackOfficeActor
+} = require("../../middleware/auth");
+
 function qrMoneyToCents(value) {
   const amount = Number(value);
 
@@ -33,8 +38,6 @@ function qrMoneyToCents(value) {
 }
 
 function createBookingManualPaymentRoutes({
-  normalizeStaffActorName,
-  verifyStaffScanPin,
   createQrActionError,
   logAdminActivity
 } = {}) {
@@ -47,35 +50,13 @@ function createBookingManualPaymentRoutes({
     qrActionIpLimiter,
     qrActionTokenLimiter,
     requireValidQrToken,
+    requireBackOffice,
     async (req, res) => {
+      const actor =
+        getBackOfficeActor(req);
+
       const staffName =
-        normalizeStaffActorName(
-          req.body?.staff_name ||
-          req.body?.recorded_by
-        );
-
-      if (!staffName) {
-        return res.status(400).json({
-          message:
-            "Enter a valid staff name."
-        });
-      }
-
-      const authorization =
-        verifyStaffScanPin(
-          req.body?.staff_pin
-        );
-
-      if (!authorization.ok) {
-        return res
-          .status(
-            authorization.statusCode
-          )
-          .json({
-            message:
-              authorization.message
-          });
-      }
+        actor.name;
 
       const paymentMethod =
         String(
@@ -412,6 +393,9 @@ function createBookingManualPaymentRoutes({
         }
 
         logAdminActivity({
+          admin_id:
+            actor.id,
+
           admin_name:
             staffName,
 

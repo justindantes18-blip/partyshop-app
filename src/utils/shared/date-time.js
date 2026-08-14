@@ -1,4 +1,12 @@
 function normalizeDateOnly(value) {
+  if (value instanceof Date) {
+    return Number.isNaN(
+      value.getTime()
+    )
+      ? ""
+      : localDateString(value);
+  }
+
   const date = String(
     value || ""
   ).slice(0, 10);

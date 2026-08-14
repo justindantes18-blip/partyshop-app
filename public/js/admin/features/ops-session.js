@@ -11,24 +11,38 @@ function safeAdminUser(user = {}) {
   if (!user || typeof user !== "object") return null;
   const role = normalize(firstValue(user, ["role"], ""));
   if (!isAllowedAdminRole(role)) return null;
-  const name = String(firstValue(user, ["full_name", "name", "username"], "Admin User")).trim() || "Admin User";
+  const name = String(firstValue(user, ["full_name", "name", "username"], "Management User")).trim() || "Management User";
   return {
     id: firstValue(user, ["id", "user_id"], ""),
     full_name: name,
     email: String(firstValue(user, ["email"], "")).trim(),
+    phone: String(firstValue(user, ["phone"], "")).trim(),
+    address: String(firstValue(user, ["address"], "")).trim(),
+    profile_image: String(firstValue(user, ["profile_image"], "")).trim(),
     role,
   };
 }
 
-
+function managementRoleLabel(roleValue = "") {
+  const role = normalize(roleValue);
+  return {
+    admin: "System Administrator",
+    owner: "Owner",
+    staff: "Staff",
+    customer: "Customer"
+  }[role] || role.replaceAll("_", " ").replace(/\b\w/g, character =>
+    character.toUpperCase()
+  );
+}
 
 function updateAdminProfile(user = {}) {
-  const name = String(firstValue(user, ["full_name", "name"], "Admin User")).trim() || "Admin User";
+  const name = String(firstValue(user, ["full_name", "name"], "Management User")).trim() || "Management User";
   const role = normalize(firstValue(user, ["role"], "admin")) || "admin";
-  const roleLabel = role.charAt(0).toUpperCase() + role.slice(1);
+  const roleLabel = managementRoleLabel(role);
   setText("adminProfileName", name);
   setText("adminProfileRole", roleLabel);
   setText("adminAvatarInitial", name.charAt(0).toUpperCase() || "A");
+  if (typeof renderAdminAccountPages === "function") renderAdminAccountPages();
 }
 
 function setAdminSession(user) {

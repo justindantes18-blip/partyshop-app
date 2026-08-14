@@ -7,6 +7,7 @@ const { BUSINESS_TIME_ZONE } = require("./business-insight-settings");
 
 function createBusinessInsightSnapshots({
   sanitizeBusinessInsightRisksForAi,
+  buildTrustedBusinessDataset = null,
   businessInsightsModel
 }) {
 
@@ -57,6 +58,9 @@ function buildBusinessInsightSnapshotMetrics(
   insights = {}
 ) {
   return {
+    analysisContractVersion:
+      insights.analysisContractVersion || "1.0",
+
     summary:
       insights.summary || {},
 
@@ -66,13 +70,24 @@ function buildBusinessInsightSnapshotMetrics(
     businessHealth:
       insights.businessHealth || null,
 
+    revenueForecast:
+      insights.revenueForecast ||
+      insights.salesForecast ||
+      null,
+
+    // Compatibility for older snapshot readers.
     salesForecast:
-      insights.salesForecast || null,
+      insights.salesForecast ||
+      insights.revenueForecast ||
+      null,
 
     bookingDemandForecast:
       insights.bookingDemandForecast ||
       insights.packageDemandForecast ||
       null,
+
+    nextMonthOutlook:
+      insights.nextMonthOutlook || null,
 
     currentMonthToDate:
       insights.currentMonthToDate ||
@@ -113,6 +128,11 @@ function buildBusinessInsightSnapshotMetrics(
         ? insights.serviceDemand
         : [],
 
+    serviceCategoryDemand:
+      Array.isArray(insights.serviceCategoryDemand)
+        ? insights.serviceCategoryDemand
+        : [],
+
     eventTypeTrends:
       Array.isArray(
         insights.eventTypeTrends
@@ -139,7 +159,19 @@ function buildBusinessInsightSnapshotMetrics(
         insights.recommendations
       )
         ? insights.recommendations
-        : []
+        : [],
+
+    aiRisks:
+      Array.isArray(insights.aiRisks)
+        ? insights.aiRisks
+        : [],
+
+    verifiedReviewRecommendations:
+      Array.isArray(insights.verifiedReviewRecommendations)
+        ? insights.verifiedReviewRecommendations
+        : Array.isArray(insights.recommendations)
+          ? insights.recommendations
+          : []
   };
 }
 
@@ -233,6 +265,7 @@ function buildBusinessInsightEvidenceRows(
     businessHealth.metrics || {};
 
   const revenueForecast =
+    insights.revenueForecast ||
     insights.salesForecast || {};
 
   const bookingForecast =
@@ -343,8 +376,8 @@ function buildBusinessInsightEvidenceRows(
     label:
       "Revenue Forecast History Used",
     numericValue:
-      revenueForecast
-        .historicalMonthsUsed,
+      revenueForecast.historyMonthsUsed ??
+      revenueForecast.historicalMonthsUsed,
     unit: "months",
     details:
       revenueForecast
@@ -356,9 +389,8 @@ function buildBusinessInsightEvidenceRows(
     label:
       "Revenue Forecast Fit Score",
     numericValue:
-      revenueForecast
-        .modelQuality
-        ?.fitScore,
+      revenueForecast.validation?.fitScore ??
+      revenueForecast.modelQuality?.fitScore,
     unit: "points"
   });
 
@@ -368,9 +400,8 @@ function buildBusinessInsightEvidenceRows(
     label:
       "Revenue Forecast Mean Absolute Error",
     numericValue:
-      revenueForecast
-        .modelQuality
-        ?.meanAbsoluteError,
+      revenueForecast.validation?.mae ??
+      revenueForecast.modelQuality?.meanAbsoluteError,
     unit: "PHP"
   });
 
@@ -380,8 +411,8 @@ function buildBusinessInsightEvidenceRows(
     label:
       "Booking Forecast History Used",
     numericValue:
-      bookingForecast
-        .historicalMonthsUsed,
+      bookingForecast.historyMonthsUsed ??
+      bookingForecast.historicalMonthsUsed,
     unit: "months",
     details:
       bookingForecast
@@ -393,9 +424,8 @@ function buildBusinessInsightEvidenceRows(
     label:
       "Booking Forecast Fit Score",
     numericValue:
-      bookingForecast
-        .modelQuality
-        ?.fitScore,
+      bookingForecast.validation?.fitScore ??
+      bookingForecast.modelQuality?.fitScore,
     unit: "points"
   });
 
@@ -405,9 +435,8 @@ function buildBusinessInsightEvidenceRows(
     label:
       "Booking Forecast Mean Absolute Error",
     numericValue:
-      bookingForecast
-        .modelQuality
-        ?.meanAbsoluteError,
+      bookingForecast.validation?.mae ??
+      bookingForecast.modelQuality?.meanAbsoluteError,
     unit: "bookings"
   });
 
@@ -643,6 +672,47 @@ async function saveBusinessInsightSnapshot({
       insights
     );
 
+  /*
+   * Persist the exact evidence keys exposed to the AI contract so every
+   * generated statement can be audited against the snapshot that produced it.
+   */
+  if (typeof buildTrustedBusinessDataset === "function") {
+    const trustedData = buildTrustedBusinessDataset(aiPayload || {});
+    const existingKeys = new Set(
+      evidenceRows.map(row => row.evidenceKey)
+    );
+
+    for (const item of trustedData.evidence || []) {
+      if (!item?.key || existingKeys.has(item.key)) continue;
+
+      const numericValue =
+        typeof item.value === "number" && Number.isFinite(item.value)
+          ? item.value
+          : null;
+      const textValue =
+        typeof item.value === "string" || typeof item.value === "boolean"
+          ? String(item.value).slice(0, 1000)
+          : null;
+      const details =
+        item.value && typeof item.value === "object"
+          ? item.value
+          : null;
+
+      evidenceRows.push({
+        evidenceKey: String(item.key).slice(0, 160),
+        evidenceGroup: String(item.key).split(".")[0].slice(0, 80),
+        label: String(item.label || item.key).slice(0, 255),
+        numericValue,
+        textValue,
+        unit: null,
+        sourceTable: null,
+        sourceRecordId: null,
+        details
+      });
+      existingKeys.add(item.key);
+    }
+  }
+
   return withDbTransaction(
     async connection => {
       const result =
@@ -683,9 +753,8 @@ async function saveBusinessInsightSnapshot({
             periodEnd,
 
             String(
-              insights
-                ?.settingsUsed
-                ?.methodologyVersion ||
+              aiPayload?.analysisContractVersion ||
+              insights?.settingsUsed?.methodologyVersion ||
               "1.0"
             ).slice(0, 30),
 

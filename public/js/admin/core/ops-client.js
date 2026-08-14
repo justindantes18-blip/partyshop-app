@@ -3,6 +3,7 @@
 const API = {
   login: "/api/login",
   dashboard: "/api/admin-dashboard",
+  dashboardRange: (period, anchor) => `/api/admin-dashboard?period=${encodeURIComponent(period)}&anchor=${encodeURIComponent(anchor)}`,
   bookings: "/api/bookings",
   inventory: "/api/inventory",
   services: "/api/services",
@@ -19,6 +20,8 @@ const API = {
   insightUsage: "/api/admin-business-insights/usage",
   insightSnapshots: "/api/admin-business-insights/snapshots",
   insightSnapshot: id => `/api/admin-business-insights/snapshots/${encodeURIComponent(id)}`,
+  aiWorkspaceQuery: "/api/ai-workspace/query",
+  aiWorkspaceContext: "/api/ai-workspace/context",
   logs: "/api/admin-activity-logs",
   settings: "/api/shop-settings",
   notifications: "/api/notifications",
@@ -27,6 +30,7 @@ const API = {
   notificationsReadAll: "/api/notifications/read-all",
   requestStatus: (id) => `/api/admin/custom-item-requests/${encodeURIComponent(id)}/status`,
   requestDetails: (id) => `/api/admin/custom-item-requests/${encodeURIComponent(id)}`,
+  requestMessages: (id) => `/api/custom-item-requests/${encodeURIComponent(id)}/messages`,
   requestViewed: (id) => `/api/admin/custom-item-requests/${encodeURIComponent(id)}/viewed`,
 };
 

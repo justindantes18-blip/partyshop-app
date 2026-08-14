@@ -30,6 +30,61 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  normalizeOptionalPhone
+} = require("../../utils/shared/phone");
+
+const {
+  reserveBusinessCode
+} = require(
+  "../../utils/shared/business-code-sequence"
+);
+
+const {
+  createCustomPackageBookingIdentity,
+  stripReservedBookingIdentity,
+  withCustomPackageBookingIdentity
+} = require("../../services/booking/customer-booking-display");
+
+const {
+  reserveBookingEventDatesInTransaction
+} = require(
+  "../../services/booking/event-date-reservations"
+);
+
+const {
+  createBookingAvailabilitySnapshotLoader,
+  validateBookingAvailabilityInTransaction
+} = require(
+  "../../services/booking/booking-availability"
+);
+
+const loadRegularBookingAvailabilitySnapshot =
+  createBookingAvailabilitySnapshotLoader({
+    query: (_connection, sql, params) => dbQuery(sql, params),
+    lockRows: false
+  });
+
+const {
+  isTrustedRentalOnlyBooking
+} = require(
+  "../../services/booking/booking-exclusivity"
+);
+
+const {
+  EXPIRED_RENTAL_CHECKOUT_MESSAGE,
+  expireStaleRentalCheckoutHolds,
+  consumeExpiredRentalCheckoutNotice
+} = require(
+  "../../services/booking/rental-checkout-holds"
+);
+
+const {
+  initializeBookingServiceFulfillmentsInTransaction
+} = require(
+  "../../services/booking/booking-fulfillment"
+);
+
 function createBookingCreateRoutes({
   bookingSelectionSetup,
   cateringSetup,
@@ -97,6 +152,7 @@ bookingCreateRoutes.post(
   event_date,
   event_end_date,
   event_start_time,
+  alternate_contact_phone,
   guest_count,
   package_id,
   package_name,
@@ -113,7 +169,7 @@ bookingCreateRoutes.post(
 
   booking_items = parseBookingJsonValue(booking_items, []);
   event_addons = parseBookingJsonValue(event_addons, []);
-  customer_selections = parseBookingJsonValue(customer_selections, {});
+  customer_selections = stripReservedBookingIdentity(parseBookingJsonValue(customer_selections, {}));
   selected_variants = parseBookingJsonValue(selected_variants, {});
   selected_catering_dishes = parseBookingJsonValue(selected_catering_dishes, []);
   reference_images = parseBookingJsonValue(reference_images, []);
@@ -122,6 +178,15 @@ bookingCreateRoutes.post(
   if (isAiCheckoutDraftRequest(req.body)) {
     try {
       const aiCheckout = await deriveTrustedAiCheckoutPayload(req, req.body);
+      if (aiCheckout.salesItems.length) {
+        throw Object.assign(
+          new Error("Custom Packages with Shop Items must use the unified checkout."),
+          {
+            statusCode: 409,
+            code: "CUSTOM_PACKAGE_UNIFIED_CHECKOUT_REQUIRED"
+          }
+        );
+      }
       const trustedReferences = [];
       const cleanServices = aiCheckout.structuredServices.map(({ _package_service, _reference_path, ...service }) => { if (_reference_path) { service.reference_image_index = trustedReferences.length; trustedReferences.push({ path: _reference_path, name: "AI configuration reference" }); } return service; });
       req.aiTrustedReferences = trustedReferences;
@@ -130,26 +195,45 @@ bookingCreateRoutes.post(
       event_type = aiCheckout.eventType; event_date = aiCheckout.eventDate; guest_count = aiCheckout.guestCount;
       req.trustedAiCateringPax = aiCheckout.cateringPax;
       req.preserveTrustedAiGuestCount = true;
-      package_id = aiCheckout.packageId; package_name = aiCheckout.packageName || aiCheckout.bookingName;
+      package_id = aiCheckout.packageId;
+      package_name = "Custom Package";
       booking_items = aiCheckout.bookingItems; event_addons = standaloneServiceAddons;
-      customer_selections = { structured_services: cleanServices, primary_service_ids: primaryIds };
+      customer_selections = withCustomPackageBookingIdentity(
+        { structured_services: cleanServices, primary_service_ids: primaryIds },
+        createCustomPackageBookingIdentity({
+          packageId: aiCheckout.packageId,
+          packageName: aiCheckout.packageName,
+          trustedCheckout: aiCheckout
+        })
+      );
       submittedPrimaryServiceIds = customer_selections.primary_service_ids;
       selected_variants = {}; selected_catering_dishes = []; service_options = {};
     } catch (error) { cleanupFailedBookingUploads(); return checkoutAttemptHttpError(res, error); }
   }
 
   try {
+    alternate_contact_phone = normalizeOptionalPhone(alternate_contact_phone);
     const attemptKey = normalizeCheckoutAttemptKey(req.body?.checkout_attempt_key);
     const requestHash = buildCheckoutRequestHash({
       customerId,
       checkoutMode: "booking",
       payload: {
-        event_type, event_date, event_end_date, event_start_time, guest_count, package_id,
+        event_type, event_date, event_end_date, event_start_time, alternate_contact_phone, guest_count, package_id,
         venue_address: req.body?.venue_address, notes: req.body?.notes,
         payment_option: req.body?.payment_option, booking_items, event_addons, customer_selections,
         selected_variants, selected_catering_dishes, reference_images, service_options
       }
     });
+    await expireStaleRentalCheckoutHolds({
+      customerId,
+      attemptKey
+    });
+    if (await consumeExpiredRentalCheckoutNotice({ customerId, attemptKey })) {
+      throw Object.assign(
+        new Error(EXPIRED_RENTAL_CHECKOUT_MESSAGE),
+        { statusCode: 409, code: "CHECKOUT_RESERVATION_EXPIRED" }
+      );
+    }
     const claim = await claimCheckoutAttempt({ customerId, attemptKey, checkoutMode: "booking", requestHash });
     checkoutAttempt = claim.attempt;
     if (!claim.isNew && checkoutAttempt.booking_id) {
@@ -159,6 +243,7 @@ bookingCreateRoutes.post(
         ? "paid"
         : checkoutAttempt.checkout_url ? "awaiting_payment" : "prepared";
       await updateCheckoutAttempt(checkoutAttempt.id, { status: reusedStatus });
+      console.info("Checkout attempt reused existing Booking", { checkout_attempt_key: checkoutAttempt.attempt_key, customer_id: customerId, existing_booking_id: Number(checkoutAttempt.booking_id) });
       return res.json({ success: true, already_prepared: true, already_paid: reusedStatus === "paid", completed: reusedStatus === "paid", ...response });
     }
     if (!claim.isNew && ["awaiting_payment", "paid"].includes(String(checkoutAttempt.status))) {
@@ -274,7 +359,7 @@ bookingCreateRoutes.post(
 
   try {
     if (Number(package_id) > 0) {
-      trustedPackageComponents = await loadTrustedPackageComponents(package_id);
+      trustedPackageComponents = await loadTrustedPackageComponents(package_id, event_type);
       const packageServiceIds = new Set(trustedPackageComponents.services.map(item => Number(item.service_id || 0)).filter(Boolean));
       const packageInventoryIds = new Set(trustedPackageComponents.inventoryItems.map(item => Number(item.inventory_id || 0)).filter(Boolean));
       if (submittedServiceAddons.some(item => packageServiceIds.has(Number(item.service_id || item.inventory_id || 0)))) {
@@ -320,29 +405,21 @@ bookingCreateRoutes.post(
     try {
       const inventoryIds = allItemsToCheck.map(it => Number(it.inventory_id));
 
-      const stockRows = await dbQuery(
-        `SELECT id, item_name, quantity, item_type FROM inventory WHERE id IN (?)`,
-        [inventoryIds]
+      await expireStaleRentalCheckoutHolds({
+        inventoryIds,
+        startDate,
+        endDate
+      });
+
+      const availability = await loadRegularBookingAvailabilitySnapshot(
+        null,
+        inventoryIds,
+        startDate,
+        endDate
       );
       const stockMap = {};
-      for (const row of stockRows || []) {
-        stockMap[Number(row.id)] = { item_name: row.item_name, quantity: Number(row.quantity || 0), item_type: String(row.item_type || "").toLowerCase() };
-      }
-
-      // Pending reservations overlapping this event date range (not yet deducted)
-      const reservedRows = await dbQuery(
-        `SELECT bi.inventory_id, SUM(bi.qty) AS reserved_qty
-         FROM booking_items bi
-         JOIN bookings b ON bi.booking_id = b.id
-         WHERE b.status NOT IN ('awaiting_payment', 'cancelled')
-           AND bi.inventory_id IN (?)
-           AND (DATE(b.event_date) <= ? AND DATE(COALESCE(b.event_end_date, b.event_date)) >= ?)
-         GROUP BY bi.inventory_id`,
-        [inventoryIds, endDate, startDate]
-      );
-      const pendingMap = {};
-      for (const row of reservedRows || []) {
-        pendingMap[Number(row.inventory_id)] = Number(row.reserved_qty || 0);
+      for (const [inventoryId, row] of availability) {
+        stockMap[inventoryId] = row;
       }
 
       const blockedItems = [];
@@ -354,7 +431,9 @@ bookingCreateRoutes.post(
           blockedItems.push(`"${it.item_name || id}" is not in the catalog.`);
           continue;
         }
-        const effective = stock.item_type === "for_sale" ? stock.quantity : stock.quantity - (pendingMap[id] || 0);
+        const effective = String(stock.item_type || "").toLowerCase() === "for_sale"
+          ? Number(stock.physical_quantity || 0)
+          : Number(stock.available_quantity || 0);
         if (effective < needed) {
           blockedItems.push(
             effective <= 0
@@ -467,6 +546,16 @@ bookingCreateRoutes.post(
     });
   }
 
+  const rentalOnlyBooking = isTrustedRentalOnlyBooking({
+    packageId: package_id,
+    inventoryItems: [
+      ...(Array.isArray(booking_items) ? booking_items : []),
+      ...(Array.isArray(event_addons) ? event_addons : [])
+    ],
+    structuredServices: trustedStructuredSelections.services,
+    serviceAddons: trustedServiceAddons.items
+  });
+
   try {
     const bookingResult = await withDbTransaction(async connection => {
       const lockedAttempt = await readCheckoutAttemptForUpdate(connection, customerId, checkoutAttempt.attempt_key);
@@ -482,9 +571,12 @@ bookingCreateRoutes.post(
       }
       const customer = customerRows[0];
 
-      const countRows = await transactionQuery(connection, "SELECT COUNT(*) AS total FROM bookings");
-      const nextNumber = Number(countRows[0]?.total || 0) + 1;
-      const bookingCode = `BK-${new Date().getFullYear()}-${String(nextNumber).padStart(3, "0")}`;
+      const bookingCode =
+        await reserveBusinessCode({
+          connection,
+          codeType: "BK",
+          padLength: 3
+        });
 
       const submittedPackageId = Number(package_id);
 
@@ -529,6 +621,17 @@ bookingCreateRoutes.post(
         const path = String(image?.path || "").trim();
         return path && images.findIndex(candidate => String(candidate?.path || "").trim() === path) === index;
       });
+
+      await validateBookingAvailabilityInTransaction(
+        connection,
+        [
+          ...(Array.isArray(booking_items) ? booking_items : []),
+          ...(Array.isArray(event_addons) ? event_addons : [])
+        ],
+        startDate,
+        endDate
+      );
+
       const result = await transactionQuery(
         connection,
             `INSERT INTO bookings
@@ -564,9 +667,10 @@ bookingCreateRoutes.post(
               selected_variants,
               selected_catering_dishes,
               reference_images,
-              service_options
+              service_options,
+              alternate_contact_phone
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               bookingCode,
               customer.id,
@@ -599,11 +703,42 @@ bookingCreateRoutes.post(
               JSON.stringify(selected_variants || {}),
               JSON.stringify(trustedCateringSelections.selected_catering_dishes || []),
               JSON.stringify(trustedReferenceImages),
-              JSON.stringify(trustedCateringSelections.service_options || {})
+              JSON.stringify(trustedCateringSelections.service_options || {}),
+              alternate_contact_phone
             ]
       );
 
-      const bookingId = result.insertId;
+      const bookingId =
+        result.insertId;
+
+      if (!rentalOnlyBooking) {
+        await reserveBookingEventDatesInTransaction(
+          connection,
+          {
+            startDate,
+            endDate,
+            bookingId,
+            customerId: customer.id,
+            checkoutAttemptId:
+              lockedAttempt.id,
+            checkoutGroupId: null,
+            reservationStatus:
+              "prepared",
+            holdExpiresAt: null
+          }
+        );
+      }
+
+      await initializeBookingServiceFulfillmentsInTransaction(
+        connection,
+        {
+          bookingId,
+          primaryServices:
+            trustedStructuredSelections.services,
+          addonServices:
+            trustedServiceAddons.items
+        }
+      );
 
       try {
         await saveBookingServiceSelections(
@@ -658,8 +793,11 @@ bookingCreateRoutes.post(
 
     if (bookingResult.existing) {
       cleanupFailedBookingUploads();
+      console.info("Checkout transaction reused existing Booking", { checkout_attempt_key: checkoutAttempt.attempt_key, customer_id: customerId, existing_booking_id: Number(bookingResult.bookingId) });
       return res.json({ success: true, already_prepared: true, ...bookingResult.response });
     }
+
+    console.info("Checkout attempt inserted Booking", { checkout_attempt_key: checkoutAttempt.attempt_key, customer_id: customerId, new_booking_id: Number(bookingResult.bookingId) });
 
     try {
       await createStructuredServiceBookingRequests({ bookingId: bookingResult.bookingId, customerId, customerName: bookingResult.customerName, eventDate: startDate, eventType: event_type, services: [...trustedStructuredSelections.services, ...trustedServiceAddons.items] });

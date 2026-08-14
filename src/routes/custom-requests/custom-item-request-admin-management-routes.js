@@ -11,6 +11,21 @@ const {
   logAdminActivity
 } = require("../../services/admin/admin-activity");
 
+const {
+  withDbTransaction
+} = require("../../database/transaction");
+
+const {
+  transactionQuery
+} = require("../../database/query");
+
+const CUSTOM_REQUEST_STATUSES = Object.freeze([
+  "pending",
+  "reviewed",
+  "approved",
+  "declined"
+]);
+
 const customItemRequestAdminManagementRoutes =
   express.Router();
 
@@ -93,13 +108,13 @@ customItemRequestAdminManagementRoutes.get(
          event_type,
          staff_reply,
          reviewed_by,
-         DATE_FORMAT(reviewed_at, '%Y-%m-%d %H:%i:%s') AS reviewed_at,
-         DATE_FORMAT(admin_viewed_at, '%Y-%m-%d %H:%i:%s') AS admin_viewed_at,
+         DATE_FORMAT(reviewed_at, '%Y-%m-%dT%H:%i:%s.000Z') AS reviewed_at,
+         DATE_FORMAT(admin_viewed_at, '%Y-%m-%dT%H:%i:%s.000Z') AS admin_viewed_at,
          CASE
            WHEN admin_viewed_at IS NULL THEN 1
            ELSE 0
          END AS is_admin_unread,
-         DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS created_at
+         DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.000Z') AS created_at
        FROM custom_item_requests
        WHERE id = ?
        LIMIT 1`,
@@ -128,7 +143,7 @@ customItemRequestAdminManagementRoutes.get(
 customItemRequestAdminManagementRoutes.patch(
   "/admin/custom-item-requests/:id/status",
   requireBackOffice,
-  (req, res) => {
+  async (req, res) => {
     const id =
       Number(req.params.id);
 
@@ -143,15 +158,6 @@ customItemRequestAdminManagementRoutes.patch(
     const reviewedBy =
       actor.name;
 
-    const allowed = [
-      "pending",
-      "reviewed",
-      "approved",
-      "rejected",
-      "declined",
-      "completed"
-    ];
-
     if (!id) {
       return res.status(400).json({
         message:
@@ -159,37 +165,76 @@ customItemRequestAdminManagementRoutes.patch(
       });
     }
 
-    if (!allowed.includes(status)) {
+    if (!CUSTOM_REQUEST_STATUSES.includes(status)) {
       return res.status(400).json({
         message:
           "Invalid request status."
       });
     }
 
-    db.query(
-      `UPDATE custom_item_requests
-       SET status = ?,
-           reviewed_by = ?,
-           reviewed_at = CASE
-             WHEN ? IN ('reviewed', 'approved', 'rejected', 'declined', 'completed')
-             THEN NOW()
-             ELSE reviewed_at
-           END
-       WHERE id = ?`,
-      [
-        status,
-        reviewedBy,
-        status,
-        id
-      ],
-      err => {
-        if (err) {
-          return res.status(500).json({
-            message:
-              "Unable to update the request status right now."
-          });
+    try {
+      const result = await withDbTransaction(async connection => {
+        const currentRows = await transactionQuery(
+          connection,
+          `SELECT id, status
+           FROM custom_item_requests
+           WHERE id = ?
+           LIMIT 1
+           FOR UPDATE`,
+          [id]
+        );
+
+        if (!currentRows.length) {
+          const error = new Error("Request not found.");
+          error.statusCode = 404;
+          throw error;
         }
 
+        const currentStatus = String(currentRows[0].status || "").toLowerCase();
+        if (currentStatus === status) {
+          return {
+            status: currentStatus,
+            unchanged: true
+          };
+        }
+
+        await transactionQuery(
+          connection,
+          `UPDATE custom_item_requests
+           SET status = ?,
+               reviewed_by = ?,
+               reviewed_at = CASE
+                 WHEN ? IN ('reviewed', 'approved', 'declined')
+                 THEN NOW()
+                 ELSE reviewed_at
+               END
+           WHERE id = ?`,
+          [status, reviewedBy, status, id]
+        );
+
+        const persistedRows = await transactionQuery(
+          connection,
+          `SELECT status
+           FROM custom_item_requests
+           WHERE id = ?
+           LIMIT 1`,
+          [id]
+        );
+        const persistedStatus = String(persistedRows[0]?.status || "").toLowerCase();
+
+        if (persistedStatus !== status) {
+          const error = new Error("The selected request status is not supported by the current database.");
+          error.statusCode = 409;
+          throw error;
+        }
+
+        return {
+          status: persistedStatus,
+          unchanged: false
+        };
+      });
+
+      if (!result.unchanged) {
         logAdminActivity({
           admin_id: actor.id,
           admin_name: reviewedBy,
@@ -203,16 +248,25 @@ customItemRequestAdminManagementRoutes.patch(
           details:
             `Marked custom request ${id} as ${status}.`
         });
-
-        res.json({
-          success: true,
-          status
-        });
       }
-    );
+
+      return res.json({
+        success: true,
+        status: result.status,
+        unchanged: result.unchanged
+      });
+    } catch (error) {
+      return res.status(Number(error?.statusCode) || 500).json({
+        message:
+          Number(error?.statusCode) === 404 || Number(error?.statusCode) === 409
+            ? error.message
+            : "Unable to update the request status right now."
+      });
+    }
   }
 );
 
 module.exports = {
+  CUSTOM_REQUEST_STATUSES,
   customItemRequestAdminManagementRoutes
 };

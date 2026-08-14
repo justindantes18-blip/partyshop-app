@@ -3,6 +3,10 @@ const { dbQuery } = require("../../../database/query");
 const { requireBackOffice } = require("../../../middleware/auth");
 const { logServerError } = require("../../../utils/shared/logger");
 const {
+  getAiFeatureLabel,
+  resolveStoredAiActor
+} = require("../../../services/ai/runtime/ai-request-attribution");
+const {
   BUSINESS_SQL_UTC_OFFSET,
   BUSINESS_SQL_LOCAL_OFFSET
 } = require("../../../services/ai/business-insights/business-insight-periods");
@@ -286,6 +290,8 @@ router.get(
             SELECT
               l.id,
               l.actor_user_id,
+              l.actor_type,
+              l.actor_name_snapshot,
               l.feature,
               l.model,
               l.input_tokens,
@@ -479,11 +485,11 @@ router.get(
           },
   
           byFeature:
-            featureRows.map(row => ({
-              feature:
-                String(
-                  row.feature || "unknown"
-                ),
+            featureRows.map(row => {
+              const featureKey = String(row.feature || "openai_request").trim() || "openai_request";
+              return {
+              featureKey,
+              featureLabel: getAiFeatureLabel(featureKey),
   
               requestCount:
                 Number(
@@ -519,7 +525,7 @@ router.get(
                     0
                   )
                 )
-            })),
+            }}),
   
           byModel:
             modelRows.map(row => ({
@@ -574,29 +580,16 @@ router.get(
               ),
   
           recentRequests:
-            recentRows.map(row => ({
+            recentRows.map(row => {
+              const featureKey = String(row.feature || "openai_request").trim() || "openai_request";
+              return {
               id:
                 Number(row.id),
   
-              actor: {
-                id:
-                  Number(
-                    row.actor_user_id ||
-                    0
-                  ) || null,
+              actor: resolveStoredAiActor(row),
   
-                name:
-                  row.actor_name ||
-                  "System or unknown user",
-  
-                role:
-                  row.actor_role || ""
-              },
-  
-              feature:
-                String(
-                  row.feature || "unknown"
-                ),
+              featureKey,
+              featureLabel: getAiFeatureLabel(featureKey),
   
               model:
                 String(
@@ -648,7 +641,7 @@ router.get(
   
               createdAt:
                 row.created_at
-            }))
+            }} )
         });
       } catch (error) {
         logServerError(

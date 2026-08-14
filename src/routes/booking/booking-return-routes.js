@@ -20,133 +20,158 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  requireBackOffice,
+  getBackOfficeActor
+} = require("../../middleware/auth");
+
+function defaultReturnValidationError(message) {
+  const error = new Error(message);
+  error.statusCode = 400;
+  return error;
+}
+
+function normalizeSubmittedReturnItems(
+  value,
+  createValidationError = defaultReturnValidationError
+) {
+  if (!Array.isArray(value) || value.length > 500) {
+    throw createValidationError("Invalid return item details.");
+  }
+
+  const seenIds = new Set();
+
+  return value.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw createValidationError("Invalid return item details.");
+    }
+
+    const bookingItemId = Number(
+      item.bookingItemId ?? item.booking_item_id ?? item.id
+    );
+
+    if (
+      !Number.isSafeInteger(bookingItemId) ||
+      bookingItemId <= 0 ||
+      seenIds.has(bookingItemId)
+    ) {
+      throw createValidationError("Invalid return item details.");
+    }
+
+    seenIds.add(bookingItemId);
+
+    const readRequiredQuantity = (...keys) => {
+      const key = keys.find((candidate) => item[candidate] !== undefined);
+      const rawQuantity = key ? item[key] : undefined;
+      const quantity = typeof rawQuantity === "number"
+        ? rawQuantity
+        : typeof rawQuantity === "string" && /^\d+$/.test(rawQuantity.trim())
+          ? Number(rawQuantity)
+          : NaN;
+
+      if (!Number.isSafeInteger(quantity) || quantity < 0) {
+        throw createValidationError(
+          "Damaged and lost quantities must be non-negative whole numbers."
+        );
+      }
+
+      return quantity;
+    };
+
+    const itemNotes = String(item.return_notes || "").trim();
+
+    if (itemNotes.length > 500) {
+      throw createValidationError(
+        "Return notes must be 500 characters or fewer."
+      );
+    }
+
+    return {
+      bookingItemId,
+      qtyDamaged: readRequiredQuantity("qty_damaged", "damaged_qty"),
+      qtyLost: readRequiredQuantity("qty_lost", "lost_qty"),
+      returnNotes: itemNotes
+    };
+  });
+}
+
+function deriveFinalReturnQuantities({
+  releasedQty,
+  qtyDamaged,
+  qtyLost,
+  existingReturned = 0,
+  existingDamaged = 0,
+  existingLost = 0
+}) {
+  const quantities = [
+    releasedQty,
+    qtyDamaged,
+    qtyLost,
+    existingReturned,
+    existingDamaged,
+    existingLost
+  ];
+
+  if (quantities.some((quantity) =>
+    !Number.isSafeInteger(quantity) || quantity < 0
+  )) {
+    throw defaultReturnValidationError(
+      "Return quantities must be non-negative whole numbers."
+    );
+  }
+
+  if (qtyDamaged + qtyLost > releasedQty) {
+    throw defaultReturnValidationError(
+      "Damaged and lost quantities cannot exceed the released quantity."
+    );
+  }
+
+  const qtyReturned = releasedQty - qtyDamaged - qtyLost;
+  const returnedDelta = qtyReturned - existingReturned;
+  const damagedDelta = qtyDamaged - existingDamaged;
+  const lostDelta = qtyLost - existingLost;
+
+  if (returnedDelta < 0 || damagedDelta < 0 || lostDelta < 0) {
+    throw defaultReturnValidationError(
+      "Previously recorded return quantities cannot be reduced."
+    );
+  }
+
+  return {
+    qtyReturned,
+    qtyDamaged,
+    qtyLost,
+    accountedQty: qtyReturned + qtyDamaged + qtyLost,
+    returnedDelta,
+    damagedDelta,
+    lostDelta
+  };
+}
+
+function validateReturnItemCoverage(
+  submittedItems,
+  returnItems,
+  createValidationError = defaultReturnValidationError
+) {
+  const knownIds = new Set(
+    (returnItems || []).map((item) => Number(item.id))
+  );
+
+  if (
+    submittedItems.length !== returnItems.length ||
+    submittedItems.some((item) => !knownIds.has(item.bookingItemId))
+  ) {
+    throw createValidationError(
+      "Every released rental item must be represented exactly once."
+    );
+  }
+}
+
 function createBookingReturnRoutes({
-  normalizeStaffActorName,
-  verifyStaffScanPin,
   createQrActionError,
   logInventoryMovement,
   logAdminActivity
 } = {}) {
-  function normalizeSubmittedReturnItems(
-    value
-  ) {
-    if (
-      !Array.isArray(value) ||
-      value.length > 500
-    ) {
-      throw createQrActionError(
-        400,
-        "Invalid return item details."
-      );
-    }
-
-    const seenIds = new Set();
-
-    return value.map((item) => {
-      if (
-        !item ||
-        typeof item !== "object" ||
-        Array.isArray(item)
-      ) {
-        throw createQrActionError(
-          400,
-          "Invalid return item details."
-        );
-      }
-
-      const bookingItemId =
-        Number(
-          item.booking_item_id ??
-          item.id
-        );
-
-      if (
-        !Number.isInteger(
-          bookingItemId
-        ) ||
-        bookingItemId <= 0 ||
-        seenIds.has(bookingItemId)
-      ) {
-        throw createQrActionError(
-          400,
-          "Invalid return item details."
-        );
-      }
-
-      seenIds.add(bookingItemId);
-
-      const readQuantity = (
-        ...keys
-      ) => {
-        const key = keys.find(
-          (candidate) =>
-            item[candidate] !==
-            undefined
-        );
-
-        if (!key) {
-          return undefined;
-        }
-
-        const quantity =
-          Number(item[key]);
-
-        if (
-          !Number.isInteger(
-            quantity
-          ) ||
-          quantity < 0
-        ) {
-          throw createQrActionError(
-            400,
-            "Invalid return item details."
-          );
-        }
-
-        return quantity;
-      };
-
-      const itemNotes =
-        String(
-          item.return_notes || ""
-        ).trim();
-
-      if (
-        itemNotes.length > 500
-      ) {
-        throw createQrActionError(
-          400,
-          "Return notes must be 500 characters or fewer."
-        );
-      }
-
-      return {
-        bookingItemId,
-
-        qtyReturned:
-          readQuantity(
-            "qty_returned",
-            "returned_qty"
-          ),
-
-        qtyDamaged:
-          readQuantity(
-            "qty_damaged",
-            "damaged_qty"
-          ),
-
-        qtyLost:
-          readQuantity(
-            "qty_lost",
-            "lost_qty"
-          ),
-
-        returnNotes:
-          itemNotes
-      };
-    });
-  }
-
   const bookingReturnRoutes =
     express.Router();
 
@@ -156,35 +181,13 @@ function createBookingReturnRoutes({
     qrActionIpLimiter,
     qrActionTokenLimiter,
     requireValidQrToken,
+    requireBackOffice,
     async (req, res) => {
+      const actor =
+        getBackOfficeActor(req);
+
       const returnedBy =
-        normalizeStaffActorName(
-          req.body?.returned_by ||
-          req.body?.staff_name
-        );
-
-      if (!returnedBy) {
-        return res.status(400).json({
-          message:
-            "Enter a valid staff name."
-        });
-      }
-
-      const authorization =
-        verifyStaffScanPin(
-          req.body?.staff_pin
-        );
-
-      if (!authorization.ok) {
-        return res
-          .status(
-            authorization.statusCode
-          )
-          .json({
-            message:
-              authorization.message
-          });
-      }
+        actor.name;
 
       const returnNotes =
         String(
@@ -216,7 +219,12 @@ function createBookingReturnRoutes({
 
         submittedItems =
           normalizeSubmittedReturnItems(
-            submittedSource
+            submittedSource,
+            (message) =>
+              createQrActionError(
+                400,
+                message
+              )
           );
       } catch (error) {
         return res
@@ -285,23 +293,6 @@ function createBookingReturnRoutes({
                 ).toLowerCase() ===
                 "returned"
               ) {
-                if (
-                  String(
-                    booking.status ||
-                    ""
-                  ).toLowerCase() !==
-                  "completed"
-                ) {
-                  await transactionQuery(
-                    connection,
-                    `UPDATE bookings
-                     SET status =
-                       'completed'
-                     WHERE id = ?`,
-                    [booking.id]
-                  );
-                }
-
                 return {
                   booking,
                   alreadyCompleted:
@@ -332,33 +323,32 @@ function createBookingReturnRoutes({
                      AND LOWER(
                        i.item_type
                      ) <> 'for_sale'
+                     AND COALESCE(
+                       bi.qty_released,
+                       0
+                     ) > 0
                    FOR UPDATE`,
                   [booking.id]
                 );
 
-              const knownIds =
-                new Set(
-                  (
-                    returnItems || []
-                  ).map(
-                    (item) =>
-                      Number(item.id)
-                  )
-                );
-
               if (
-                submittedItems.some(
-                  (item) =>
-                    !knownIds.has(
-                      item.bookingItemId
-                    )
-                )
+                !returnItems.length
               ) {
                 throw createQrActionError(
                   400,
-                  "Invalid return item details."
+                  "This booking has no released rental items to return."
                 );
               }
+
+              validateReturnItemCoverage(
+                submittedItems,
+                returnItems,
+                (message) =>
+                  createQrActionError(
+                    400,
+                    message
+                  )
+              );
 
               const submittedById =
                 new Map(
@@ -386,9 +376,6 @@ function createBookingReturnRoutes({
                   )
                 );
 
-              let allAccounted =
-                true;
-
               for (
                 const item of
                 returnItems || []
@@ -396,21 +383,14 @@ function createBookingReturnRoutes({
                 const itemId =
                   Number(item.id);
 
-                const hasSubmittedDetails =
-                  submittedById.has(
-                    itemId
-                  );
-
                 const submitted =
                   submittedById.get(
                     itemId
-                  ) || {};
+                  );
 
                 const releasedQty =
                   Number(
-                    item.qty_released ||
-                    item.qty ||
-                    0
+                    item.qty_released
                   );
 
                 const existingReturned =
@@ -431,97 +411,35 @@ function createBookingReturnRoutes({
                     0
                   );
 
-                const hasExistingReturn =
-                  existingReturned > 0 ||
-                  existingDamaged > 0 ||
-                  existingLost > 0 ||
-                  String(
-                    item.return_status ||
-                    ""
-                  ).toLowerCase() ===
-                    "partial_return";
+                let finalQuantities;
 
-                const qtyDamaged =
-                  hasSubmittedDetails
-                    ? (
-                        submitted
-                          .qtyDamaged ??
-                        existingDamaged
-                      )
-                    : existingDamaged;
-
-                const qtyLost =
-                  hasSubmittedDetails
-                    ? (
-                        submitted
-                          .qtyLost ??
-                        existingLost
-                      )
-                    : existingLost;
-
-                const qtyReturned =
-                  hasSubmittedDetails
-                    ? (
-                        submitted
-                          .qtyReturned ??
-                        existingReturned
-                      )
-                    : hasExistingReturn
-                      ? Math.max(
-                          existingReturned,
-                          releasedQty -
-                            qtyDamaged -
-                            qtyLost
-                        )
-                      : releasedQty;
-
-                const accountedQty =
-                  qtyReturned +
-                  qtyDamaged +
-                  qtyLost;
-
-                if (
-                  accountedQty >
-                  releasedQty
-                ) {
+                try {
+                  finalQuantities =
+                    deriveFinalReturnQuantities({
+                      releasedQty,
+                      qtyDamaged:
+                        submitted.qtyDamaged,
+                      qtyLost:
+                        submitted.qtyLost,
+                      existingReturned,
+                      existingDamaged,
+                      existingLost
+                    });
+                } catch (error) {
                   throw createQrActionError(
                     400,
-                    "Return quantities cannot exceed the released quantity."
+                    error.message
                   );
                 }
 
-                const returnedDelta =
-                  qtyReturned -
-                  existingReturned;
-
-                const damagedDelta =
-                  qtyDamaged -
-                  existingDamaged;
-
-                const lostDelta =
-                  qtyLost -
-                  existingLost;
-
-                if (
-                  returnedDelta < 0 ||
-                  damagedDelta < 0 ||
-                  lostDelta < 0
-                ) {
-                  throw createQrActionError(
-                    400,
-                    "Previously recorded return quantities cannot be reduced."
-                  );
-                }
-
-                if (
-                  accountedQty <
-                    releasedQty ||
-                  qtyDamaged > 0 ||
-                  qtyLost > 0
-                ) {
-                  allAccounted =
-                    false;
-                }
+                const {
+                  qtyReturned,
+                  qtyDamaged,
+                  qtyLost,
+                  returnedDelta,
+                  damagedDelta,
+                  lostDelta
+                } = finalQuantities;
 
                 const itemNotes =
                   submitted
@@ -544,12 +462,7 @@ function createBookingReturnRoutes({
                     qtyDamaged,
                     qtyLost,
 
-                    accountedQty >=
-                      releasedQty &&
-                    qtyDamaged === 0 &&
-                    qtyLost === 0
-                      ? "returned"
-                      : "partial_return",
+                    "returned",
 
                     itemNotes || null,
                     item.id
@@ -699,21 +612,13 @@ function createBookingReturnRoutes({
                    return_status = ?,
                    returned_at = NOW(),
                    returned_by = ?,
-                   return_notes = ?,
-                   status = ?
+                   return_notes = ?
                  WHERE id = ?`,
                 [
-                  allAccounted
-                    ? "returned"
-                    : "partial_return",
+                  "returned",
 
                   returnedBy,
                   returnNotes || null,
-
-                  allAccounted
-                    ? "completed"
-                    : booking.status,
-
                   booking.id
                 ]
               );
@@ -722,7 +627,8 @@ function createBookingReturnRoutes({
                 booking,
                 alreadyCompleted:
                   false,
-                allAccounted
+                allAccounted:
+                  true
               };
             }
           );
@@ -731,6 +637,9 @@ function createBookingReturnRoutes({
           !result.alreadyCompleted
         ) {
           logAdminActivity({
+            admin_id:
+              actor.id,
+
             admin_name:
               returnedBy,
 
@@ -760,19 +669,13 @@ function createBookingReturnRoutes({
               ? (
                   `Booking ` +
                   `${result.booking.booking_code} ` +
-                  `is already marked as returned and completed.`
+                  `is already marked as returned.`
                 )
-              : result.allAccounted
-                ? (
-                    `Booking ` +
-                    `${result.booking.booking_code} ` +
-                    `marked as returned and completed.`
-                  )
-                : (
-                    `Booking ` +
-                    `${result.booking.booking_code} ` +
-                    `marked as partially returned.`
-                  )
+              : (
+                  `Booking ` +
+                  `${result.booking.booking_code} ` +
+                  `marked as returned. Review fulfillment before completing the Booking.`
+                )
         });
       } catch (error) {
         if (
@@ -807,5 +710,8 @@ function createBookingReturnRoutes({
 }
 
 module.exports = {
-  createBookingReturnRoutes
+  createBookingReturnRoutes,
+  deriveFinalReturnQuantities,
+  normalizeSubmittedReturnItems,
+  validateReturnItemCoverage
 };

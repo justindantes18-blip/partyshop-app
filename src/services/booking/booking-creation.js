@@ -12,6 +12,38 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  reserveBusinessCode
+} = require(
+  "../../utils/shared/business-code-sequence"
+);
+
+const {
+  reserveBookingEventDatesInTransaction
+} = require(
+  "./event-date-reservations"
+);
+
+const {
+  initializeBookingServiceFulfillmentsInTransaction
+} = require(
+  "./booking-fulfillment"
+);
+
+const {
+  withCustomPackageBookingIdentity
+} = require("./customer-booking-display");
+
+const {
+  isTrustedRentalOnlyBooking
+} = require("./booking-exclusivity");
+
+const {
+  normalizeOptionalPhone
+} = require("../../utils/shared/phone");
+
+
+
 function createBookingInTransactionFactory({
   normalizeServiceCategory,
   createBookingQrToken,
@@ -28,7 +60,9 @@ function createBookingInTransactionFactory({
       trustedStructuredSelections,
       bookingSubtotal,
       payment,
-      checkoutGroupId = null
+      checkoutGroupId = null,
+      checkoutAttemptId = null,
+      customerBookingIdentity = null
     }
   ) {
     const startDate =
@@ -46,6 +80,10 @@ function createBookingInTransactionFactory({
         booking.event_start_time
       );
 
+    const alternateContactPhone = normalizeOptionalPhone(
+      booking.alternate_contact_phone
+    );
+
     const hasRentals = [
       ...trustedBookingItems,
       ...trustedEventAddons
@@ -59,19 +97,13 @@ function createBookingInTransactionFactory({
         )
     );
 
-    const countRows =
-      await transactionQuery(
-        connection,
-        "SELECT COUNT(*) AS total FROM bookings"
-      );
-
     const bookingCode =
-      `BK-${new Date().getFullYear()}-` +
-      `${String(
-        Number(
-          countRows[0]?.total || 0
-        ) + 1
-      ).padStart(3, "0")}`;
+  await reserveBusinessCode({
+    connection,
+    codeType: "BK",
+    padLength: 3
+  });
+
 
     const componentSummary = [
       ...new Set(
@@ -104,14 +136,16 @@ function createBookingInTransactionFactory({
       .slice(0, 255) ||
       "Event Booking";
 
-    const packageName =
-      Number(
+  const packageName =
+  customerBookingIdentity
+    ? "Custom Package"
+    : Number(
         booking.package_id || 0
       ) > 0
-        ? String(
-            booking.package_name || ""
-          ).trim()
-        : componentSummary;
+      ? String(
+          booking.package_name || ""
+        ).trim()
+      : componentSummary;
 
     if (
       Number(
@@ -139,6 +173,18 @@ function createBookingInTransactionFactory({
         .services,
       ...trustedServiceAddons
     ];
+
+    const rentalOnlyBooking = isTrustedRentalOnlyBooking({
+      packageId: booking.package_id,
+      inventoryItems: [
+        ...trustedBookingItems,
+        ...trustedEventAddons
+      ],
+      structuredServices:
+        trustedStructuredSelections.services,
+      serviceAddons:
+        trustedServiceAddons
+    });
 
     const cateringServices =
       allStructuredServices.filter(
@@ -236,8 +282,8 @@ function createBookingInTransactionFactory({
           downpayment_required, amount_paid, payment_status, stock_deducted, amount, status, payment_option,
           required_payment, paid_amount, balance, agreed_partial_payment, agreed_terms, customer_selections,
           selected_addons, selected_variants, selected_catering_dishes, reference_images, service_options,
-          checkout_group_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'unpaid', 0, ?, 'awaiting_payment', ?, ?, 0, ?, 1, 1, ?, ?, '{}', ?, ?, ?, ?)`,
+          alternate_contact_phone, checkout_group_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'unpaid', 0, ?, 'awaiting_payment', ?, ?, 0, ?, 1, 1, ?, ?, '{}', ?, ?, ?, ?, ?)`,
         [
           bookingCode,
           customer.id,
@@ -278,7 +324,7 @@ function createBookingInTransactionFactory({
           payment.bookingPaymentRequired,
           bookingSubtotal,
 
-          JSON.stringify({
+          JSON.stringify(customerBookingIdentity ? withCustomPackageBookingIdentity({
             structured_services:
               allStructuredServices,
 
@@ -298,6 +344,11 @@ function createBookingInTransactionFactory({
               String(
                 booking.notes || ""
               ).trim()
+          }, customerBookingIdentity) : {
+            structured_services: allStructuredServices,
+            guest_count: Number(booking.guest_count || 0),
+            venue_address: String(booking.venue_address || "").trim(),
+            booking_notes: String(booking.notes || "").trim()
           }),
 
           JSON.stringify(
@@ -316,12 +367,42 @@ function createBookingInTransactionFactory({
             cateringServiceOptions
           ),
 
+          alternateContactPhone,
           checkoutGroupId
         ]
       );
 
     const bookingId =
       result.insertId;
+
+    if (!rentalOnlyBooking) {
+      await reserveBookingEventDatesInTransaction(
+        connection,
+        {
+          startDate,
+          endDate,
+          bookingId,
+          customerId:
+            customer.id,
+          checkoutAttemptId,
+          checkoutGroupId,
+          reservationStatus:
+            "prepared",
+          holdExpiresAt: null
+        }
+      );
+    }
+
+    await initializeBookingServiceFulfillmentsInTransaction(
+      connection,
+      {
+        bookingId,
+        primaryServices:
+          trustedStructuredSelections.services,
+        addonServices:
+          trustedServiceAddons
+      }
+    );
 
     try {
       await saveBookingServiceSelections(

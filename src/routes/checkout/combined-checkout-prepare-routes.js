@@ -1,5 +1,28 @@
 const express = require("express");
 
+const {
+  createCustomPackageBookingIdentity
+} = require("../../services/booking/customer-booking-display");
+
+const {
+  updateBookingEventDateReservationStatusInTransaction,
+  releaseBookingEventDatesInTransaction
+} = require(
+  "../../services/booking/event-date-reservations"
+);
+
+const {
+  EXPIRED_RENTAL_CHECKOUT_MESSAGE,
+  expireStaleRentalCheckoutHolds,
+  consumeExpiredRentalCheckoutNotice
+} = require(
+  "../../services/booking/rental-checkout-holds"
+);
+
+const {
+  normalizeOptionalPhone
+} = require("../../utils/shared/phone");
+
 function createCombinedCheckoutPrepareRoutes({
   requireCustomer,
   handleBookingUpload,
@@ -76,6 +99,7 @@ function createCombinedCheckoutPrepareRoutes({
   let preparedCheckout = null;
   let checkoutAttempt = null;
   let paymongoCreated = null;
+  let paymongoRequestStarted = false;
   try {
     await Promise.all([checkoutGroupStorageReady, bookingSelectionColumnsReady, checkoutAttemptStorageReady]);
     const checkoutGroupStorageError =
@@ -99,6 +123,13 @@ function createCombinedCheckoutPrepareRoutes({
     const agreed = value => value === true || value === 1 || value === "1";
     if (!customerId) throw Object.assign(new Error("Invalid customer account."), { statusCode: 400 });
     const aiCheckout = isAiCheckoutDraftRequest(submittedPayload) ? await deriveTrustedAiCheckoutPayload(req, submittedPayload) : null;
+    const customerBookingIdentity = aiCheckout
+      ? createCustomPackageBookingIdentity({
+          packageId: aiCheckout.packageId,
+          packageName: aiCheckout.packageName,
+          trustedCheckout: aiCheckout
+        })
+      : null;
     if (aiCheckout) {
       const trustedReferences = [];
       const cleanServices = aiCheckout.structuredServices.map(({ _package_service, _reference_path, ...service }) => { if (_reference_path) { service.reference_image_index = trustedReferences.length; trustedReferences.push({ path: _reference_path, name: "AI configuration reference" }); } return service; });
@@ -118,10 +149,21 @@ function createCombinedCheckoutPrepareRoutes({
       : "combined";
     const attemptKey = normalizeCheckoutAttemptKey(submittedPayload?.checkout_attempt_key);
     const requestHash = buildCheckoutRequestHash({ customerId, checkoutMode, payload: submittedPayload });
+    await expireStaleRentalCheckoutHolds({
+      customerId,
+      attemptKey
+    });
+    if (await consumeExpiredRentalCheckoutNotice({ customerId, attemptKey })) {
+      throw Object.assign(
+        new Error(EXPIRED_RENTAL_CHECKOUT_MESSAGE),
+        { statusCode: 409, code: "CHECKOUT_RESERVATION_EXPIRED" }
+      );
+    }
     const claim = await claimCheckoutAttempt({ customerId, attemptKey, checkoutMode, requestHash });
     checkoutAttempt = claim.attempt;
     if (!claim.isNew && ["awaiting_payment", "paid"].includes(String(checkoutAttempt.status))) {
       cleanupFailedCombinedUploads();
+      console.info("Combined checkout reused prepared records", { checkout_attempt_key: checkoutAttempt.attempt_key, customer_id: customerId, existing_booking_id: Number(checkoutAttempt.booking_id || 0) || null, existing_sales_order_id: Number(checkoutAttempt.sales_order_id || 0) || null });
       return res.json({ already_prepared: true, already_paid: String(checkoutAttempt.status) === "paid", ...checkoutAttemptResponse(checkoutAttempt) });
     }
 
@@ -147,7 +189,7 @@ function createCombinedCheckoutPrepareRoutes({
     });
     const primaryStructuredServices = classifiedServiceSelections.primaryServices;
     const serviceAddonConfigurations = classifiedServiceSelections.addonConfigurations;
-    const hasSubmittedBookingItems = Number(booking.package_id || 0) > 0 || submittedBookingItems.length > 0 || physicalAddons.length > 0 || serviceAddons.length > 0 || submittedStructuredServices.length > 0;
+    const hasSubmittedBookingItems = Boolean(aiCheckout) || Number(booking.package_id || 0) > 0 || submittedBookingItems.length > 0 || physicalAddons.length > 0 || serviceAddons.length > 0 || submittedStructuredServices.length > 0;
     const hasSubmittedSalesItems = submittedSalesItems.length > 0;
     if (!hasSubmittedBookingItems && !hasSubmittedSalesItems) {
       throw Object.assign(new Error("Your checkout has no eligible items."), { statusCode: 400 });
@@ -161,6 +203,7 @@ function createCombinedCheckoutPrepareRoutes({
     let trustedServiceAddons = { items: [], total: 0 };
     let bookingSubtotal = 0;
     if (hasSubmittedBookingItems) {
+      booking.alternate_contact_phone = normalizeOptionalPhone(booking.alternate_contact_phone);
       startDate = normalizeDateOnly(booking.event_date);
       endDate = normalizeDateOnly(booking.event_end_date) || startDate;
       eventStartTime = normalizeTimeOnly(booking.event_start_time);
@@ -213,7 +256,9 @@ function createCombinedCheckoutPrepareRoutes({
         eventAddons: trustedInventory.eventAddons
       });
       bookingSubtotal = Number((inventorySubtotal + trustedStructuredSelections.total + trustedServiceAddons.total).toFixed(2));
-      if (bookingSubtotal <= 0) throw Object.assign(new Error("The booking total is invalid."), { statusCode: 400 });
+      if (bookingSubtotal <= 0 && !(aiCheckout && hasSubmittedSalesItems)) {
+        throw Object.assign(new Error("The booking total is invalid."), { statusCode: 400 });
+      }
     }
 
     let trustedSales = { items: [], subtotal: 0 };
@@ -227,6 +272,10 @@ function createCombinedCheckoutPrepareRoutes({
       sale.fulfillment_method = fulfillmentMethod;
       sale.fulfillment_date = fulfillmentDate;
       sale.fulfillment_time = fulfillmentTime;
+      sale.contact_phone = normalizeOptionalPhone(sale.contact_phone);
+      if (!sale.contact_phone) {
+        throw Object.assign(new Error("Enter a valid Shop contact phone number."), { statusCode: 400 });
+      }
       sale.delivery_address = fulfillmentMethod === "delivery" ? String(sale.delivery_address || "").trim() : "";
       if (fulfillmentMethod === "delivery" && !sale.delivery_address) {
         throw Object.assign(new Error("Enter the delivery address."), { statusCode: 400 });
@@ -243,10 +292,21 @@ function createCombinedCheckoutPrepareRoutes({
       salesSubtotal: trustedSales.subtotal,
       paymentOption
     });
+    if (hasSubmittedBookingItems) {
+      await expireStaleRentalCheckoutHolds({
+        inventoryIds: [
+          ...trustedInventory.bookingItems,
+          ...trustedInventory.eventAddons
+        ].map(item => Number(item.inventory_id || 0)),
+        startDate,
+        endDate
+      });
+    }
     const customerRows = await dbQuery("SELECT id, full_name, role FROM users WHERE id = ? AND role = 'customer' LIMIT 1", [customerId]);
     if (!customerRows.length) throw Object.assign(new Error("Invalid customer account."), { statusCode: 400 });
 
-    if (Number(checkoutAttempt.checkout_group_id || 0) > 0) {
+    const reusedPreparedCheckout = Number(checkoutAttempt.checkout_group_id || 0) > 0;
+    if (reusedPreparedCheckout) {
       const revalidated = await withDbTransaction(async connection => {
         const lockedAttempt = await readCheckoutAttemptForUpdate(connection, customerId, attemptKey);
         if (!lockedAttempt || Number(lockedAttempt.id) !== Number(checkoutAttempt.id)) throw checkoutReviewRequired("The prepared checkout is no longer available. Please review your checkout.");
@@ -262,7 +322,24 @@ function createCombinedCheckoutPrepareRoutes({
         let bookingCode = null;
         let orderCode = null;
         if (Number(group.booking_id || 0) > 0) {
-          bookingValidation = await revalidatePreparedBookingCheckout(connection, { bookingId: Number(group.booking_id), customerId });
+         bookingValidation =
+        await revalidatePreparedBookingCheckout(
+          connection,
+          {
+            bookingId:
+              Number(
+                group.booking_id
+              ),
+
+            customerId,
+
+            checkoutAttemptId:
+              lockedAttempt.id,
+
+            checkoutGroupId:
+              group.id
+          }
+        );
           bookingCode = bookingValidation.booking.booking_code;
         }
         if (Number(group.sales_order_id || 0) > 0) {
@@ -360,7 +437,11 @@ function createCombinedCheckoutPrepareRoutes({
           trustedStructuredSelections,
           bookingSubtotal,
           payment: trustedPayment,
-          checkoutGroupId
+          checkoutGroupId,
+          checkoutAttemptId:
+            lockedAttempt.id,
+
+          customerBookingIdentity
         });
       }
       if (hasSubmittedSalesItems) {
@@ -397,14 +478,30 @@ function createCombinedCheckoutPrepareRoutes({
       return { checkoutGroupId, checkoutCode, bookingRecord, salesRecord };
     });
 
+    console.info(reusedPreparedCheckout ? "Combined checkout reused prepared records" : "Combined checkout inserted prepared records", {
+      checkout_attempt_key: checkoutAttempt.attempt_key,
+      customer_id: customerId,
+      [reusedPreparedCheckout ? "existing_booking_id" : "new_booking_id"]: Number(preparedCheckout.bookingRecord?.bookingId || 0) || null,
+      [reusedPreparedCheckout ? "existing_sales_order_id" : "new_sales_order_id"]: Number(preparedCheckout.salesRecord?.orderId || 0) || null
+    });
+
     try {
       const lineItems = [];
-      if (trustedPayment.bookingPaymentRequired > 0) {
+      if (customerBookingIdentity) {
+        lineItems.push({
+          currency: "PHP",
+          amount: Math.round(trustedPayment.paymentRequiredNow * 100),
+          name: "Custom Package Payment",
+          quantity: 1
+        });
+      } else if (trustedPayment.bookingPaymentRequired > 0) {
         lineItems.push({ currency: "PHP", amount: Math.round(trustedPayment.bookingPaymentRequired * 100), name: "Event Booking Payment", quantity: 1 });
       }
-      if (trustedPayment.salesPaymentRequired > 0) {
+      if (!customerBookingIdentity && trustedPayment.salesPaymentRequired > 0) {
         lineItems.push({ currency: "PHP", amount: Math.round(trustedPayment.salesPaymentRequired * 100), name: "Shop Items Payment", quantity: 1 });
       }
+
+      paymongoRequestStarted = true;
       paymongoCreated = await createPayMongoCheckoutSession({
         lineItems,
         description: `Yus Party Shop checkout ${preparedCheckout.checkoutCode}`,
@@ -425,7 +522,31 @@ function createCombinedCheckoutPrepareRoutes({
         const groups = await transactionQuery(connection, "SELECT id, payment_status FROM checkout_groups WHERE id = ? FOR UPDATE", [preparedCheckout.checkoutGroupId]);
         if (!groups.length || !["awaiting_payment", "failed"].includes(String(groups[0].payment_status))) throw new Error("Checkout group is no longer available.");
         await transactionQuery(connection, "UPDATE checkout_groups SET paymongo_checkout_id = ?, payment_status = 'awaiting_payment', status = 'pending' WHERE id = ?", [paymongoCreated.checkoutId, preparedCheckout.checkoutGroupId]);
-        if (preparedCheckout.bookingRecord) await transactionQuery(connection, "UPDATE bookings SET paymongo_checkout_id = ? WHERE id = ?", [paymongoCreated.checkoutId, preparedCheckout.bookingRecord.bookingId]);
+        if (preparedCheckout.bookingRecord) {
+          await transactionQuery(
+            connection,
+            `UPDATE bookings
+            SET paymongo_checkout_id = ?
+            WHERE id = ?`,
+            [
+              paymongoCreated.checkoutId,
+              preparedCheckout.bookingRecord.bookingId
+            ]
+          );
+
+          await updateBookingEventDateReservationStatusInTransaction(
+            connection,
+            {
+              bookingId:
+                preparedCheckout.bookingRecord.bookingId,
+
+              reservationStatus:
+                "awaiting_payment",
+
+              holdExpiresAt: null
+            }
+          );
+        }
         if (preparedCheckout.salesRecord) await transactionQuery(connection, "UPDATE sales_orders SET paymongo_checkout_id = ? WHERE id = ?", [paymongoCreated.checkoutId, preparedCheckout.salesRecord.orderId]);
         const finalResponse = {
           checkout_group_id: preparedCheckout.checkoutGroupId, checkout_code: preparedCheckout.checkoutCode,
@@ -453,14 +574,69 @@ function createCombinedCheckoutPrepareRoutes({
           remaining_booking_balance: trustedPayment.remainingBookingBalance
         }
       });
-    } catch (paymentError) {
-      if (!paymongoCreated) {
-        await dbQuery(
-          "UPDATE checkout_groups SET payment_status = 'failed', status = 'failed' WHERE id = ? AND payment_status = 'awaiting_payment'",
-          [preparedCheckout.checkoutGroupId]
-        ).catch(updateError => logServerError("mark combined checkout as failed", updateError));
-        await markCheckoutAttemptFailed(checkoutAttempt?.id, paymentError);
-      } else {
+      } catch (paymentError) {
+        if (!paymongoCreated) {
+          const providerStatus =
+            Number(
+              paymentError?.response?.status || 0
+            );
+
+          const canSafelyReleasePreparedDate =
+            !paymongoRequestStarted ||
+            (
+              providerStatus >= 400 &&
+              providerStatus < 500
+            );
+
+          if (
+            canSafelyReleasePreparedDate &&
+            preparedCheckout
+              ?.bookingRecord
+              ?.bookingId
+          ) {
+            await withDbTransaction(
+              async (connection) => {
+                await releaseBookingEventDatesInTransaction(
+                  connection,
+                  {
+                    bookingId:
+                      preparedCheckout
+                        .bookingRecord
+                        .bookingId
+                  }
+                );
+              }
+            ).catch(
+              (reservationError) =>
+                logServerError(
+                  "release failed combined checkout event date",
+                  reservationError
+                )
+            );
+          }
+
+          await dbQuery(
+            `UPDATE checkout_groups
+            SET payment_status = 'failed',
+                status = 'failed'
+            WHERE id = ?
+              AND payment_status = 'awaiting_payment'`,
+            [
+              preparedCheckout.checkoutGroupId
+            ]
+          ).catch(
+            updateError =>
+              logServerError(
+                "mark combined checkout as failed",
+                updateError
+              )
+          );
+
+          await markCheckoutAttemptFailed(
+            checkoutAttempt?.id,
+            paymentError
+          );
+        } else {
         const recoveryResponse = {
           checkout_group_id: preparedCheckout.checkoutGroupId,
           checkout_code: preparedCheckout.checkoutCode,
@@ -472,6 +648,41 @@ function createCombinedCheckoutPrepareRoutes({
           trusted_totals: { booking_subtotal: bookingSubtotal, sales_subtotal: trustedSales.subtotal, booking_payment_required: trustedPayment.bookingPaymentRequired, sales_payment_required: trustedPayment.salesPaymentRequired, payment_required_now: trustedPayment.paymentRequiredNow, remaining_booking_balance: trustedPayment.remainingBookingBalance }
         };
         await dbQuery("UPDATE checkout_groups SET paymongo_checkout_id = ?, payment_status = 'awaiting_payment', status = 'pending' WHERE id = ?", [paymongoCreated.checkoutId, preparedCheckout.checkoutGroupId]).catch(() => {});
+        if (preparedCheckout.bookingRecord?.bookingId) {
+  await withDbTransaction(
+    async (connection) => {
+      await transactionQuery(
+        connection,
+        `UPDATE bookings
+         SET paymongo_checkout_id = ?
+         WHERE id = ?`,
+        [
+          paymongoCreated.checkoutId,
+          preparedCheckout.bookingRecord.bookingId
+        ]
+      );
+
+      await updateBookingEventDateReservationStatusInTransaction(
+        connection,
+        {
+          bookingId:
+            preparedCheckout.bookingRecord.bookingId,
+
+          reservationStatus:
+            "awaiting_payment",
+
+          holdExpiresAt: null
+        }
+      );
+    }
+  ).catch(
+    (reservationError) =>
+      logServerError(
+        "preserve combined checkout event date after PayMongo checkout creation",
+        reservationError
+      )
+  );
+}
         await updateCheckoutAttempt(checkoutAttempt?.id, { status: "awaiting_payment", paymongo_checkout_id: paymongoCreated.checkoutId, checkout_url: paymongoCreated.checkoutUrl, trusted_totals_json: JSON.stringify(recoveryResponse.trusted_totals), response_json: JSON.stringify(recoveryResponse), last_error: String(paymentError.message || paymentError).slice(0, 2000) }).catch(() => {});
         logServerError("persist combined PayMongo checkout", paymentError);
       }

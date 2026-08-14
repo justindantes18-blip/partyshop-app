@@ -8,6 +8,7 @@ const {
 
 const {
   requireAuth,
+  requireCustomer,
   requireCustomRequestAccess
 } = require("../../middleware/auth");
 
@@ -15,6 +16,14 @@ const {
   secureSingleImageUpload,
   safeDeleteUploadFile
 } = require("../../middleware/uploads");
+
+const {
+  createNotification
+} = require("../../services/notifications/notifications");
+
+const {
+  logServerError
+} = require("../../utils/shared/logger");
 
 const customItemRequestMessageRoutes =
   express.Router();
@@ -38,7 +47,7 @@ customItemRequestMessageRoutes.get(
 
          DATE_FORMAT(
            created_at,
-           '%Y-%m-%d %H:%i:%s'
+           '%Y-%m-%dT%H:%i:%s.000Z'
          ) AS created_at
 
        FROM custom_request_messages
@@ -119,7 +128,7 @@ customItemRequestMessageRoutes.post(
         });
     }
 
-    db.query(
+    const insertMessage = () => db.query(
       `INSERT INTO custom_request_messages
        (
          request_id,
@@ -135,7 +144,7 @@ customItemRequestMessageRoutes.post(
         senderRole,
         senderId,
         senderName,
-        message || null,
+        message,
         image
       ],
       (
@@ -143,6 +152,11 @@ customItemRequestMessageRoutes.post(
         result
       ) => {
         if (insertError) {
+          logServerError(
+            "send Custom Request message",
+            insertError
+          );
+
           if (image) {
             safeDeleteUploadFile(
               image
@@ -157,11 +171,112 @@ customItemRequestMessageRoutes.post(
             });
         }
 
+        const updateUnreadState = senderRole === "staff"
+          ? createNotification({
+              user_role: "customer",
+              user_id: Number(req.customRequest.customer_id),
+              title: `PartyShop sent a message about Custom Request CR-${requestId}`,
+              message: "Open your Custom Request to read the latest reply.",
+              type: "custom_request",
+              ref_id: requestId
+            })
+          : new Promise((resolve, reject) => {
+              db.query(
+                `UPDATE custom_item_requests
+                 SET admin_viewed_at = NULL
+                 WHERE id = ?`,
+                [requestId],
+                (unreadError, unreadResult) => {
+                  if (unreadError) reject(unreadError);
+                  else resolve(unreadResult);
+                }
+              );
+            });
+
+        updateUnreadState
+          .catch(notificationError => {
+            logServerError(
+              "update Custom Request unread state",
+              notificationError
+            );
+          })
+          .finally(() => {
+            res.json({
+              success: true,
+              message: "Message sent.",
+              id: result.insertId,
+              image
+            });
+          });
+      }
+    );
+
+    if (image) {
+      insertMessage();
+      return;
+    }
+
+    db.query(
+      `SELECT id
+       FROM custom_request_messages
+       WHERE request_id = ?
+         AND sender_role = ?
+         AND sender_id = ?
+         AND COALESCE(message, '') = ?
+         AND image IS NULL
+         AND created_at >= DATE_SUB(NOW(), INTERVAL 8 SECOND)
+       ORDER BY id DESC
+       LIMIT 1`,
+      [requestId, senderRole, senderId, message],
+      (dedupeError, rows) => {
+        if (dedupeError) {
+          return res.status(500).json({
+            message: "Unable to send message."
+          });
+        }
+
+        if (rows.length) {
+          return res.json({
+            success: true,
+            message: "Message already sent.",
+            id: rows[0].id,
+            duplicate: true,
+            image: null
+          });
+        }
+
+        insertMessage();
+      }
+    );
+  }
+);
+
+customItemRequestMessageRoutes.patch(
+  "/custom-item-requests/:id/viewed",
+  requireCustomer,
+  requireCustomRequestAccess,
+  (req, res) => {
+    const requestId = Number(req.customRequest?.id || req.params.id);
+    const customerId = Number(req.authUser.id);
+
+    db.query(
+      `UPDATE notifications
+       SET is_read = 1
+       WHERE user_role = 'customer'
+         AND user_id = ?
+         AND type = 'custom_request'
+         AND ref_id = ?`,
+      [customerId, requestId],
+      (error, result) => {
+        if (error) {
+          return res.status(500).json({
+            message: "Unable to update the conversation right now."
+          });
+        }
+
         return res.json({
           success: true,
-          message: "Message sent.",
-          id: result.insertId,
-          image
+          updated: Number(result.affectedRows || 0)
         });
       }
     );

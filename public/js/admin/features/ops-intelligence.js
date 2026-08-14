@@ -63,23 +63,38 @@ function formatAiUsageDuration(
 }
 
 function formatAiUsageFeature(
-  value
+  value,
+  providedLabel = ""
 ) {
+  if (String(providedLabel || "").trim()) {
+    return String(providedLabel).trim();
+  }
+
   const labels = {
     ai_business_insights:
       "AI Business Insights",
-
-    customer_party_assistant:
-      "Customer Party Assistant",
-
+    customer_chatbot_intent_classification:
+      "Customer Chatbot — Intent Classification",
+    customer_chatbot_intent_repair:
+      "Customer Chatbot — Classification Repair",
+    customer_chatbot_response:
+      "Customer Chatbot — Response Generation",
+    ai_budget_estimator:
+      "AI Budget Estimator — Recommendation",
+    ai_budget_estimator_repair:
+      "AI Budget Estimator — Response Repair",
+    ai_package_builder_requested_plan:
+      "AI Package Builder — Requested Plan",
+    ai_package_builder_best_fit_plan:
+      "AI Package Builder — Best-Fit Plan",
+    ai_package_builder_modification:
+      "AI Package Builder — Plan Modification",
     ai_workspace:
       "AI Workspace",
-
-    budget_estimator:
-      "Budget Estimator",
-
+    unclassified_openai_request:
+      "Unclassified AI Request",
     openai_request:
-      "General OpenAI Request"
+      "Unclassified AI Request (legacy)"
   };
 
   const normalized =
@@ -87,11 +102,7 @@ function formatAiUsageFeature(
 
   return (
     labels[normalized] ||
-    String(value || "Unknown feature")
-      .replaceAll("_", " ")
-      .replace(/\b\w/g, character =>
-        character.toUpperCase()
-      )
+    "Unclassified AI Request (legacy)"
   );
 }
 
@@ -126,6 +137,12 @@ function renderAiUsageBreakdown(
 
   const rows =
     asArray(items);
+
+  const panel = host.closest(".ai-usage-panel");
+  const isSingleModel = type === "model" && rows.length === 1;
+  host.classList.toggle("is-single-model", isSingleModel);
+  panel?.classList.toggle("is-model-summary", isSingleModel);
+  setText("aiUsageModelHeading", isSingleModel ? "Model Summary" : "Usage by Model");
 
   if (!rows.length) {
     host.innerHTML = `
@@ -163,7 +180,8 @@ function renderAiUsageBreakdown(
             ? item.model ||
               "Unknown model"
             : formatAiUsageFeature(
-                item.feature
+                item.featureKey,
+                item.featureLabel
               );
 
         return `
@@ -262,7 +280,11 @@ function renderAiUsageTrend(
       "aiUsageTrendChart"
     );
 
+  const chartBox =
+    canvas?.closest(".ai-usage-chart-box") || null;
+
   if (!data.length) {
+    chartBox?.classList.remove("is-one-day");
     destroyChart(
       "aiUsageTrendChart"
     );
@@ -275,12 +297,47 @@ function renderAiUsageTrend(
       canvas.hidden = true;
     }
 
+    if (empty) {
+      empty.innerHTML = `
+        <span class="material-symbols-rounded" aria-hidden="true">monitoring</span>
+        <div>
+          <strong>No AI usage recorded</strong>
+          <p>New OpenAI requests and cached analysis reuse will appear here.</p>
+        </div>
+      `;
+    }
+
+    return;
+  }
+
+  if (data.length === 1) {
+    chartBox?.classList.add("is-one-day");
+    const day = data[0];
+    destroyChart("aiUsageTrendChart");
+    if (canvas) canvas.hidden = true;
+    empty?.classList.remove("is-hidden");
+    empty?.classList.add("is-one-day");
+    if (empty) {
+      empty.innerHTML = `
+        <span class="material-symbols-rounded" aria-hidden="true">today</span>
+        <div>
+          <strong>Activity recorded on ${esc(formatDate(day.date))}</strong>
+          <p>
+            ${formatCount(day.requestCount)} OpenAI requests ·
+            ${formatCount(day.cachedAnalysisReuses)} cached reuses ·
+            ${esc(formatAiUsageCost(day.estimatedCostUsd))} estimated cost
+          </p>
+        </div>
+      `;
+    }
     return;
   }
 
   empty?.classList.add(
     "is-hidden"
   );
+  empty?.classList.remove("is-one-day");
+  chartBox?.classList.remove("is-one-day");
 
   if (canvas) {
     canvas.hidden = false;
@@ -480,6 +537,16 @@ function renderAiUsageRecentRequests(
         const actor =
           request.actor || {};
 
+        const actorType =
+          normalize(actor.type);
+
+        const actorMeta = managementRoleLabel(
+          actor.role ||
+          (["admin", "owner", "staff", "customer"].includes(actorType)
+            ? actorType
+            : "")
+        );
+
         const status =
           normalize(
             request.status
@@ -500,7 +567,8 @@ function renderAiUsageRecentRequests(
             <td>
               ${esc(
                 formatAiUsageFeature(
-                  request.feature
+                  request.featureKey,
+                  request.featureLabel
                 )
               )}
             </td>
@@ -518,15 +586,15 @@ function renderAiUsageRecentRequests(
               <strong>
                 ${esc(
                   actor.name ||
-                  "System or unknown user"
+                  "Unknown (legacy)"
                 )}
               </strong>
 
               ${
-                actor.role
+                actorMeta
                   ? `
                     <small class="table-subtext">
-                      ${esc(actor.role)}
+                      ${esc(actorMeta)}
                     </small>
                   `
                   : ""
@@ -617,10 +685,8 @@ function renderAiUsage() {
   );
 
   setText(
-    "aiUsageSuccessCount",
-    formatCount(
-      summary.successfulRequests
-    )
+    "aiUsageRequestSuccessMeta",
+    `${formatCount(summary.successfulRequests)} successful requests`
   );
 
   setText(
@@ -1551,6 +1617,8 @@ function renderInsightSnapshotItems(
                 item,
                 [
                   "message",
+                  "action",
+                  "reason",
                   "description",
                   "text"
                 ],
@@ -1731,7 +1799,8 @@ function renderInsightSnapshotForecast(
     [
       "Revenue Forecast",
 
-      metrics.salesForecast ||
+      metrics.revenueForecast ||
+        metrics.salesForecast ||
         {},
 
       "forecast_revenue",
@@ -1787,8 +1856,8 @@ function renderInsightSnapshotForecast(
               formatter
             ]) => {
               const quality =
-                forecast
-                  .modelQuality ||
+                forecast.validation ||
+                forecast.modelQuality ||
                 {};
 
               return `
@@ -1810,8 +1879,10 @@ function renderInsightSnapshotForecast(
                     <small>
                       ${esc(
                         forecast
+                          .reliability?.label ||
+                        forecast
                           .confidenceLabel ||
-                        "Confidence unavailable"
+                        "Reliability unavailable"
                       )}
                     </small>
                   </div>
@@ -1825,8 +1896,12 @@ function renderInsightSnapshotForecast(
                       <strong>
                         ${
                           forecast
+                            .historyMonthsUsed ||
+                          forecast
                             .historicalMonthsUsed
                             ? `${formatCount(
+                              forecast
+                                  .historyMonthsUsed ||
                                 forecast
                                   .historicalMonthsUsed
                               )} months`
@@ -1860,17 +1935,15 @@ function renderInsightSnapshotForecast(
 
                       <strong>
                         ${
-                          quality
-                            .meanAbsoluteError ===
+                          (quality.mae ?? quality.meanAbsoluteError) ===
                             undefined ||
-                          quality
-                            .meanAbsoluteError ===
+                          (quality.mae ?? quality.meanAbsoluteError) ===
                             null
                             ? "—"
                             : esc(
                                 formatter(
-                                  quality
-                                    .meanAbsoluteError
+                                  quality.mae ??
+                                    quality.meanAbsoluteError
                                 )
                               )
                         }
@@ -1891,6 +1964,10 @@ function renderInsightSnapshotForecast(
                               <span>
                                 ${esc(
                                   point
+                                    .monthLabel ||
+                                  point
+                                    .monthKey ||
+                                  point
                                     .month_label ||
                                   point
                                     .month_key ||
@@ -1901,9 +1978,8 @@ function renderInsightSnapshotForecast(
                               <strong>
                                 ${esc(
                                   formatter(
-                                    point[
-                                      valueKey
-                                    ]
+                                    point.expected ??
+                                    point[valueKey]
                                   )
                                 )}
                               </strong>
@@ -2164,7 +2240,8 @@ function renderInsightSnapshotUsage(
       actor.role || ""
     )
       .trim()
-      .replaceAll("_", " ");
+      .replaceAll("_", " ")
+      .replace(/\b\w/g, character => character.toUpperCase());
 
   const requestId =
     String(
@@ -2213,7 +2290,7 @@ function renderInsightSnapshotUsage(
           <strong>
             ${esc(
               actor.name ||
-              "System or unknown user"
+              "Unknown (legacy)"
             )}
           </strong>
 
@@ -2234,7 +2311,8 @@ function renderInsightSnapshotUsage(
           <strong>
             ${esc(
               formatAiUsageFeature(
-                usage.feature
+                usage.featureKey,
+                usage.featureLabel
               )
             )}
           </strong>
@@ -2602,11 +2680,11 @@ function renderInsightSnapshotViewer(
           >
             <div>
               <span>
-                Verified Conditions
+                Grounded Risk Analysis
               </span>
 
               <h4>
-                Risks &amp; Alerts
+                AI Risk Signals
               </h4>
             </div>
           </div>
@@ -2615,7 +2693,9 @@ function renderInsightSnapshotViewer(
             class="ai-snapshot-risk-list"
           >
             ${renderInsightSnapshotRisks(
-              snapshot.risks
+              asArray(snapshot.aiRisks).length
+                ? snapshot.aiRisks
+                : snapshot.risks
             )}
           </div>
         </section>
@@ -2788,6 +2868,7 @@ async function generateBusinessInsights() {
 
   if (button) {
     button.disabled = true;
+    button.setAttribute("aria-busy", "true");
   }
 
   if (buttonText) {
@@ -2835,6 +2916,25 @@ async function generateBusinessInsights() {
       "success"
     );
   } catch (error) {
+    if (appState.data.insights) {
+      appState.data.insights = {
+        ...appState.data.insights,
+        aiSummary: "",
+        aiInsights: [],
+        aiRisks: [],
+        aiRecommendations: [],
+        ai: {
+          ...(appState.data.insights.ai || {}),
+          mode: "metrics_fallback",
+          analysis_available: false,
+          cached: false,
+          availabilityMessage:
+            "Verified metrics and forecasts are available. AI interpretation is temporarily unavailable."
+        }
+      };
+      renderInsights();
+    }
+
     showToast(
       error?.message ||
       "Unable to generate AI Business Insights right now.",
@@ -2843,11 +2943,14 @@ async function generateBusinessInsights() {
   } finally {
     if (button) {
       button.disabled = false;
+      button.removeAttribute("aria-busy");
     }
 
     if (buttonText) {
       buttonText.textContent =
-        "Refresh AI Analysis";
+        appState.data.insights?.ai?.mode === "llm_generated"
+          ? "Refresh AI Analysis"
+          : "Generate AI Analysis";
     }
   }
 }
@@ -3275,6 +3378,17 @@ function businessHealthStatusLabel(key) {
   );
 }
 
+function businessHealthComponentStatusLabel(value) {
+  const labels = {
+    strong: "Strong",
+    stable: "Healthy",
+    watch: "Needs attention",
+    risk: "Needs attention"
+  };
+
+  return labels[normalize(value)] || "Needs attention";
+}
+
 function formatBusinessHealthPoints(
   value
 ) {
@@ -3444,7 +3558,7 @@ function renderBusinessHealth(
 
   setText(
     "aiBusinessHealthMethodology",
-    `Methodology ${methodologyVersion}`
+    `Methodology v${methodologyVersion}`
   );
 
   const componentBox =
@@ -3463,6 +3577,55 @@ function renderBusinessHealth(
           component &&
           typeof component === "object"
       );
+
+  const methodologyWeights =
+    document.getElementById(
+      "aiBusinessHealthMethodologyWeights"
+    );
+
+  if (methodologyWeights) {
+    methodologyWeights.innerHTML = components.length
+      ? components
+          .map(component => `
+            <div>
+              <dt>${esc(component.label || "Health component")}</dt>
+              <dd>${esc(formatBusinessHealthPoints(component.maximum))} points</dd>
+            </div>
+          `)
+          .join("")
+      : `
+          <div>
+            <dt>Components</dt>
+            <dd>Point weights unavailable</dd>
+          </div>
+        `;
+  }
+
+  const strongAreasBox =
+    document.getElementById(
+      "aiBusinessHealthStrongAreas"
+    );
+
+  if (strongAreasBox) {
+    const strongAreas = components.filter(component => {
+      const componentScore = Number(component.score || 0);
+      const maximum = Number(component.maximum || 0);
+      const deductions = asArray(component.deductions);
+      return maximum > 0 && componentScore >= maximum && !deductions.length;
+    });
+
+    strongAreasBox.innerHTML = strongAreas.length
+      ? `
+          <strong>Strong areas</strong>
+          <ul>
+            ${strongAreas
+              .map(component => `<li>${esc(component.label || "Health component")}</li>`)
+              .join("")}
+          </ul>
+        `
+      : "";
+    strongAreasBox.classList.toggle("is-empty", !strongAreas.length);
+  }
 
   if (!components.length) {
     componentBox.innerHTML = `
@@ -3510,20 +3673,6 @@ function renderBusinessHealth(
             )
           );
 
-        const percent =
-          maximum > 0
-            ? Math.max(
-                0,
-                Math.min(
-                  100,
-
-                  componentScore /
-                  maximum *
-                  100
-                )
-              )
-            : 0;
-
         const componentStatus =
           normalize(
             component.status ||
@@ -3543,40 +3692,42 @@ function renderBusinessHealth(
         const deductionsHtml =
           deductions.length
             ? `
-              <ul
-                class="ai-health-deductions"
-              >
-                ${deductions
-                  .map(
-                    deduction => `
-                      <li>
-                        <span>
-                          ${esc(
-                            deduction.message ||
-                            "Verified deduction"
-                          )}
-                        </span>
-
-                        <strong>
-                          −${esc(
-                            formatBusinessHealthPoints(
-                              deduction.points
-                            )
-                          )}
-                        </strong>
-                      </li>
-                    `
-                  )
-                  .join("")}
-              </ul>
+              <p class="ai-health-factor-summary">
+                ${esc(formatCount(deductions.length))} score ${deductions.length === 1 ? "factor" : "factors"} reduced this component score.
+              </p>
+              <details class="ai-health-deduction-details">
+                <summary>
+                  <span>${esc(formatCount(deductions.length))} score ${deductions.length === 1 ? "factor" : "factors"}</span>
+                  <span class="ai-health-details-action">View details</span>
+                </summary>
+                <ul class="ai-health-deductions">
+                  ${deductions
+                    .map(
+                      deduction => `
+                        <li>
+                          <p>${esc(deduction.message || "Verified deduction")}</p>
+                          <small>
+                            Impact on score:
+                            <strong>−${esc(formatBusinessHealthPoints(deduction.points))} points</strong>
+                          </small>
+                        </li>
+                      `
+                    )
+                    .join("")}
+                </ul>
+              </details>
             `
             : `
               <p
                 class="ai-health-no-deduction"
               >
-                No deduction identified.
+                <span class="material-symbols-rounded" aria-hidden="true">check_circle</span>
+                No issues detected in this component.
               </p>
             `;
+
+        const componentStatusLabel =
+          businessHealthComponentStatusLabel(componentStatus);
 
         return `
           <article
@@ -3596,13 +3747,7 @@ function renderBusinessHealth(
                 </strong>
 
                 <span>
-                  ${esc(
-                    componentStatus
-                      .replaceAll(
-                        "_",
-                        " "
-                      )
-                  )}
+                  ${esc(componentStatusLabel)}
                 </span>
               </div>
 
@@ -3625,21 +3770,14 @@ function renderBusinessHealth(
               </strong>
             </div>
 
-            <div
+            <progress
               class="ai-health-progress"
-              role="progressbar"
-              aria-valuemin="0"
-              aria-valuemax="${esc(maximum)}"
-              aria-valuenow="${esc(
-                componentScore
-              )}"
+              max="${esc(maximum)}"
+              value="${esc(componentScore)}"
+              aria-label="${esc(component.label || "Health component")} score: ${esc(formatBusinessHealthPoints(componentScore))} out of ${esc(formatBusinessHealthPoints(maximum))}, ${esc(componentStatusLabel)}"
             >
-              <span
-                style="width: ${percent.toFixed(
-                  2
-                )}%"
-              ></span>
-            </div>
+              ${esc(formatBusinessHealthPoints(componentScore))} out of ${esc(formatBusinessHealthPoints(maximum))}
+            </progress>
 
             ${deductionsHtml}
           </article>
@@ -3660,6 +3798,7 @@ function normalizeForecastConfidence(
     [
       "good",
       "high",
+      "higher",
       "strong"
     ].includes(normalized)
   ) {
@@ -3710,25 +3849,36 @@ function renderForecastQualityItem({
       : {};
 
   const quality =
-    safeForecast.modelQuality &&
-    typeof safeForecast.modelQuality ===
+    safeForecast.validation &&
+    typeof safeForecast.validation ===
       "object"
-      ? safeForecast.modelQuality
-      : {};
+      ? safeForecast.validation
+      : safeForecast.modelQuality &&
+          typeof safeForecast.modelQuality === "object"
+        ? safeForecast.modelQuality
+        : {};
 
   const confidence =
     normalizeForecastConfidence(
+      safeForecast.reliability?.label ||
       safeForecast.confidence
     );
 
   const confidenceLabel =
     String(
+      safeForecast.reliability?.label ||
       safeForecast.confidenceLabel ||
       "Limited forecast information"
     ).trim();
 
+  const reliabilityLabel =
+    confidenceLabel.replace(/\s+reliability$/i, "") ||
+    "Lower";
+
   const historyMonths =
     Number(
+      safeForecast
+        .historyMonthsUsed ||
       safeForecast
         .historicalMonthsUsed ||
       0
@@ -3743,13 +3893,13 @@ function renderForecastQualityItem({
         );
 
   const meanAbsoluteError =
-    quality.meanAbsoluteError ===
+    (quality.mae ?? quality.meanAbsoluteError) ===
       null ||
-    quality.meanAbsoluteError ===
+    (quality.mae ?? quality.meanAbsoluteError) ===
       undefined
       ? null
       : Number(
-          quality.meanAbsoluteError
+          quality.mae ?? quality.meanAbsoluteError
         );
 
   const model =
@@ -3759,8 +3909,22 @@ function renderForecastQualityItem({
       "Forecast model unavailable"
     ).trim();
 
+  const horizonMonths =
+    Number(
+      safeForecast.forecastHorizonMonths ||
+      safeForecast.points?.length ||
+      0
+    );
+
+  const uncertaintyBehavior =
+    String(
+      safeForecast.reliability?.uncertaintyBehavior ||
+      "The estimated range widens farther into the future."
+    ).trim();
+
   const note =
     String(
+      safeForecast.reliability?.explanation ||
       safeForecast.note ||
       "Forecasts are estimates based on completed historical data."
     ).trim();
@@ -3768,6 +3932,26 @@ function renderForecastQualityItem({
   box.className =
     `ai-forecast-quality-item ` +
     `is-${confidence}`;
+
+  if (
+    safeForecast.status === "unavailable" ||
+    !asArray(safeForecast.points).length
+  ) {
+    box.innerHTML = `
+      <div class="ai-forecast-quality-head">
+        <div>
+          <span>${esc(title)}</span>
+          <strong>Forecast unavailable</strong>
+        </div>
+        <span class="ai-forecast-confidence">Lower reliability</span>
+      </div>
+      <div class="ai-compact-state">
+        <span class="material-symbols-rounded" aria-hidden="true">data_alert</span>
+        <p>Not enough historical data for a reliable forecast.</p>
+      </div>
+    `;
+    return;
+  }
 
   box.innerHTML = `
     <div
@@ -3779,14 +3963,14 @@ function renderForecastQualityItem({
         </span>
 
         <strong>
-          ${esc(model)}
+          ${esc(title)}
         </strong>
       </div>
 
       <span
         class="ai-forecast-confidence"
       >
-        ${esc(confidenceLabel)}
+        ${esc(reliabilityLabel)}
       </span>
     </div>
 
@@ -3794,7 +3978,7 @@ function renderForecastQualityItem({
       class="ai-forecast-quality-metrics"
     >
       <div>
-        <span>History Used</span>
+        <span>History available</span>
 
         <strong>
           ${
@@ -3808,14 +3992,12 @@ function renderForecastQualityItem({
       </div>
 
       <div>
-        <span>Fit Score</span>
+        <span>Typical historical error</span>
 
         <strong>
           ${
-            Number.isFinite(fitScore)
-              ? `${fitScore.toFixed(
-                  0
-                )}/100`
+            Number.isFinite(meanAbsoluteError)
+              ? `±${esc(maeFormatter(meanAbsoluteError))}`
               : "Unavailable"
           }
         </strong>
@@ -3823,19 +4005,13 @@ function renderForecastQualityItem({
 
       <div>
         <span>
-          Mean Absolute Error
+          Forecast horizon
         </span>
 
         <strong>
           ${
-            Number.isFinite(
-              meanAbsoluteError
-            )
-              ? esc(
-                  maeFormatter(
-                    meanAbsoluteError
-                  )
-                )
+            horizonMonths > 0
+              ? `${formatCount(horizonMonths)} months`
               : "Unavailable"
           }
         </strong>
@@ -3843,14 +4019,18 @@ function renderForecastQualityItem({
     </div>
 
     <p>
-      ${esc(note)}
+      <strong>Uncertainty:</strong>
+      ${esc(uncertaintyBehavior)}
     </p>
 
-    <small>
-      Model quality describes historical
-      fit. It does not guarantee future
-      results.
-    </small>
+    <details class="ai-methodology-details">
+      <summary>Methodology</summary>
+      <p>${esc(model)}</p>
+      <small>
+        ${Number.isFinite(fitScore) ? `Historical fit score: ${fitScore.toFixed(0)}/100. ` : ""}
+        ${esc(note)} This score is not a probability of forecast correctness.
+      </small>
+    </details>
   `;
 }
 
@@ -3858,8 +4038,8 @@ function renderForecastQuality(
   data = {}
 ) {
   const salesForecast =
-    data.salesForecast ||
     data.revenueForecast ||
+    data.salesForecast ||
     {};
 
   const bookingForecast =
@@ -3896,9 +4076,382 @@ function renderForecastQuality(
     maeFormatter:
       value =>
         `${formatCount(
-          value
-        )} booking(s)`
+          Math.round(value)
+        )} bookings`
   });
+}
+
+function getAiAnalysisState(data = {}) {
+  const ai = data.ai || {};
+
+  if (
+    ai.analysis_available === true ||
+    ai.mode === "llm_generated"
+  ) {
+    return { available: true, message: "" };
+  }
+
+  if (ai.mode === "metrics_fallback") {
+    return {
+      available: false,
+      message:
+        "Verified metrics and forecasts are available. AI interpretation is temporarily unavailable."
+    };
+  }
+
+  if (ai.mode === "disabled") {
+    return {
+      available: false,
+      message:
+        "AI interpretation is disabled. Verified metrics and forecasts remain available."
+    };
+  }
+
+  return {
+    available: false,
+    message:
+      "Generate an AI analysis to add grounded interpretation to the verified metrics and forecasts."
+  };
+}
+
+function renderAiSectionState(target, message, icon = "auto_awesome") {
+  if (!target) return;
+  target.innerHTML = `
+    <div class="ai-analysis-empty">
+      <span class="material-symbols-rounded" aria-hidden="true">${esc(icon)}</span>
+      <p>${esc(message)}</p>
+    </div>
+  `;
+}
+
+function evidenceSlug(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+}
+
+function getForecastPointByKey(forecast, monthKey) {
+  return asArray(forecast?.points).find(
+    point =>
+      String(point.monthKey || point.month_key || "") ===
+      String(monthKey || "")
+  );
+}
+
+function getAiEvidenceChipLabels(evidenceKeys, data = {}, limit = 3) {
+  const labels = [];
+  const summary = data.summary || {};
+  const bookingForecast =
+    data.bookingDemandForecast || data.packageDemandForecast || {};
+  const revenueForecast =
+    data.revenueForecast || data.salesForecast || {};
+  const add = label => {
+    const text = String(label || "").trim();
+    if (text && !labels.includes(text) && labels.length < limit) labels.push(text);
+  };
+
+  asArray(evidenceKeys).forEach(rawKey => {
+    if (labels.length >= limit) return;
+    const key = String(rawKey || "");
+
+    if (key === "forecast.bookings.diagnostics") {
+      const history = bookingForecast.historyMonthsUsed ?? bookingForecast.historicalMonthsUsed;
+      const mae = bookingForecast.validation?.mae ?? bookingForecast.modelQuality?.meanAbsoluteError;
+      if (Number(history) > 0) add(`${formatCount(history)} months history`);
+      if (Number.isFinite(Number(mae))) add(`Historical error: ±${formatCount(Math.round(Number(mae)))}`);
+      return;
+    }
+
+    if (key === "forecast.revenue.diagnostics") {
+      const history = revenueForecast.historyMonthsUsed ?? revenueForecast.historicalMonthsUsed;
+      const mae = revenueForecast.validation?.mae ?? revenueForecast.modelQuality?.meanAbsoluteError;
+      if (Number(history) > 0) add(`${formatCount(history)} months history`);
+      if (Number.isFinite(Number(mae))) add(`Historical error: ±${formatPeso(mae)}`);
+      return;
+    }
+
+    const forecastMatch = key.match(/^forecast\.(bookings|revenue)\.(\d{4}-\d{2})$/);
+    if (forecastMatch) {
+      const forecast = forecastMatch[1] === "bookings" ? bookingForecast : revenueForecast;
+      const point = getForecastPointByKey(forecast, forecastMatch[2]);
+      if (point) {
+        const value = forecastMatch[1] === "bookings"
+          ? `${formatCount(point.expected)} bookings`
+          : formatPeso(point.expected);
+        add(`${point.monthLabel || point.month_label || forecastMatch[2]}: ${value}`);
+      }
+      return;
+    }
+
+    if (key.startsWith("summary.")) {
+      const field = key.slice("summary.".length);
+      const value = summary[field];
+      const summaryLabels = {
+        totalBookings: "Total bookings",
+        completedBookings: "Completed bookings",
+        cancelledBookings: "Cancelled bookings",
+        repeatCustomers: "Repeat customers",
+        delayedPayments: "Delayed payments",
+        averageLeadTimeDays: "Average lead time",
+        cancellationRate: "Cancellation rate"
+      };
+      if (value !== undefined && summaryLabels[field]) {
+        const suffix = field === "averageLeadTimeDays"
+          ? " days"
+          : field === "cancellationRate"
+            ? "%"
+            : "";
+        add(`${summaryLabels[field]}: ${formatCount(value)}${suffix}`);
+      }
+      return;
+    }
+
+    if (key === "business-health.verified") {
+      add(`Business health: ${formatCount(data.businessHealth?.score ?? summary.businessHealthScore ?? 0)}/100`);
+      return;
+    }
+
+    if (key === "outlook.next-month") {
+      const outlook = data.nextMonthOutlook;
+      if (outlook?.monthLabel) add(`Outlook: ${outlook.monthLabel}`);
+      return;
+    }
+
+    if (key === "booking-patterns.peak-months") {
+      const peak = asArray(data.peakBookingMonths)[0];
+      if (peak) {
+        add(`${peak.month_label || peak.month || "Peak month"}: ${formatCount(peak.total_bookings || peak.booking_count || 0)} bookings`);
+      }
+      return;
+    }
+
+    if (key === "current-month.partial") {
+      const current = data.currentMonthToDate;
+      if (current?.month_label) add(`${current.month_label}: month-to-date`);
+      return;
+    }
+
+    const reviewSignalMatch = key.match(/^verified-review-signal\.(\d+)$/);
+    if (reviewSignalMatch) {
+      const signal = asArray(data.risks)[Number(reviewSignalMatch[1]) - 1];
+      if (signal) add(signal.title || "Verified review signal");
+      return;
+    }
+
+    if (key === "payment-signal.delayedpayments") {
+      add(`Delayed payments: ${formatCount(summary.delayedPayments || 0)}`);
+      return;
+    }
+
+    if (key === "customer-signal.repeatcustomers") {
+      add(`Repeat customers: ${formatCount(summary.repeatCustomers || 0)}`);
+      return;
+    }
+
+    if (key === "customer-signal.averageleadtimedays") {
+      add(`Average lead time: ${formatCount(summary.averageLeadTimeDays || 0)} days`);
+      return;
+    }
+
+    if (key.startsWith("inventory-risk.")) {
+      const wanted = key.slice("inventory-risk.".length);
+      const item = asArray(data.lowStockItems).find(row =>
+        evidenceSlug(row?.id) === wanted
+      );
+      if (item) add(`${item.item_name || "Inventory item"}: ${formatCount(item.quantity)} available`);
+      return;
+    }
+
+    const collectionSpecs = [
+      ["package.", data.topPackages, "package_id", "package_name", "booking_count", "bookings"],
+      ["product.", data.topShopProducts, "inventory_id", "item_name", "units_sold", "units"],
+      ["service-historical.", data.serviceDemand, "service_name", "service_name", "booking_count", "bookings"],
+      ["service-category-historical.", data.serviceCategoryDemand, "category", "category", "booking_occurrences", "service bookings"],
+      ["event-type-historical.", data.eventTypeTrends, "event_type", "event_type", "total_bookings", "bookings"],
+      ["weekday-historical.", data.preferredEventDays, "weekday_name", "weekday_name", "total_bookings", "bookings"]
+    ];
+
+    for (const [prefix, rows, idField, labelField, valueField, unit] of collectionSpecs) {
+      if (!key.startsWith(prefix)) continue;
+      const wanted = key.slice(prefix.length);
+      const item = asArray(rows).find(row => evidenceSlug(row?.[idField]) === wanted);
+      if (item) add(`${item[labelField]}: ${formatCount(item[valueField])} ${unit}`);
+      return;
+    }
+
+    const trendMatch = key.match(/^(monthly-revenue|booking-trend)\.(\d{4}-\d{2})$/);
+    if (trendMatch) {
+      const rows = trendMatch[1] === "monthly-revenue" ? data.monthlyRevenue : data.bookingTrends;
+      const row = asArray(rows).find(item => item.month_key === trendMatch[2]);
+      if (row) {
+        add(
+          trendMatch[1] === "monthly-revenue"
+            ? `${row.month_label}: ${formatPeso(row.revenue)}`
+            : `${row.month_label}: ${formatCount(row.total_bookings)} bookings`
+        );
+      }
+    }
+  });
+
+  return labels.slice(0, limit);
+}
+
+function renderEvidenceChips(keys, data) {
+  const labels = getAiEvidenceChipLabels(keys, data);
+  return labels.length
+    ? `<div class="ai-evidence-chips" aria-label="Supporting evidence">${labels
+        .map(label => `<span>${esc(label)}</span>`)
+        .join("")}</div>`
+    : "";
+}
+
+function renderAiExecutiveSummary(data = {}) {
+  const box = document.getElementById("aiSummaryList");
+  if (!box) return;
+  const state = getAiAnalysisState(data);
+  const summary = String(data.aiSummary || "").trim();
+
+  if (!state.available || !summary) {
+    renderAiSectionState(box, state.message || "No executive summary was returned.");
+    return;
+  }
+
+  box.innerHTML = `<p>${esc(summary)}</p>`;
+}
+
+function renderAiFindingCards(data = {}) {
+  const box = document.getElementById("aiGeneratedInsightsList");
+  if (!box) return;
+  const state = getAiAnalysisState(data);
+  const findings = asArray(data.aiInsights).filter(Boolean).slice(0, 5);
+
+  if (!state.available || !findings.length) {
+    renderAiSectionState(box, state.message || "No material AI findings were returned.");
+    return;
+  }
+
+  box.innerHTML = findings.map(finding => {
+    const confidence = normalize(finding.confidence || "lower");
+    return `
+      <article class="ai-finding-card">
+        <div class="ai-analysis-card-head">
+          <h4>${esc(finding.title || String(finding.type || "Finding").replaceAll("_", " "))}</h4>
+          <span class="ai-confidence-chip is-${esc(confidence)}">${esc(confidence)} confidence</span>
+        </div>
+        <p>${esc(finding.message || "")}</p>
+        ${renderEvidenceChips(finding.evidence_keys, data)}
+      </article>
+    `;
+  }).join("");
+}
+
+const AI_REVIEW_PAGE_LABELS = Object.freeze({
+  transactions: "Review Transactions",
+  bookings: "Review Bookings & Rentals",
+  inventory: "Review Rental Assets",
+  services: "Review Services",
+  packages: "Review Packages",
+  "shop-items": "Review Shop Products"
+});
+
+function renderAiRecommendationCards(data = {}) {
+  const box = document.getElementById("aiRecommendationsList");
+  if (!box) return;
+  const state = getAiAnalysisState(data);
+  const recommendations = asArray(data.aiRecommendations).filter(Boolean).slice(0, 4);
+
+  if (!state.available || !recommendations.length) {
+    renderAiSectionState(box, state.message || "No grounded recommendations were returned.");
+    return;
+  }
+
+  box.innerHTML = recommendations.map(recommendation => {
+    const page = AI_REVIEW_PAGE_LABELS[recommendation.review_page]
+      ? recommendation.review_page
+      : "";
+    const action = String(recommendation.action || recommendation.message || "").trim();
+    return `
+      <article class="ai-recommendation-card">
+        <div class="ai-analysis-card-head">
+          <h4>${esc(recommendation.title || "Manual review recommendation")}</h4>
+          <span class="ai-priority-chip is-${esc(normalize(recommendation.priority || "medium"))}">${esc(recommendation.priority || "medium")} priority</span>
+        </div>
+        <dl class="ai-recommendation-details">
+          <div><dt>Action</dt><dd>${esc(action)}</dd></div>
+          <div><dt>Why</dt><dd>${esc(recommendation.reason || "Review the supporting evidence before deciding.")}</dd></div>
+          <div><dt>Expected benefit</dt><dd>${esc(recommendation.expected_benefit || "Helps support an informed manual decision.")}</dd></div>
+        </dl>
+        ${renderEvidenceChips(recommendation.evidence_keys, data)}
+        ${page ? `<button type="button" class="btn-secondary small ai-manual-review-btn" data-page-target="${esc(page)}">${esc(AI_REVIEW_PAGE_LABELS[page])} <span aria-hidden="true">→</span></button>` : ""}
+      </article>
+    `;
+  }).join("");
+}
+
+function renderAiServiceDemand(data = {}) {
+  const box = document.getElementById("aiServiceDemandList");
+  if (!box) return;
+  const rows = asArray(data.serviceDemand).filter(Boolean).slice(0, 5);
+
+  if (!rows.length) {
+    renderAiSectionState(box, "No recorded individual-service demand is available.", "history");
+    return;
+  }
+
+  box.innerHTML = rows.map((service, index) => `
+    <article class="ai-performance-item ai-service-demand-item">
+      <span class="ai-performance-rank">${index + 1}</span>
+      <div class="ai-performance-copy">
+        <strong>${esc(service.service_name || "Unnamed Service")}</strong>
+        <span>${esc(service.category || "Uncategorized")} · Historical</span>
+      </div>
+      <div class="ai-performance-metrics">
+        <div><span>Bookings</span><strong>${formatCount(service.booking_count)}</strong></div>
+        <div><span>Quantity</span><strong>${formatCount(service.total_quantity)}</strong></div>
+        <div><span>Revenue</span><strong>${formatPeso(service.attributed_revenue)}</strong></div>
+      </div>
+    </article>
+  `).join("");
+}
+
+function renderAiBookingPatterns(data = {}) {
+  const box = document.getElementById("aiBookingPatternsList");
+  if (!box) return;
+  const summary = data.summary || {};
+  const eventType = asArray(data.eventTypeTrends)[0];
+  const weekday = asArray(data.preferredEventDays)[0];
+  const rows = [
+    eventType && {
+      icon: "celebration",
+      label: "Most recorded event type",
+      value: `${eventType.event_type}: ${formatCount(eventType.total_bookings)} bookings`
+    },
+    weekday && {
+      icon: "calendar_month",
+      label: "Most preferred event day",
+      value: `${weekday.weekday_name}: ${formatCount(weekday.total_bookings)} bookings`
+    },
+    {
+      icon: "group",
+      label: "Repeat customers",
+      value: formatCount(summary.repeatCustomers || 0)
+    },
+    {
+      icon: "schedule",
+      label: "Average booking lead time",
+      value: `${formatCount(summary.averageLeadTimeDays || 0)} days`
+    }
+  ].filter(Boolean);
+
+  box.innerHTML = rows.map(row => `
+    <div class="ai-pattern-item">
+      <span class="material-symbols-rounded" aria-hidden="true">${esc(row.icon)}</span>
+      <div><small>${esc(row.label)}</small><strong>${esc(row.value)}</strong></div>
+    </div>
+  `).join("");
 }
 
 function renderInsights() {
@@ -3909,8 +4462,8 @@ function renderInsights() {
     data.summary || {};
 
   const salesForecast =
-    data.salesForecast ||
     data.revenueForecast ||
+    data.salesForecast ||
     {};
 
   const demandForecast =
@@ -3929,60 +4482,78 @@ function renderInsights() {
     demandForecast.points || []
   );
 
-  const recommendations = asArray(
-    data.aiRecommendations ||
-    data.recommendations
+  const risks = asArray(
+    data.aiRisks
   );
 
-  const risks = asArray(
-    data.risks ||
-    data.alerts ||
-    data.operationalAlerts
-  );
+  const outlook =
+    data.nextMonthOutlook || {};
+
+  const bookingOutlook =
+    outlook.bookings || null;
+
+  const revenueOutlook =
+    outlook.revenue || null;
 
   setText(
     "aiBookingForecast",
-    formatCount(
-      firstValue(
-        demandPoints[0] || summary,
-        [
-          "forecast_bookings",
-          "forecast",
-          "bookings",
-          "totalBookings",
-          "projectedBookings"
-        ],
-        0
-      )
-    )
+    bookingOutlook
+      ? `${formatCount(bookingOutlook.expected)} bookings`
+      : demandPoints[0]
+        ? `${formatCount(firstValue(demandPoints[0], ["expected", "forecast_bookings"], 0))} bookings`
+        : "—"
+  );
+
+  setText(
+    "aiBookingForecastMonth",
+    outlook.monthLabel ||
+      firstValue(demandPoints[0] || {}, ["monthLabel", "month_label"], "Next month")
+  );
+
+  setText(
+    "aiBookingForecastRange",
+    bookingOutlook
+      ? `Estimated range: ${formatCount(bookingOutlook.lowerEstimate)}–${formatCount(bookingOutlook.upperEstimate)} bookings`
+      : "Estimated range unavailable"
   );
 
   setText(
     "aiRevenueForecast",
-    formatPeso(
-      firstValue(
-        points[0] || summary,
-        [
-          "forecast_revenue",
-          "forecast",
-          "revenue",
-          "projectedRevenue",
-          "paidRevenue"
-        ],
-        0
-      )
-    )
+    revenueOutlook
+      ? formatPeso(revenueOutlook.expected)
+      : points[0]
+        ? formatPeso(firstValue(points[0], ["expected", "forecast_revenue"], 0))
+        : "—"
   );
 
   setText(
-    "aiHighDemand",
-    formatCount(
-      asArray(
-        data.serviceDemand ||
-        data.highDemandServices ||
-        data.demandByServiceCategory
-      ).length
+    "aiRevenueForecastMonth",
+    outlook.monthLabel ||
+      firstValue(points[0] || {}, ["monthLabel", "month_label"], "Next month")
+  );
+
+  setText(
+    "aiRevenueForecastRange",
+    revenueOutlook
+      ? `Estimated range: ${formatPeso(revenueOutlook.lowerEstimate)}–${formatPeso(revenueOutlook.upperEstimate)}`
+      : "Estimated range unavailable"
+  );
+
+  setText(
+    "aiMostBookedService",
+    firstValue(
+      asArray(data.serviceDemand)[0] || data.summary || {},
+      ["service_name", "mostBookedService"],
+      "—"
     )
+  );
+
+  const leadingService = asArray(data.serviceDemand)[0];
+  setText(
+    "aiMostBookedServiceDetail",
+    leadingService
+      ? `${formatCount(leadingService.booking_count)} recorded bookings`
+      : "No recorded service demand yet."
   );
 
   setText(
@@ -3993,8 +4564,7 @@ function renderInsights() {
   renderBusinessHealth(data);
   renderForecastQuality(data);
 
-  renderForecastCone(data);
-  renderDemandChart(data);
+  renderForecastCharts(data);
 
   renderAiPackagePerformance(
     data.topPackages
@@ -4005,71 +4575,13 @@ function renderInsights() {
     data.bestSellingItems
   );
 
-  renderStackList(
-    "aiSummaryList",
-    normalizeInsights(
-      data.aiSummary ||
-      data.summaryText ||
-      data.observations ||
-      []
-    )
-  );
+  renderAiServiceDemand(data);
+  renderAiBookingPatterns(data);
 
-  const generatedInsights =
-    asArray(data.aiInsights)
-      .map(insight => {
-        const title = firstValue(
-          insight,
-          ["title", "type"],
-          ""
-        );
-
-        const message = firstValue(
-          insight,
-          ["message", "text"],
-          ""
-        );
-
-        if (title && message) {
-          return `${title}: ${message}`;
-        }
-
-        return message || title;
-      })
-      .filter(Boolean);
-
-  renderStackList(
-    "aiGeneratedInsightsList",
-    generatedInsights
-  );
-
-  renderStackList(
-    "aiRecommendationsList",
-    recommendations.map(item =>
-      firstValue(
-        item,
-        [
-          "message",
-          "text",
-          "recommendation"
-        ],
-        item
-      )
-    )
-  );
-
-    renderAiRiskCards(risks);
-
-  const seasonalContext =
-      asArray(
-        data.philippineSeasonalContext ||
-        data.seasonalContext ||
-        data.localContext
-      );
-
-    renderAiSeasonalContext(
-      seasonalContext
-    );
+  renderAiExecutiveSummary(data);
+  renderAiFindingCards(data);
+  renderAiRiskCards(risks, data);
+  renderAiRecommendationCards(data);
 
   const aiMeta =
     data.ai || {};
@@ -4095,12 +4607,21 @@ function renderInsights() {
 
   setText(
     "aiGeneratedAt",
-    generatedAt
+    getAiAnalysisState(data).available && generatedAt
       ? `Last AI analysis: ${formatDate(
           generatedAt
         )} ${formatTime(generatedAt)}`
-      : "Database metrics are available without using the OpenAI API."
+      : aiMeta.availabilityMessage ||
+        "Verified business metrics and forecasts are available before generating an AI analysis."
   );
+
+  const refreshText = document.getElementById("refreshAiInsightsText");
+  if (refreshText) {
+    refreshText.textContent =
+      aiMeta.mode === "llm_generated"
+        ? "Refresh AI Analysis"
+        : "Generate AI Analysis";
+  }
 }
 
     function normalizeAiRiskSeverity(
@@ -4340,31 +4861,9 @@ function renderInsights() {
       return rows.slice(0, 8);
     }
 
-    function getAiRiskActionLabel(
-      targetPage
-    ) {
-      const labels = {
-        bookings:
-          "Review Booking",
-
-        inventory:
-          "Open Rental Assets",
-
-        "shop-items":
-          "Open Shop Products",
-
-        transactions:
-          "View Transactions"
-      };
-
-      return (
-        labels[targetPage] ||
-        "Review Details"
-      );
-    }
-
     function renderAiRiskCards(
-      risks = []
+      risks = [],
+      data = {}
     ) {
       const box =
         document.getElementById(
@@ -4381,7 +4880,7 @@ function renderInsights() {
               risk =>
                 risk &&
                 typeof risk === "object"
-            )
+            ).slice(0, 5)
           : [];
 
       box.classList.remove(
@@ -4392,29 +4891,14 @@ function renderInsights() {
         "ai-risk-list"
       );
 
-      if (!safeRisks.length) {
-        box.innerHTML = `
-          <div class="ai-risk-empty">
-            <span
-              class="material-symbols-rounded"
-              aria-hidden="true"
-            >
-              verified
-            </span>
+      const analysisState = getAiAnalysisState(data);
 
-            <div>
-              <strong>
-                No active risk alerts
-              </strong>
-
-              <p>
-                No records currently meet the
-                configured warning thresholds.
-              </p>
-            </div>
-          </div>
-        `;
-
+      if (!analysisState.available || !safeRisks.length) {
+        renderAiSectionState(
+          box,
+          analysisState.message || "No material AI risk signals were returned.",
+          "verified"
+        );
         return;
       }
 
@@ -4429,6 +4913,7 @@ function renderInsights() {
             const category =
               String(
                 risk.category ||
+                risk.type ||
                 "operations"
               )
                 .trim()
@@ -4446,13 +4931,24 @@ function renderInsights() {
                 "This item needs review."
               ).trim();
 
+            const confidence =
+              normalize(risk.confidence || "lower");
+
+            const businessImpact =
+              String(risk.business_impact || "").trim();
+
             const evidenceRows =
               getAiRiskEvidenceRows(
                 risk
               );
 
             const evidenceHtml =
-              evidenceRows.length
+              asArray(risk.evidence_keys).length
+                ? renderEvidenceChips(
+                    risk.evidence_keys,
+                    data
+                  )
+                : evidenceRows.length
                 ? `
                   <div
                     class="ai-risk-evidence"
@@ -4480,21 +4976,20 @@ function renderInsights() {
 
             const targetPage =
               String(
+                risk.review_page ||
                 risk.targetPage || ""
               ).trim();
 
             const actionHtml =
-              targetPage
+              AI_REVIEW_PAGE_LABELS[targetPage]
                 ? `
                   <div
                     class="ai-risk-actions"
                   >
                     <button
                       type="button"
-                      class="btn-secondary small ai-risk-review-btn"
-                      data-ai-risk-id="${esc(
-                        risk.id || ""
-                      )}"
+                      class="btn-secondary small ai-manual-review-btn"
+                      data-page-target="${esc(targetPage)}"
                     >
                       <span
                         class="material-symbols-rounded"
@@ -4504,9 +4999,7 @@ function renderInsights() {
                       </span>
 
                       ${esc(
-                        getAiRiskActionLabel(
-                          targetPage
-                        )
+                        AI_REVIEW_PAGE_LABELS[targetPage]
                       )}
                     </button>
                   </div>
@@ -4527,16 +5020,12 @@ function renderInsights() {
                       class="ai-risk-badge"
                     >
                       ${esc(
-                        severity.toUpperCase()
+                        `${severity.toUpperCase()} ATTENTION`
                       )}
                     </span>
 
-                    <span
-                      class="ai-risk-category"
-                    >
-                      ${esc(
-                        category.toUpperCase()
-                      )}
+                    <span class="ai-confidence-chip is-${esc(confidence)}">
+                      ${esc(confidence)} confidence
                     </span>
                   </div>
                 </div>
@@ -4546,708 +5035,443 @@ function renderInsights() {
                     ${esc(title)}
                   </h4>
 
+                  <span class="ai-risk-category">
+                    ${esc(category)}
+                  </span>
+
                   <p class="ai-risk-message">
                     ${esc(message)}
                   </p>
                 </div>
 
                 ${evidenceHtml}
+
+                ${businessImpact ? `
+                  <div class="ai-risk-impact">
+                    <strong>Business impact</strong>
+                    <p>${esc(businessImpact)}</p>
+                  </div>
+                ` : ""}
                 ${actionHtml}
               </article>
             `;
           })
           .join("");
     }
-function formatAiSeasonalDate(
-  value
-) {
-  const raw =
-    String(value || "").trim();
+function setForecastChartState(canvasId, emptyId, message = "") {
+  const canvas = document.getElementById(canvasId);
+  const empty = document.getElementById(emptyId);
+  const hasMessage = Boolean(message);
 
-  const match =
-    raw.match(
-      /^(\d{4})-(\d{2})-(\d{2})$/
-    );
+  canvas?.classList.toggle("is-hidden", hasMessage);
+  empty?.classList.toggle("is-hidden", !hasMessage);
 
-  if (!match) {
-    return formatDate(value);
-  }
-
-  const date =
-    new Date(
-      Number(match[1]),
-      Number(match[2]) - 1,
-      Number(match[3])
-    );
-
-  return date.toLocaleDateString(
-    "en-PH",
-    {
-      year: "numeric",
-      month: "short",
-      day: "2-digit"
-    }
-  );
-}
-
-function formatAiSeasonalType(
-  value
-) {
-  return String(
-    value || "custom"
-  )
-    .trim()
-    .replaceAll("_", " ")
-    .replace(
-      /\b\w/g,
-      character =>
-        character.toUpperCase()
-    );
-}
-
-function renderAiSeasonalContext(
-  items = []
-) {
-  const box =
-    document.getElementById(
-      "aiSeasonalList"
-    );
-
-  if (!box) {
-    return;
-  }
-
-  const contextItems =
-    (
-      Array.isArray(items)
-        ? items
-        : []
-    )
-      .filter(item =>
-        item &&
-        typeof item === "object"
-      );
-
-  box.classList.remove(
-    "stack-list"
-  );
-
-  box.classList.add(
-    "ai-seasonal-list"
-  );
-
-  if (!contextItems.length) {
-    box.innerHTML = `
-      <div class="ai-seasonal-empty">
-        <span
-          class="material-symbols-rounded"
-          aria-hidden="true"
-        >
-          event_available
-        </span>
-
-        <div>
-          <strong>
-            No seasonal occasions matched
-          </strong>
-
-          <p>
-            No active configured occasion
-            overlaps the current forecast
-            months.
-          </p>
-        </div>
+  if (empty && hasMessage) {
+    empty.innerHTML = `
+      <span class="material-symbols-rounded" aria-hidden="true">data_alert</span>
+      <div>
+        <strong>Forecast unavailable</strong>
+        <p>${esc(message)}</p>
       </div>
     `;
+  }
+}
 
+function finiteForecastChartValue(value) {
+  if (
+    value === null ||
+    value === undefined ||
+    (typeof value === "string" && value.trim() === "")
+  ) {
+    return null;
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function getForecastMonthTickMeta(point = {}, fallbackLabel = "") {
+  const monthKey = String(point.monthKey || point.month_key || "");
+  const keyMatch = monthKey.match(/^(\d{4})-(\d{2})$/);
+  const monthNames = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+  ];
+
+  if (keyMatch) {
+    const monthIndex = Number(keyMatch[2]) - 1;
+    if (monthNames[monthIndex]) {
+      return { year: keyMatch[1], month: monthNames[monthIndex] };
+    }
+  }
+
+  const labelMatch = String(fallbackLabel)
+    .trim()
+    .match(/^([A-Za-z]{3})[A-Za-z]*\s+(\d{4})$/);
+  return labelMatch
+    ? { year: labelMatch[2], month: labelMatch[1] }
+    : null;
+}
+
+function compactForecastMonthLabel(label, point = {}) {
+  const meta = getForecastMonthTickMeta(point, label);
+  return meta ? `${meta.month} '${meta.year.slice(-2)}` : String(label);
+}
+
+function createForecastBoundaryPlugin(
+  firstForecastIndex,
+  { lineColor, textColor, label = "Forecast" }
+) {
+  return {
+    id: "forecastBoundary",
+    afterDraw(chart) {
+      if (firstForecastIndex < 0 || !chart?.scales?.x || !chart.chartArea) {
+        return;
+      }
+
+      const { ctx, chartArea, scales } = chart;
+      const forecastX = scales.x.getPixelForValue(firstForecastIndex);
+      const previousX = firstForecastIndex > 0
+        ? scales.x.getPixelForValue(firstForecastIndex - 1)
+        : chartArea.left;
+      const dividerX = firstForecastIndex > 0
+        ? (forecastX + previousX) / 2
+        : forecastX;
+
+      ctx.save();
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(dividerX, chartArea.top + 16);
+      ctx.lineTo(dividerX, chartArea.bottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = textColor;
+      ctx.font = "700 9px Inter, system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      const labelWidth = ctx.measureText(label).width;
+      const labelX = Math.min(
+        Math.max(dividerX + 6, chartArea.left + 2),
+        chartArea.right - labelWidth - 2
+      );
+      ctx.fillText(label, labelX, chartArea.top + 2);
+      ctx.restore();
+    }
+  };
+}
+
+function renderSingleForecastChart({
+  canvasId,
+  emptyId,
+  historicalRows,
+  historicalValueKey,
+  gapMonth,
+  forecast,
+  unit
+}) {
+  const points = asArray(forecast?.points);
+
+  if (forecast?.status === "unavailable" || !points.length) {
+    destroyChart(canvasId);
+    setForecastChartState(
+      canvasId,
+      emptyId,
+      "Not enough historical data for a reliable forecast."
+    );
     return;
   }
 
-  box.innerHTML =
-    contextItems
-      .map(item => {
-        const occasionName =
-          String(
-            firstValue(
-              item,
-              [
-                "occasionName",
-                "occasion_name",
-                "name"
-              ],
-              "Seasonal Occasion"
-            )
-          ).trim();
+  const history = asArray(historicalRows).slice(-12);
+  const labels = [];
+  const actualByLabel = new Map();
+  const forecastByLabel = new Map();
 
-        const occasionType =
-          formatAiSeasonalType(
-            firstValue(
-              item,
-              [
-                "occasionType",
-                "occasion_type",
-                "type"
-              ],
-              "custom"
-            )
-          );
+  history.forEach(row => {
+    const label = row.month_label || row.monthLabel || row.month_key || row.monthKey;
+    if (!label) return;
+    labels.push(String(label));
+    const value = finiteForecastChartValue(row[historicalValueKey]);
+    if (value !== null) actualByLabel.set(String(label), value);
+  });
 
-        const forecastMonth =
-          String(
-            firstValue(
-              item,
-              [
-                "forecastMonthLabel",
-                "forecast_month_label",
-                "monthLabel",
-                "month_label"
-              ],
-              "Forecast period"
-            )
-          ).trim();
-
-        const phase =
-          normalize(
-            firstValue(
-              item,
-              ["phase"],
-              "active"
-            )
-          ) === "preparation"
-            ? "preparation"
-            : "active";
-
-        const phaseLabel =
-          String(
-            firstValue(
-              item,
-              [
-                "phaseLabel",
-                "phase_label"
-              ],
-              phase === "active"
-                ? "Active occasion period"
-                : "Preparation window"
-            )
-          ).trim();
-
-        const periodStart =
-          firstValue(
-            item,
-            [
-              "occasionPeriodStart",
-              "occasion_period_start"
-            ],
-            ""
-          );
-
-        const periodEnd =
-          firstValue(
-            item,
-            [
-              "occasionPeriodEnd",
-              "occasion_period_end"
-            ],
-            ""
-          );
-
-        const preparationStart =
-          firstValue(
-            item,
-            [
-              "preparationStart",
-              "preparation_start"
-            ],
-            ""
-          );
-
-        const preparationLeadDays =
-          Number(
-            firstValue(
-              item,
-              [
-                "preparationLeadDays",
-                "preparation_lead_days"
-              ],
-              0
-            )
-          );
-
-        const notes =
-          String(
-            firstValue(
-              item,
-              [
-                "notes",
-                "message",
-                "context"
-              ],
-              ""
-            )
-          ).trim();
-
-        const eventTypes =
-          asArray(
-            firstValue(
-              item,
-              [
-                "applicableEventTypes",
-                "applicable_event_types"
-              ],
-              []
-            )
-          )
-            .map(value =>
-              String(value || "")
-                .trim()
-            )
-            .filter(Boolean);
-
-        const periodText =
-          periodStart &&
-          periodEnd
-            ? `${formatAiSeasonalDate(
-                periodStart
-              )} – ${formatAiSeasonalDate(
-                periodEnd
-              )}`
-            : "Recurring configured period";
-
-        const preparationText =
-          preparationLeadDays > 0
-            ? `${formatCount(
-                preparationLeadDays
-              )} days`
-            : "No preparation period";
-
-        const eventTypesHtml =
-          eventTypes.length
-            ? `
-              <div
-                class="ai-seasonal-tags"
-                aria-label="Applicable event types"
-              >
-                ${eventTypes
-                  .map(
-                    eventType => `
-                      <span>
-                        ${esc(eventType)}
-                      </span>
-                    `
-                  )
-                  .join("")}
-              </div>
-            `
-            : "";
-
-        const preparationStartHtml =
-          phase === "preparation" &&
-          preparationStart
-            ? `
-              <div
-                class="ai-seasonal-detail"
-              >
-                <span>
-                  Preparation Starts
-                </span>
-
-                <strong>
-                  ${esc(
-                    formatAiSeasonalDate(
-                      preparationStart
-                    )
-                  )}
-                </strong>
-              </div>
-            `
-            : "";
-
-        return `
-          <article
-            class="ai-seasonal-card is-${esc(
-              phase
-            )}"
-          >
-            <div
-              class="ai-seasonal-head"
-            >
-              <div
-                class="ai-seasonal-labels"
-              >
-                <span
-                  class="ai-seasonal-phase"
-                >
-                  ${esc(
-                    phaseLabel
-                      .toUpperCase()
-                  )}
-                </span>
-
-                <span
-                  class="ai-seasonal-month"
-                >
-                  ${esc(forecastMonth)}
-                </span>
-              </div>
-
-              <span
-                class="material-symbols-rounded ai-seasonal-icon"
-                aria-hidden="true"
-              >
-                ${
-                  phase === "active"
-                    ? "celebration"
-                    : "calendar_clock"
-                }
-              </span>
-            </div>
-
-            <div
-              class="ai-seasonal-content"
-            >
-              <h4>
-                ${esc(occasionName)}
-              </h4>
-
-              <p
-                class="ai-seasonal-type"
-              >
-                ${esc(occasionType)}
-              </p>
-            </div>
-
-            <div
-              class="ai-seasonal-details"
-            >
-              <div
-                class="ai-seasonal-detail"
-              >
-                <span>
-                  Occasion Period
-                </span>
-
-                <strong>
-                  ${esc(periodText)}
-                </strong>
-              </div>
-
-              <div
-                class="ai-seasonal-detail"
-              >
-                <span>
-                  Preparation Lead
-                </span>
-
-                <strong>
-                  ${esc(preparationText)}
-                </strong>
-              </div>
-
-              ${preparationStartHtml}
-            </div>
-
-            ${
-              notes
-                ? `
-                  <div
-                    class="ai-seasonal-context"
-                  >
-                    <span
-                      class="material-symbols-rounded"
-                      aria-hidden="true"
-                    >
-                      lightbulb
-                    </span>
-
-                    <p>
-                      ${esc(notes)}
-                    </p>
-                  </div>
-                `
-                : ""
-            }
-
-            ${eventTypesHtml}
-          </article>
-        `;
-      })
-      .join("");
-}
-    
-function normalizeInsights(value) {
-  if (Array.isArray(value)) return value.map((v) => firstValue(v, ["message", "text", "title"], v)).filter(Boolean);
-  if (typeof value === "string" && value.trim()) return value.split(/\n|•/).map((x) => x.trim()).filter(Boolean);
-  return [];
-}
-
-function renderStackList(id, items) {
-  const box = document.getElementById(id);
-  if (!box) return;
-  box.innerHTML = items.length ? items.map((item) => `<p><span class="material-symbols-rounded">chevron_right</span>${esc(item)}</p>`).join("") : `<p class="muted-text">No data available for this section.</p>`;
-}
-
-function renderForecastCone(data) {
-  const salesPoints = asArray(
-    data?.salesForecast?.points ||
-    data?.revenueForecast?.points ||
-    data?.forecastPoints
-  );
-
-  const demandPoints = asArray(
-    data?.bookingDemandForecast?.points ||
-    data?.packageDemandForecast?.points ||
-    data?.bookingForecast?.points ||
-    data?.demandForecast?.points
-  );
-
-  const labels = Array.from(
-    new Set(
-      [
-        ...salesPoints,
-        ...demandPoints
-      ]
-        .map(point =>
-          firstValue(
-            point,
-            [
-              "month_label",
-              "month_key",
-              "month",
-              "label",
-              "period",
-              "date"
-            ],
-            ""
-          )
-        )
-        .filter(Boolean)
-    )
-  );
-
-  const bookingExpected =
-    labels.map(label =>
-      findPointValue(
-        demandPoints,
-        label,
-        [
-          "forecast_bookings",
-          "forecast",
-          "expected",
-          "bookings",
-          "value"
-        ]
+  const currentGapLabel = gapMonth?.is_partial === true
+    ? String(
+        gapMonth.month_label ||
+        gapMonth.monthLabel ||
+        gapMonth.month_key ||
+        gapMonth.monthKey ||
+        ""
       )
-    );
+    : "";
 
-  const revenueExpected =
-    labels.map(label =>
-      findPointValue(
-        salesPoints,
-        label,
-        [
-          "forecast_revenue",
-          "forecast",
-          "expected",
-          "revenue",
-          "value"
-        ]
-      )
+  if (currentGapLabel && !labels.includes(currentGapLabel)) {
+    labels.push(currentGapLabel);
+  }
+
+  points.forEach(point => {
+    const label = point.monthLabel || point.month_label || point.monthKey || point.month_key;
+    if (!label) return;
+    if (!labels.includes(String(label))) labels.push(String(label));
+    forecastByLabel.set(String(label), point);
+  });
+
+  if (!labels.length) {
+    destroyChart(canvasId);
+    setForecastChartState(canvasId, emptyId, "No meaningful forecast points are available.");
+    return;
+  }
+
+  setForecastChartState(canvasId, emptyId);
+
+  const actualValues = labels.map(label =>
+    actualByLabel.has(label) ? actualByLabel.get(label) : null
+  );
+  const lowerValues = labels.map(label => {
+    const point = forecastByLabel.get(label);
+    return point
+      ? finiteForecastChartValue(point.lowerEstimate)
+      : null;
+  });
+  const upperValues = labels.map(label => {
+    const point = forecastByLabel.get(label);
+    return point
+      ? finiteForecastChartValue(point.upperEstimate)
+      : null;
+  });
+  const expectedValues = labels.map(label => {
+    const point = forecastByLabel.get(label);
+    return point ? finiteForecastChartValue(point.expected) : null;
+  });
+
+  const firstForecastIndex = labels.findIndex(label => forecastByLabel.has(label));
+  let lastHistoricalIndex = -1;
+
+  for (let index = firstForecastIndex - 1; index >= 0; index -= 1) {
+    if (Number.isFinite(actualValues[index])) {
+      lastHistoricalIndex = index;
+      break;
+    }
+  }
+
+  const forecastDisplayValues = labels.map(() => null);
+  if (lastHistoricalIndex >= 0) {
+    forecastDisplayValues[lastHistoricalIndex] = actualValues[lastHistoricalIndex];
+  }
+  labels.forEach((label, index) => {
+    if (forecastByLabel.has(label) && expectedValues[index] !== null) {
+      forecastDisplayValues[index] = expectedValues[index];
+    }
+  });
+
+  const forecastTickMetaByLabel = new Map();
+  points.forEach(point => {
+    const label = String(
+      point.monthLabel || point.month_label || point.monthKey || point.month_key || ""
     );
+    const meta = getForecastMonthTickMeta(point, label);
+    if (label && meta) forecastTickMetaByLabel.set(label, meta);
+  });
+  const forecastYears = new Set(
+    Array.from(forecastTickMetaByLabel.values()).map(meta => meta.year)
+  );
+  const singleForecastYear = forecastYears.size === 1
+    ? Array.from(forecastYears)[0]
+    : "";
+  const forecastDividerLabel = singleForecastYear
+    ? `Forecast · ${singleForecastYear}`
+    : "Forecast";
+
+  const isRevenue = unit === "revenue";
+  const lightTheme =
+    document.documentElement?.dataset.theme === "light";
+  const expectedColor = isRevenue ? "#168cff" : "#ff2f92";
+  const historicalColor = isRevenue ? "#2fc8c1" : "#8a3ffc";
+  const rangeColor = isRevenue
+    ? `rgba(22, 140, 255, ${lightTheme ? "0.075" : "0.10"})`
+    : `rgba(255, 47, 146, ${lightTheme ? "0.07" : "0.095"})`;
+  const chartTextColor = lightTheme ? "#46526a" : "#b8c4dc";
+  const gridColor = lightTheme
+    ? "rgba(70, 82, 106, 0.12)"
+    : "rgba(151, 174, 209, 0.13)";
+  const boundaryColor = lightTheme
+    ? "rgba(70, 82, 106, 0.34)"
+    : "rgba(184, 196, 220, 0.32)";
+  const historicalTickStep = Math.max(1, Math.ceil(history.length / 5));
+  const tooltipValue = value =>
+    isRevenue ? formatPeso(value) : formatCount(value);
 
   createLineChart(
-    "aiForecastChart",
+    canvasId,
     labels,
     [
       {
-        label:
-          "Expected Booking Forecast",
-
-        data:
-          bookingExpected,
-
-        borderColor:
-          "#ff2f92",
-
-        borderDash:
-          [7, 7],
-
-        pointRadius:
-          4,
-
-        tension:
-          0.35,
-
-        yAxisID:
-          "y"
+        label: "Historical actual",
+        role: "historical",
+        data: actualValues,
+        borderColor: historicalColor,
+        backgroundColor: historicalColor,
+        borderWidth: 2,
+        pointRadius: 2,
+        pointHoverRadius: 5,
+        pointStyle: "circle",
+        tension: 0.28,
+        spanGaps: false
       },
-
       {
-        label:
-          "Expected Revenue Forecast",
-
-        data:
-          revenueExpected,
-
-        borderColor:
-          "#168cff",
-
-        borderDash:
-          [7, 7],
-
-        pointRadius:
-          4,
-
-        tension:
-          0.35,
-
-        yAxisID:
-          "y1"
+        label: "Lower estimate",
+        role: "lower",
+        data: lowerValues,
+        borderColor: "rgba(0,0,0,0)",
+        backgroundColor: "rgba(0,0,0,0)",
+        borderWidth: 0,
+        pointRadius: 0,
+        pointStyle: false,
+        tension: 0.3,
+        fill: false,
+        spanGaps: false
+      },
+      {
+        label: "Estimated range",
+        role: "range",
+        data: upperValues,
+        borderColor: "rgba(0,0,0,0)",
+        backgroundColor: rangeColor,
+        borderWidth: 0,
+        pointRadius: 0,
+        pointStyle: "rectRounded",
+        tension: 0.3,
+        fill: "-1",
+        spanGaps: false
+      },
+      {
+        label: "Expected forecast",
+        role: "expected",
+        data: forecastDisplayValues,
+        borderColor: expectedColor,
+        backgroundColor: expectedColor,
+        borderWidth: 3,
+        borderDash: [7, 5],
+        pointRadius: context =>
+          forecastByLabel.has(labels[context.dataIndex]) ? 4 : 0,
+        pointHoverRadius: context =>
+          forecastByLabel.has(labels[context.dataIndex]) ? 6 : 0,
+        pointStyle: "line",
+        tension: 0.3,
+        spanGaps: true
       }
     ],
     {
       tooltip: {
+        filter: context =>
+          context.dataset.role === "historical" ||
+          (
+            context.dataset.role === "expected" &&
+            forecastByLabel.has(String(context.label || ""))
+          ),
         callbacks: {
-          label: context =>
-            context.dataset.yAxisID === "y1"
-              ? `${context.dataset.label}: ${formatPeso(
-                  context.raw
-                )}`
-              : `${context.dataset.label}: ${
-                  context.raw ?? 0
-                } bookings`
+          title: contexts => contexts[0]?.label || "",
+          label: context => {
+            if (context.dataset.role === "historical") {
+              return isRevenue
+                ? `Collected revenue: ${tooltipValue(context.raw)}`
+                : `Actual bookings: ${tooltipValue(context.raw)}`;
+            }
+            const point = forecastByLabel.get(String(context.label || ""));
+            return point
+              ? [
+                  `${isRevenue ? "Expected revenue" : "Expected bookings"}: ${tooltipValue(point.expected)}`,
+                  `Estimated range: ${tooltipValue(point.lowerEstimate)}–${tooltipValue(point.upperEstimate)}`
+                ]
+              : "";
+          }
         }
       },
-
       scales: {
         x: {
-          grid: {
-            display: false
+          grid: { display: false },
+          ticks: {
+            maxRotation: 0,
+            autoSkip: false,
+            callback(value, index) {
+              const label = String(this.getLabelForValue(value));
+              if (forecastByLabel.has(label)) {
+                const meta = forecastTickMetaByLabel.get(label);
+                if (singleForecastYear && meta) return meta.month;
+                return compactForecastMonthLabel(label, forecastByLabel.get(label));
+              }
+              if (label === currentGapLabel) return "";
+              const compactLabel = compactForecastMonthLabel(label);
+              if (index === lastHistoricalIndex) return compactLabel;
+              return index % historicalTickStep === 0 ? compactLabel : "";
+            }
           }
         },
-
         y: {
           beginAtZero: true,
-
-          grid: {
-            color:
-              "rgba(151,174,209,.13)"
-          },
-
-          title: {
-            display: true,
-            text: "Bookings"
-          }
-        },
-
-        y1: {
-          position: "right",
-          beginAtZero: true,
-
-          grid: {
-            drawOnChartArea: false
-          },
-
+          grid: { color: gridColor },
           ticks: {
-            callback: value =>
-              `₱${Number(
-                value
-              ).toLocaleString("en-PH")}`
-          },
-
-          title: {
-            display: true,
-            text: "Revenue"
+            precision: isRevenue ? undefined : 0,
+            callback: value => {
+              if (!isRevenue && !Number.isInteger(Number(value))) return "";
+              if (!isRevenue) return formatCount(value);
+              const compact = new Intl.NumberFormat("en-PH", {
+                notation: "compact",
+                maximumFractionDigits: 0
+              }).format(Number(value));
+              return `₱${compact}`;
+            }
           }
         }
-      }
+      },
+      chartPlugins: [
+        createForecastBoundaryPlugin(firstForecastIndex, {
+          lineColor: boundaryColor,
+          textColor: chartTextColor,
+          label: forecastDividerLabel
+        })
+      ]
     }
   );
+
+  const chart = appState.charts[canvasId];
+  if (chart) {
+    chart.options.plugins.legend.position = "bottom";
+    chart.options.plugins.legend.align = "start";
+    chart.options.plugins.legend.labels.filter = item =>
+      !["lower"].includes(
+        chart.data.datasets[item.datasetIndex]?.role
+      );
+    chart.options.plugins.legend.labels.color = chartTextColor;
+    chart.options.plugins.legend.labels.boxWidth = 18;
+    chart.options.plugins.legend.labels.boxHeight = 7;
+    chart.options.plugins.legend.labels.padding = 12;
+    chart.options.plugins.legend.labels.font = { size: 10, weight: "600" };
+    chart.options.scales.x.ticks.color = chartTextColor;
+    chart.options.scales.y.ticks.color = chartTextColor;
+    chart.update("none");
+  }
 }
 
-function findPointValue(
-  points,
-  label,
-  keys
-) {
-  const point = points.find(item => {
-    const pointLabel =
-      firstValue(
-        item,
-        [
-          "month_label",
-          "month_key",
-          "month",
-          "label",
-          "period",
-          "date"
-        ],
-        ""
-      );
-
-    return (
-      String(pointLabel) ===
-      String(label)
-    );
+function renderForecastCharts(data = {}) {
+  renderSingleForecastChart({
+    canvasId: "aiBookingForecastChart",
+    emptyId: "aiBookingForecastEmpty",
+    historicalRows: data.bookingTrends,
+    historicalValueKey: "total_bookings",
+    gapMonth: data.currentMonthToDate,
+    forecast:
+      data.bookingDemandForecast || data.packageDemandForecast || {},
+    unit: "bookings"
   });
 
-  if (!point) {
-    return null;
-  }
-
-  const value =
-    firstValue(
-      point,
-      keys,
-      null
-    );
-
-  return value === null
-    ? null
-    : Number(value);
-}
-
-function renderDemandChart(data) {
-  const demand = asArray(
-    data?.serviceDemand ||
-    data?.demandByServiceCategory ||
-    data?.highDemandServices
-  );
-
-  const labels = demand.map(item =>
-    firstValue(
-      item,
-      [
-        "service_name",
-        "service",
-        "name",
-        "category",
-        "label"
-      ],
-      "Service"
-    )
-  );
-
-  const values = demand.map(item =>
-    Number(
-      firstValue(
-        item,
-        [
-          "booking_count",
-          "total_quantity",
-          "demand",
-          "count",
-          "bookings",
-          "value"
-        ],
-        0
-      )
-    )
-  );
-
-  createDoughnutChart(
-    "aiDemandChart",
-    labels,
-    values,
-    "aiDemandLegend"
-  );
+  renderSingleForecastChart({
+    canvasId: "aiRevenueForecastChart",
+    emptyId: "aiRevenueForecastEmpty",
+    historicalRows: data.monthlyRevenue,
+    historicalValueKey: "revenue",
+    gapMonth: data.currentMonthToDate,
+    forecast: data.revenueForecast || data.salesForecast || {},
+    unit: "revenue"
+  });
 }

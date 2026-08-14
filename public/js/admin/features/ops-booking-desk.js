@@ -47,6 +47,20 @@ function isUpcomingBooking(booking) {
   return eventDate >= today && eventDate <= threeDaysFromNow;
 }
 
+function bookingNeedsPaymentFollowUp(booking) {
+  const paymentStatus = normalize(firstValue(booking, ["payment_status"]));
+  if (!["partial", "unpaid"].includes(paymentStatus)) return false;
+
+  const storedBalance = firstValue(booking, ["remaining_balance", "balance", "balance_after"], null);
+  if (storedBalance !== null && storedBalance !== "" && Number.isFinite(Number(storedBalance))) {
+    return Number(storedBalance) > 0;
+  }
+
+  const total = Number(firstValue(booking, ["total_amount", "subtotal", "amount"], 0));
+  const paid = Number(firstValue(booking, ["amount_paid", "paid_amount"], 0));
+  return total > 0 ? total - paid > 0 : true;
+}
+
 function renderBookings() {
   const bookings = appState.data.bookings;
   populateSelect("bookingEventFilter", bookings.map((b) => firstValue(b, ["event_type", "type"])), "All Types");
@@ -72,22 +86,30 @@ function renderBookings() {
     if (!bookingOverlapsDateRange(b, dateRange)) return false;
     if (!filterValueMatches(firstValue(b, ["event_type", "type"]), eventFilter)) return false;
     if (!filterValueMatches(firstValue(b, ["payment_status"]), paymentFilter)) return false;
-    return textMatches(b, query, ["booking_code", "reference_code", "customer_name", "contact_number", "phone", "mobile_number", "event_type", "package_name", "status", "payment_status", "event_date"]);
+    return textMatches(b, query, ["booking_code", "reference_code", "linked_order_code", "checkout_code", "customer_name", "contact_number", "phone", "mobile_number", "event_type", "package_name", "status", "payment_status", "event_date"]);
   });
 
   const body = $("#bookingsBody");
   if (!body) return;
   body.innerHTML = filtered.length ? filtered.map((b) => {
-    const amountPaid = Number(firstValue(b, ["amount_paid", "paid_amount"], 0));
-    const total = Number(firstValue(b, ["total_amount", "subtotal", "amount", "balance_after"], 0));
+    const combined = Boolean(b.is_combined_checkout && b.linked_sales_order_id && b.linked_order_code);
+    const amountPaid = Number(firstValue(b, combined ? ["booking_amount_paid"] : ["amount_paid", "paid_amount"], 0));
+    const total = Number(firstValue(b, combined ? ["booking_subtotal", "subtotal"] : ["total_amount", "subtotal", "amount", "balance_after"], 0));
     const paymentText = total && amountPaid && amountPaid < total ? `${formatPeso(amountPaid)} of ${formatPeso(total)}` : formatPeso(amountPaid || total || 0);
     const time = formatTime(firstValue(b, ["event_start_time", "start_time", "time"]));
     const pendingReason = getBookingPendingReason(b);
     const reasonLine = shouldShowBookingReason(b) ? `<span class="booking-reason ${esc(pendingReason.level)}">${esc(pendingReason.text)}</span>` : "";
-    const packageDisplay = splitPackageAndVenue(firstValue(b, ["package_name"], ""));
-    return `
+    const packageDisplay = splitPackageAndVenue(firstValue(
+      b,
+      ["display_title", "package_name"],
+      ""
+      ));
+    const relationship = combined
+      ? `<br><span class="status info">Combined Checkout</span><small class="record-relationship">${esc(b.linked_order_code)} · Shop Order</small>`
+      : "";
+       return `
       <tr>
-        <td class="code">${esc(getBookingCode(b))}</td>
+        <td class="code">${esc(getBookingCode(b))}${relationship}</td>
         <td>${esc(getBookingCustomer(b))}<br><small>${esc(firstValue(b, ["contact_number", "phone", "mobile_number"], ""))}</small></td>
         <td>${esc(firstValue(b, ["event_type", "type"], "—"))}<br><small>${esc(firstValue(b, ["event_name", "notes", "event_theme"], ""))}</small></td>
         <td>${esc(formatDate(firstValue(b, ["event_date", "date"])))}<br><small>${esc(time)}</small></td>
@@ -107,6 +129,7 @@ function bookingMatchesRentalTab(booking, active, bookingStatus = normalize(firs
   const cancelled = ["cancelled", "canceled"].includes(bookingStatus);
 
   if (active === "upcoming") return isUpcomingBooking(booking);
+  if (active === "payment_follow_up") return bookingNeedsPaymentFollowUp(booking);
   if (active === "for_release") return !cancelled && ["confirmed", "partial", "paid"].includes(normalize(firstValue(booking, ["payment_status"], ""))) && !["delivered", "released"].includes(releaseStatus);
   if (active === "active_rentals") return !cancelled && ["delivered", "released"].includes(releaseStatus) && !["returned", "completed"].includes(returnStatus);
   if (active === "due_today") return !cancelled && returnDate === today && !["returned", "completed"].includes(returnStatus);
@@ -229,21 +252,28 @@ function getReceiptItems(receiptData) {
 }
 
 function findRelatedCustomRequest(booking) {
-  const bookingCustomerId = String(firstValue(booking, ["customer_id", "user_id"], ""));
-  const bookingCustomer = normalize(getBookingCustomer(booking));
-  const bookingEvent = normalize(firstValue(booking, ["event_type", "type"], ""));
-  const bookingDate = dateKey(firstValue(booking, ["event_date", "date"]));
-  return appState.data.requests.find((request) => {
-    const requestCustomerId = String(firstValue(request, ["customer_id", "user_id"], ""));
-    const requestCustomer = normalize(firstValue(request, ["customer_name", "customer", "name"], ""));
-  const requestEvent = normalize(firstValue(request, ["event_type"], ""));
-    const requestDate = dateKey(firstValue(request, ["event_date", "requested_date", "date"]));
-    const customerMatch = bookingCustomerId && requestCustomerId ? bookingCustomerId === requestCustomerId : bookingCustomer && requestCustomer && bookingCustomer === requestCustomer;
-    const eventMatch = !bookingEvent || !requestEvent || bookingEvent === requestEvent;
-    const bookingMatch = String(firstValue(request, ["booking_id"], "")) === String(firstValue(booking, ["id", "booking_id"], ""));
-    const dateMatch = !bookingDate || !requestDate || bookingDate === requestDate;
-    return bookingMatch || (customerMatch && eventMatch && dateMatch);
-  });
+  const bookingId = String(
+    firstValue(
+      booking,
+      ["id", "booking_id"],
+      ""
+    )
+  );
+
+  if (!bookingId) {
+    return null;
+  }
+
+  return appState.data.requests.find(
+    (request) =>
+      String(
+        firstValue(
+          request,
+          ["booking_id"],
+          ""
+        )
+      ) === bookingId
+  ) || null;
 }
 
 function renderBookingItems(receiptData) {
@@ -263,6 +293,68 @@ function renderBookingItems(receiptData) {
       <td>${isProduct ? "Not returnable" : `${badge(firstValue(item, ["return_status"], "pending_return"))}<br><small>${esc(firstValue(item, ["return_notes"], ""))}</small>`}</td>
     </tr>`;
   }).join("")}</tbody></table></div>`;
+}
+
+function renderBookingOrderTable(title, items, type = "item") {
+  const rows = asArray(items);
+  if (!rows.length) return "";
+  return `<section class="booking-order-group"><h5>${esc(title)}</h5><div class="table-wrap booking-order-table"><table><thead><tr><th>Description</th><th>Qty</th><th>Unit Price</th><th>Amount</th></tr></thead><tbody>${rows.map(rawItem => {
+    const item = rawItem && typeof rawItem === "object" ? rawItem : { item_name: rawItem };
+    const unitPrice = firstValue(item, ["unit_price", "base_price", "price"], null);
+    const subtotal = firstValue(item, ["subtotal", "total_value", "amount"], null);
+    const variant = [
+      firstValue(item, ["selected_color", "color"], ""),
+      firstValue(item, ["selected_size", "size"], "")
+    ].filter(Boolean).join(" / ");
+    const unitDetails = type === "shop"
+      ? [
+          firstValue(item, ["price_unit"], ""),
+          Number(item.pieces_per_pack || 0) > 0 ? `${Number(item.pieces_per_pack)} pieces per pack` : "",
+          Number(item.capacity_per_set || 0) > 0 ? `${Number(item.capacity_per_set)} capacity per set` : ""
+        ].filter(Boolean).join(" · ")
+      : firstValue(item, ["category", "price_unit"], "");
+    return `<tr><td><strong>${esc(firstValue(item, ["item_name", "service_name", "name"], "Item"))}</strong>${variant ? `<small>${esc(variant)}</small>` : ""}${unitDetails ? `<small>${esc(unitDetails)}</small>` : ""}</td><td>${esc(firstValue(item, ["qty", "quantity"], 1))}</td><td>${unitPrice === null ? "—" : formatPeso(unitPrice)}</td><td>${subtotal === null ? "—" : formatPeso(subtotal)}</td></tr>`;
+  }).join("")}</tbody></table></div></section>`;
+}
+
+function renderWhatTheyOrdered(booking, receiptData, packageName) {
+  const bookingItems = getReceiptItems(receiptData);
+  const services = asArray(receiptData?.services);
+  const eventAddons = asArray(receiptData?.event_addons);
+  const hasPackage = packageName && packageName !== "Not provided";
+  const combined = Boolean(booking.is_combined_checkout || receiptData?.combined_receipt?.is_combined);
+  const identity = combined
+    ? `<div class="booking-order-identity">${detailList([
+        ["Booking Code", getBookingCode(booking)],
+        ["Linked Shop Order", booking.linked_order_code || receiptData?.combined_receipt?.order_code || "Not recorded"],
+        ["Type", "Combined Checkout"]
+      ])}</div>`
+    : "";
+  const packageSection = hasPackage
+    ? `<section class="booking-order-group booking-order-package"><h5>Package</h5><strong>${esc(packageName)}</strong></section>`
+    : "";
+  const sections = [
+    packageSection,
+    renderBookingOrderTable("Selected / Rental Items", bookingItems),
+    renderBookingOrderTable("Services", services, "service"),
+    renderBookingOrderTable("Event Add-ons", eventAddons, "addon")
+  ].filter(Boolean);
+  if (!sections.length) return `${identity}<p class="muted-text">No itemized Booking contents were recorded.</p>`;
+  return `${identity}<div class="booking-order-sections">${sections.join("")}</div>`;
+}
+
+function renderLinkedShopOrder(receiptData) {
+  const combined = receiptData?.combined_receipt;
+  if (!combined?.is_combined || !Number(combined.sales_order_id || 0)) return "";
+  const fulfillment = receiptData?.shop_fulfillment || {};
+  const itemCount = Number(combined.shop_item_count ?? asArray(receiptData?.shop_items).length);
+  const itemLabel = `${formatCount(itemCount)} Shop Item${itemCount === 1 ? "" : "s"}`;
+  return `<section class="booking-modal-section wide linked-record-card"><div class="linked-record-card__head"><div><span class="eyebrow">Combined Checkout</span><h4 class="booking-modal-title">Linked Shop Order</h4></div>${badge(combined.shop_items_payment_status || "Not recorded")}</div>${detailList([
+    ["Sales Order Code", combined.order_code || "Not recorded"],
+    ["Items", itemLabel],
+    ["Sales Order Total", "", formatPeso(combined.shop_items_subtotal || 0)],
+    ["Fulfillment Method", formatPaymentOption(fulfillment.method || "Not recorded")]
+  ])}<div class="linked-record-card__actions"><button type="button" class="btn-secondary small" data-open-linked-sales-order="${esc(combined.sales_order_id)}"><span class="material-symbols-rounded">open_in_new</span>View Shop Order</button></div></section>`;
 }
 
 function renderRentalTimeline(booking) {
@@ -295,7 +387,12 @@ function renderRelatedCustomRequest(booking) {
 
 function renderCancellationReview(booking) {
   const canReview = hasPendingCancellation(booking);
-  if (!canReview) return `<section class="booking-modal-section cancellation-review-card" id="cancellationReviewSection"><h4 class="booking-modal-title">Cancellation Review</h4><p class="muted-text">No cancellation request for this booking.</p><div class="cancellation-actions"><button type="button" class="btn-primary danger" disabled>Accept Cancellation</button><button type="button" class="btn-secondary" disabled>Reject Request</button></div></section>`;
+  const cancellationStatus = normalize(firstValue(booking, ["cancellation_status"], "none"));
+  if (!canReview && ["", "none"].includes(cancellationStatus)) return "";
+  if (!canReview) return `<section class="booking-modal-section cancellation-review-card" id="cancellationReviewSection"><h4 class="booking-modal-title">Cancellation Information</h4>${detailList([
+    ["Status", "", badge(cancellationStatus)],
+    ["Reason", firstValue(booking, ["cancellation_reason", "cancel_reason"], "Not recorded")]
+  ])}</section>`;
   return `<section class="booking-modal-section cancellation-review-card" id="cancellationReviewSection">
     <h4 class="booking-modal-title">Cancellation Review</h4>
     ${detailList([
@@ -330,6 +427,42 @@ function parseBookingPayload(value) {
     return text.split(/\r?\n|;/).map(part => part.trim()).filter(Boolean);
   }
   return [String(value)];
+}
+
+function parseBookingObject(value) {
+  if (!value) return {};
+
+  if (
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  ) {
+    return value;
+  }
+
+  if (typeof value !== "string") {
+    return {};
+  }
+
+  const text = value.trim();
+
+  if (!text) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(text);
+
+    return (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed)
+    )
+      ? parsed
+      : {};
+  } catch {
+    return {};
+  }
 }
 
 function renderPayloadList(items, emptyText = "No customer selections recorded.") {
@@ -401,23 +534,120 @@ function renderAdminStructuredServiceSelection(service = {}) {
   return `<div class="management-list"><strong>${esc(firstValue(service, ["service_name"], firstValue(service, ["category"], "Service")))}</strong><small>${durationLabel} duration: ${esc(firstValue(service, ["duration_hours"], "—"))} hours</small>${(isClown || isOperator ? [] : asArray(service.groups)).filter(group => !["special program requests", "supported event types"].includes(normalize(firstValue(group, ["group_name"], "")))).map(group => `<small>${esc(firstValue(group, ["group_name"], "Options"))}: ${asArray(group.selected_options).map(option => esc(firstValue(option, ["option_name"], "Option"))).join(", ") || "None"}</small>`).join("")}${!isClown && !isOperator && firstValue(service, ["custom_preference"], "") ? `<small>Custom preference: ${esc(firstValue(service, ["custom_preference"], ""))}</small>` : ""}${isOperator && firstValue(service.service_details || {}, ["service_scope"], "") ? `<small>Service scope: ${esc(firstValue(service.service_details, ["service_scope"], ""))}</small>` : ""}${!isClown && !isOperator ? `<small>Additional charges: ${formatPeso(firstValue(service, ["additional_charge"], 0))}</small>` : ""}<small class="booking-special-hosting-requests"><strong>${requestLabel}:</strong> ${esc(request) || `No ${esc(requestLabel.toLowerCase())} provided.`}</small></div>`;
 }
 
-function renderBookingCustomerSelections(booking, receiptData = null) {
-  const bookingCustomerSelections = parseBookingPayload(firstValue(booking, ["customer_selections"], ""));
-  const structuredServices = Array.isArray(bookingCustomerSelections) ? [] : asArray(bookingCustomerSelections.structured_services);
-  const structuredHtml = structuredServices.map(renderAdminStructuredServiceSelection).join("");
-  const cateringHtml = renderCateringSelectionList(booking);
+function renderBookingCustomerSelections(
+  booking,
+  receiptData = null
+) {
+  const selectionObject =
+    parseBookingObject(
+      firstValue(
+        booking,
+        ["customer_selections"],
+        ""
+      )
+    );
+
+  const structuredServices =
+    asArray(
+      selectionObject.structured_services
+    );
+
+  const structuredHtml =
+    structuredServices
+      .map(
+        renderAdminStructuredServiceSelection
+      )
+      .join("");
+
+  const cateringHtml =
+    renderCateringSelectionList(booking);
+
+  const hiddenSelectionKeys =
+    new Set([
+      "_trusted_transaction_identity",
+      "structured_services",
+      "primary_service_ids",
+      "guest_count",
+      "venue_address",
+      "booking_notes"
+    ]);
+
+  const visibleSelectionObject =
+    Object.fromEntries(
+      Object.entries(
+        selectionObject
+      ).filter(
+        ([key]) =>
+          !hiddenSelectionKeys.has(key)
+      )
+    );
+
   const selections = [
-    ...parseBookingPayload(firstValue(booking, ["customer_selections", "selected_options", "package_selections"], "")),
-    ...parseBookingPayload(firstValue(booking, ["selected_variants"], "")),
-    ...parseBookingPayload(firstValue(booking, ["selected_addons"], "")),
-    ...parseBookingPayload(firstValue(receiptData || {}, ["customer_selections", "selected_options", "items"], ""))
+    ...parseBookingPayload(
+      visibleSelectionObject
+    ),
+
+    ...parseBookingPayload(
+      firstValue(
+        booking,
+        ["selected_variants"],
+        ""
+      )
+    ),
+
+    ...parseBookingPayload(
+      firstValue(
+        booking,
+        ["selected_addons"],
+        ""
+      )
+    ),
+
+    ...parseBookingPayload(
+      firstValue(
+        receiptData || {},
+        [
+          "customer_selections",
+          "selected_options"
+        ],
+        ""
+      )
+    )
   ];
-  return `${structuredHtml}${cateringHtml}${renderPayloadList(selections, cateringHtml || structuredHtml ? "No other selections recorded." : "No variant, dish, or setup selections recorded.")}`;
+
+  return `
+    ${structuredHtml}
+    ${cateringHtml}
+    ${
+      renderPayloadList(
+        selections,
+        cateringHtml || structuredHtml
+          ? "No other selections recorded."
+          : "No variant, dish, or setup selections recorded."
+      )
+    }
+  `;
 }
 
 function renderBookingReferenceImages(booking, receiptData = null) {
-  const selectionObject = parseBookingPayload(firstValue(booking, ["customer_selections"], ""));
-  const structuredImages = Array.isArray(selectionObject) ? [] : asArray(selectionObject.structured_services).flatMap(service => asArray(service.reference_images));
+  const selectionObject =
+  parseBookingObject(
+    firstValue(
+      booking,
+      ["customer_selections"],
+      ""
+    )
+  );
+
+const structuredImages =
+  asArray(
+    selectionObject.structured_services
+  ).flatMap(
+    service =>
+      asArray(
+        service.reference_images
+      )
+  );
   const images = [
     ...parseBookingPayload(firstValue(booking, ["reference_images", "reference_image", "customer_reference_images"], "")),
     ...parseBookingPayload(firstValue(receiptData || {}, ["reference_images", "reference_image"], "")),
@@ -439,30 +669,99 @@ function renderBookingPrepChecklist(booking, receiptData = null) {
   return `<div class="management-list">${items.map(([label, done]) => `<div><strong>${esc(label)}</strong><small>${done ? "Done" : "Needs review"}</small></div>`).join("")}</div>`;
 }
 
-function renderBookingModal(booking, receiptData = null) {
+function renderBookingFulfillment(fulfillment = null) {
+  if (!fulfillment) {
+    return `<p class="muted-text">Fulfillment details are unavailable.</p>`;
+  }
+
+  const services = asArray(fulfillment.services?.items);
+  const rentals = asArray(fulfillment.rentals?.items);
+  const blockers = asArray(fulfillment.blockers);
+  const percentage = Math.max(0, Math.min(100, Number(fulfillment.percentage || 0)));
+  const bookingCompleted = normalize(fulfillment.booking_status) === "completed";
+
+  const serviceRows = services.length
+    ? services.map((service) => {
+        const complete = Boolean(service.complete);
+        const action = complete ? "reopen" : "complete";
+        const actionText = complete ? "Reopen" : "Mark Completed";
+        return `<li class="booking-fulfillment-item ${complete ? "is-complete" : "is-pending"}">
+          <span class="material-symbols-rounded" aria-hidden="true">${complete ? "check_circle" : "radio_button_unchecked"}</span>
+          <div><strong>${esc(service.service_name || "Booked service")}</strong><small>${complete ? "Completed" : "Scheduled"}</small></div>
+          ${bookingCompleted ? "" : `<button type="button" class="btn-secondary small" data-fulfillment-action="${action}" data-fulfillment-id="${esc(service.id)}">${actionText}</button>`}
+        </li>`;
+      }).join("")
+    : `<li class="booking-fulfillment-empty">No booked services.</li>`;
+
+  const rentalRows = rentals.length
+    ? rentals.map((item) => `<li class="booking-fulfillment-item ${item.complete ? "is-complete" : "is-pending"}">
+        <span class="material-symbols-rounded" aria-hidden="true">${item.complete ? "check_circle" : "assignment_return"}</span>
+        <div><strong>${esc(`${Number(item.quantity || 0)} ${item.item_name || "Rental item"}`)}</strong><small>${item.complete ? "Returned" : item.qty_released > 0 ? "Awaiting full return" : "Awaiting release and return"}</small></div>
+      </li>`).join("")
+    : `<li class="booking-fulfillment-empty">No rental requirements.</li>`;
+
+  const blockerRows = blockers.length
+    ? `<ul class="booking-fulfillment-blockers">${blockers.map((blocker) => `<li>${esc(blocker.message || "Requirement incomplete.")}</li>`).join("")}</ul>`
+    : `<p class="booking-fulfillment-ready">All required fulfillment is complete.</p>`;
+
+  const completionAction = fulfillment.ready_to_complete
+    ? `<div class="booking-fulfillment-complete"><strong>Ready to Complete</strong><button type="button" class="btn-primary" data-complete-booking>Complete Booking</button></div>`
+    : bookingCompleted
+      ? `<p class="booking-fulfillment-ready">This Booking is completed.</p>`
+      : `<p class="muted-text">Booking remains Confirmed until every requirement is complete.</p>`;
+
+  return `<div class="booking-fulfillment" data-booking-fulfillment>
+    <div class="booking-fulfillment-summary">
+      <div><strong>${percentage}%</strong><span>${Number(fulfillment.completed_count || 0)} of ${Number(fulfillment.total_count || 0)} requirements complete</span></div>
+      <progress class="booking-fulfillment-progress" aria-label="Booking fulfillment progress" value="${percentage}" max="100">${percentage}%</progress>
+    </div>
+    <div class="booking-fulfillment-columns">
+      <section><h5>Services <span>${Number(fulfillment.services?.completed_count || 0)} / ${Number(fulfillment.services?.total_count || 0)}</span></h5><ul>${serviceRows}</ul></section>
+      <section><h5>Rentals <span>${Number(fulfillment.rentals?.completed_count || 0)} / ${Number(fulfillment.rentals?.total_count || 0)}</span></h5><ul>${rentalRows}</ul></section>
+    </div>
+    <div class="booking-fulfillment-meta">
+      <span><strong>Payment:</strong> ${esc(fulfillment.payment?.required ? (fulfillment.payment.complete ? "Fully settled" : `${formatPeso(fulfillment.payment.balance)} remaining`) : "No amount due")}</span>
+      <span><strong>Event:</strong> ${esc(fulfillment.event_timing?.label || "Schedule unavailable")}</span>
+    </div>
+    <div class="booking-fulfillment-left"><h5>What's Left?</h5>${blockerRows}</div>
+    ${completionAction}
+  </div>`;
+}
+
+function renderBookingModal(booking, receiptData = null, fulfillment = null) {
   const reason = getBookingPendingReason(booking);
-  const packageDisplay = splitPackageAndVenue(firstValue(booking, ["package_name"], ""));
-  const venue = firstValue(booking, ["venue", "venue_address", "event_venue", "event_location", "location"], "") || packageDisplay.extractedVenue || "Not provided";
-  const notes = firstValue(booking, ["notes", "special_notes", "remarks", "message", "event_notes", "return_notes"], "None");
-  const total = Number(firstValue(booking, ["total_amount", "amount", "subtotal"], 0));
-  const paid = Number(firstValue(booking, ["amount_paid", "paid_amount"], 0));
-  const balance = Number(firstValue(booking, ["balance", "balance_after"], Math.max(total - paid, 0)));
-  return `<div class="booking-modal-grid">
-    <section class="booking-modal-section"><h4 class="booking-modal-title">Booking Summary</h4>${detailList([
-      ["Booking Code", getBookingCode(booking)], ["Booking Status", "", badge(firstValue(booking, ["status", "booking_status"], "—"))], ["Payment Status", "", badge(firstValue(booking, ["payment_status"], "—"))], ["Event Type", firstValue(booking, ["event_type", "type"], "—")], ["Event Date", formatDate(firstValue(booking, ["event_date", "date"]))], ["Event End Date", formatDate(firstValue(booking, ["event_end_date"], ""))], ["Event Start Time", formatTime(firstValue(booking, ["event_start_time", "start_time", "time"], "")) || "—"], ["Rental Return Date", formatDate(firstValue(booking, ["rental_return_date"], ""))], ["Rental Return Time", formatTime(firstValue(booking, ["rental_return_time"], "")) || "—"], ["Package Name", packageDisplay.packageName], ["Total Amount", "", formatPeso(total)], ["Amount Paid", "", formatPeso(paid)], ["Balance", "", formatPeso(balance)], ["Payment Option", formatPaymentOption(firstValue(booking, ["payment_option", "payment_type"], ""))]
+  const packageDisplay = splitPackageAndVenue(firstValue(booking, ["display_title", "package_name"], ""));
+  const venue = firstValue(booking, ["venue_address", "event_venue", "event_location"], "") || packageDisplay.extractedVenue || "Not provided";
+  const notes = firstValue(booking, ["notes", "booking_notes", "special_notes", "event_notes"], "") || "None";
+  const combined = receiptData?.combined_receipt?.is_combined ? receiptData.combined_receipt : null;
+  const total = Number(combined?.booking_subtotal ?? firstValue(booking, ["total_amount", "amount", "subtotal"], 0));
+  const paid = Number(combined?.booking_amount_paid ?? firstValue(booking, ["booking_amount_paid", "amount_paid", "paid_amount"], 0));
+  const balance = Number(combined ? Math.max(0, total - paid) : firstValue(booking, ["balance", "balance_after"], Math.max(total - paid, 0)));
+  const customerDetails = [
+    ["Customer Name", getBookingCustomer(booking)],
+    ["Contact Number", firstValue(booking, ["phone", "contact_number", "mobile_number"], "—")],
+    ...(String(booking.alternate_contact_phone || "").trim() ? [["Alternate Contact Number", booking.alternate_contact_phone]] : []),
+    ["Email", firstValue(booking, ["email", "email_address"], "—")],
+    ["Customer Address", firstValue(booking, ["address", "customer_address"], "—")]
+  ];
+  const cancellation = renderCancellationReview(booking);
+  const relatedRequest = findRelatedCustomRequest(booking);
+  return `<div class="booking-modal-grid booking-detail-layout">
+    <section class="booking-modal-section wide booking-summary-card"><h4 class="booking-modal-title">Booking Summary</h4>${detailList([
+      ["Booking Code", getBookingCode(booking)], ...(combined ? [["Type", "", badge("Combined Checkout")]] : []), ["Booking Status", "", badge(firstValue(booking, ["status", "booking_status"], "—"))], ["Payment Status", "", badge(firstValue(booking, ["payment_status"], "—"))], ["Event Type", firstValue(booking, ["event_type", "type"], "—")], ["Event Date", formatDate(firstValue(booking, ["event_date", "date"]))], ["Event End Date", formatDate(firstValue(booking, ["event_end_date"], ""))], ["Event Start Time", formatTime(firstValue(booking, ["event_start_time", "start_time", "time"], "")) || "—"], ["Rental Return Date", formatDate(firstValue(booking, ["rental_return_date"], ""))], ["Rental Return Time", formatTime(firstValue(booking, ["rental_return_time"], "")) || "—"], ["Package", packageDisplay.packageName], ["Booking Total", "", formatPeso(total)], ["Booking Amount Paid", "", formatPeso(paid)], ["Booking Balance", "", formatPeso(balance)], ["Payment Option", formatPaymentOption(firstValue(booking, ["payment_option", "payment_type"], ""))]
     ])}</section>
-    <section class="booking-modal-section"><h4 class="booking-modal-title">Customer Details</h4>${detailList([["Customer Name", getBookingCustomer(booking)], ["Contact Number", firstValue(booking, ["phone", "contact_number", "mobile_number"], "—")], ["Email", firstValue(booking, ["email", "email_address"], "—")], ["Address", firstValue(booking, ["address", "customer_address"], "—")]])}</section>
-    <section class="booking-modal-section"><h4 class="booking-modal-title">Venue / Event Location</h4><p class="note-box">${esc(venue)}</p></section>
-    <section class="booking-modal-section"><h4 class="booking-modal-title">Notes / Special Instructions</h4><p class="note-box">${esc(notes)}</p></section>
-    <section class="booking-modal-section wide"><h4 class="booking-modal-title">Rental Timeline</h4>${renderRentalTimeline(booking)}</section>
-    <section class="booking-modal-section wide"><h4 class="booking-modal-title">What They Ordered</h4>${detailList([["Package Ordered", packageDisplay.packageName], ["Included Package Items", firstValue(booking, ["package_items", "included_items", "items"], "—")], ["Services", firstValue(booking, ["services", "included_services", "service_names"], "—")], ["Event Add-ons", firstValue(booking, ["addons", "add_ons", "event_addons"], "—")]])}${renderBookingItems(receiptData)}</section>
+    <section class="booking-modal-section"><h4 class="booking-modal-title">Customer Details</h4>${detailList(customerDetails)}</section>
+    <section class="booking-modal-section"><h4 class="booking-modal-title">Event Details</h4>${detailList([["Venue / Event Location", venue], ["Notes / Special Instructions", notes], ["Guest Count", firstValue(booking, ["guest_count"], "Not recorded")]])}</section>
+    <section class="booking-modal-section wide booking-order-card"><h4 class="booking-modal-title">What They Ordered</h4>${renderWhatTheyOrdered(booking, receiptData, packageDisplay.packageName)}</section>
+    ${renderLinkedShopOrder(receiptData)}
+    <section class="booking-modal-section wide"><h4 class="booking-modal-title">Rental Timeline</h4>${renderRentalTimeline(booking)}<span class="booking-reason ${esc(reason.level)}">${esc(reason.text)}</span></section>
+    <section class="booking-modal-section"><h4 class="booking-modal-title">Payment Summary</h4>${detailList([["Booking Total", "", formatPeso(total)], ["Booking Amount Paid", "", formatPeso(paid)], ["Booking Balance", "", formatPeso(balance)], ["Payment Option", formatPaymentOption(firstValue(booking, ["payment_option", "payment_type"], ""))], ["Payment Status", "", badge(firstValue(booking, ["payment_status"], "—"))]])}</section>
+    <section class="booking-modal-section"><h4 class="booking-modal-title">Preparation Checklist</h4>${renderBookingPrepChecklist(booking, receiptData)}</section>
+    <section class="booking-modal-section wide"><h4 class="booking-modal-title">Fulfillment / Preparation</h4>${renderBookingFulfillment(fulfillment)}</section>
     <section class="booking-modal-section wide"><h4 class="booking-modal-title">Customer Selections</h4>${renderBookingCustomerSelections(booking, receiptData)}</section>
     <section class="booking-modal-section wide"><h4 class="booking-modal-title">Reference Images</h4>${renderBookingReferenceImages(booking, receiptData)}</section>
-    <section class="booking-modal-section"><h4 class="booking-modal-title">Payment Summary</h4>${detailList([["Total Collections", "", formatPeso(paid)], ["Remaining Balance", "", formatPeso(balance)], ["Payment Option", formatPaymentOption(firstValue(booking, ["payment_option", "payment_type"], ""))], ["Receipt Status", "", badge(firstValue(receiptData || {}, ["payment_status", "status"], firstValue(booking, ["payment_status"], "—"))) ]])}</section>
-    <section class="booking-modal-section"><h4 class="booking-modal-title">Preparation Checklist</h4>${renderBookingPrepChecklist(booking, receiptData)}</section>
-    <section class="booking-modal-section wide"><h4 class="booking-modal-title">Custom Request Details</h4>${renderRelatedCustomRequest(booking)}</section>
-    <section class="booking-modal-section wide"><h4 class="booking-modal-title">Booking Progress / Pending Reason</h4>${detailList([["Main Booking Status", "", badge(firstValue(booking, ["status", "booking_status"], "—"))], ["Payment Status", "", badge(firstValue(booking, ["payment_status"], "—"))], ["Release Status", "", badge(firstValue(booking, ["release_status"], "—"))], ["Return Status", "", badge(firstValue(booking, ["return_status"], "—"))], ["Rental Return Date / Time", `${formatDate(firstValue(booking, ["rental_return_date"], ""))} ${formatTime(firstValue(booking, ["rental_return_time"], ""))}`.trim()]])}<span class="booking-reason ${esc(reason.level)}">${esc(reason.text)}</span></section>
-    <div class="wide">${renderCancellationReview(booking)}</div>
+    ${relatedRequest ? `<section class="booking-modal-section wide"><h4 class="booking-modal-title">Custom Request Details</h4>${renderRelatedCustomRequest(booking)}</section>` : ""}
+    ${cancellation ? `<div class="wide">${cancellation}</div>` : ""}
   </div>`;
 }
 
@@ -483,6 +782,7 @@ async function openBookingReviewModal(bookingId, mode = "view") {
 
   let booking = baseBooking;
   let receiptData = null;
+  let fulfillment = null;
   try {
     const detail = await fetchJson(`/api/bookings/${encodeURIComponent(bookingId)}`);
     booking = { ...baseBooking, ...(detail?.booking || detail || {}) };
@@ -490,16 +790,21 @@ async function openBookingReviewModal(bookingId, mode = "view") {
     if (DEBUG) console.warn("Booking detail unavailable:", error.message);
   }
 
-  const customerId = firstValue(booking, ["customer_id", "user_id"], "");
-  if (customerId) {
-    try {
-      receiptData = await fetchJson(`/api/customer-booking-receipt/${encodeURIComponent(bookingId)}?customer_id=${encodeURIComponent(customerId)}`);
-    } catch (error) {
-      if (DEBUG) console.warn("Booking receipt unavailable:", error.message);
-    }
+  try {
+    receiptData = await fetchJson(`/api/admin-booking-receipt/${encodeURIComponent(bookingId)}`);
+    booking = { ...booking, ...(receiptData?.booking || {}) };
+  } catch (error) {
+    if (DEBUG) console.warn("Booking receipt unavailable:", error.message);
   }
 
-  content.innerHTML = renderBookingModal(booking, receiptData);
+  try {
+    const response = await fetchJson(`/api/bookings/${encodeURIComponent(bookingId)}/fulfillment`);
+    fulfillment = response?.fulfillment || null;
+  } catch (error) {
+    if (DEBUG) console.warn("Booking fulfillment unavailable:", error.message);
+  }
+
+  content.innerHTML = renderBookingModal(booking, receiptData, fulfillment);
   if (mode === "review") {
     $("#cancellationReviewSection")?.scrollIntoView({ block: "start" });
     $("#reviewRejectionReason")?.focus();
@@ -518,6 +823,46 @@ async function refreshBookingsAfterCancellation() {
   await Promise.allSettled([loadBookings(), loadNotifications()]);
   renderDashboard();
   renderSidebarAlerts();
+}
+
+async function submitBookingFulfillmentAction(action, fulfillmentId = "") {
+  const bookingId = appState.reviewBookingId;
+  if (!bookingId) return;
+
+  const endpoint = action === "complete-booking"
+    ? `/api/bookings/${encodeURIComponent(bookingId)}/complete`
+    : `/api/bookings/${encodeURIComponent(bookingId)}/service-fulfillments/${encodeURIComponent(fulfillmentId)}/${action}`;
+
+  const result = await fetchJson(endpoint, { method: "POST" });
+  await Promise.allSettled([loadBookings(), loadNotifications()]);
+  renderDashboard();
+  renderSidebarAlerts();
+  await openBookingReviewModal(bookingId, "view");
+  showToast(result?.message || "Booking fulfillment updated.", "success");
+}
+
+function confirmBookingFulfillmentAction(action, fulfillmentId = "") {
+  const completingBooking = action === "complete-booking";
+  const reopening = action === "reopen";
+
+  openConfirmModal({
+    title: completingBooking
+      ? "Complete Booking"
+      : reopening
+        ? "Reopen Service"
+        : "Complete Service",
+    message: completingBooking
+      ? "The server will verify every fulfillment requirement before completing this Booking."
+      : reopening
+        ? "Reopen this service and clear its completion record?"
+        : "Mark this booked service as completed?",
+    actionText: completingBooking
+      ? "Complete Booking"
+      : reopening
+        ? "Reopen Service"
+        : "Mark Completed",
+    onConfirm: () => submitBookingFulfillmentAction(action, fulfillmentId)
+  });
 }
 
 async function submitCancellationDecision(action) {
@@ -628,7 +973,17 @@ function setupCalendarControls() {
 function setupBookingReviewModal() {
   const modal = $("#bookingReviewModal");
 
-  document.addEventListener("click", (event) => {
+  document.addEventListener("click", async (event) => {
+    const linkedSalesOrder = event.target.closest("[data-open-linked-sales-order]");
+    if (linkedSalesOrder) {
+      closeBookingReviewModal();
+      showPage("transactions");
+      if (typeof openSalesOrderRecordById === "function") {
+        await openSalesOrderRecordById(linkedSalesOrder.dataset.openLinkedSalesOrder);
+      }
+      return;
+    }
+
     const view = event.target.closest("[data-open-booking]");
     if (view) {
       openBookingReviewModal(view.dataset.openBooking, "view");
@@ -646,6 +1001,16 @@ function setupBookingReviewModal() {
     if (event.target.closest("#bookingReviewClose, #bookingReviewCloseBottom")) closeBookingReviewModal();
     if (event.target.closest("#acceptCancellationBtn")) submitCancellationDecision("approve");
     if (event.target.closest("#rejectCancellationBtn")) submitCancellationDecision("reject");
+    const fulfillmentAction = event.target.closest("[data-fulfillment-action]");
+    if (fulfillmentAction) {
+      confirmBookingFulfillmentAction(
+        fulfillmentAction.dataset.fulfillmentAction,
+        fulfillmentAction.dataset.fulfillmentId
+      );
+    }
+    if (event.target.closest("[data-complete-booking]")) {
+      confirmBookingFulfillmentAction("complete-booking");
+    }
   });
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeBookingReviewModal(); });
 }

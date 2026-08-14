@@ -4,11 +4,12 @@ const CONTENT_SECURITY_POLICY = [
   "object-src 'none'",
   "frame-ancestors 'none'",
   "form-action 'self'",
-  "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com data:",
+  "script-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net",
+      "style-src 'self' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
   "img-src 'self' data: blob: https://images.unsplash.com",
-  "connect-src 'self'"
+  "connect-src 'self'",
+  "frame-src 'none'"
 ].join("; ");
 
 const AUTHENTICATED_WRITE_METHODS = new Set([

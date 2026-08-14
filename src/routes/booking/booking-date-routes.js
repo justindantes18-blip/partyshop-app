@@ -14,6 +14,65 @@ const bookingDateRoutes =
   express.Router();
 
 bookingDateRoutes.get(
+  "/unavailable-event-dates",
+  (req, res) => {
+    db.query(
+      `SELECT
+         DATE_FORMAT(
+           reserved_date,
+           '%Y-%m-%d'
+         ) AS reserved_date
+       FROM event_date_reservations
+       WHERE reserved_date >= CURDATE()
+         AND (
+           reservation_status IN (
+             'awaiting_payment',
+             'booked'
+           )
+           OR (
+             reservation_status = 'prepared'
+             AND (
+               hold_expires_at IS NULL
+               OR hold_expires_at > NOW()
+             )
+           )
+         )
+       ORDER BY reserved_date ASC`,
+      [],
+      (error, results) => {
+        if (error) {
+          return res.status(500).json({
+            message:
+              "Unable to load unavailable event dates right now."
+          });
+        }
+
+        const dates =
+          [...new Set(
+            (results || [])
+              .map(
+                (row) =>
+                  normalizeDateOnly(
+                    row.reserved_date
+                  )
+              )
+              .filter(Boolean)
+          )].sort();
+
+        res.set(
+          "Cache-Control",
+          "no-store"
+        );
+
+        return res.json({
+          unavailable_dates:
+            dates
+        });
+      }
+    );
+  }
+);
+bookingDateRoutes.get(
   "/bookings-by-date/:date",
   requireBackOffice,
   (req, res) => {

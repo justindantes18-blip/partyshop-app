@@ -1,6 +1,5 @@
 const {
-  normalizeBookingPaymentPlan,
-  computeRequiredPayment
+  normalizeBookingPaymentPlan
 } = require(
   "../booking/booking-payment-plan"
 );
@@ -23,34 +22,55 @@ function calculateTrustedCheckoutPayment({
       paymentOption
     );
 
+  const combinedTotal = Number(
+    (bookingTotal + salesTotal).toFixed(2)
+  );
+
+  const paymentRequiredNow =
+    normalizedPaymentOption === "full"
+      ? combinedTotal
+      : Number((combinedTotal * 0.5).toFixed(2));
+
+  // A combined checkout has one payment plan. Allocate the single amount due
+  // proportionally so both linked records reflect the same payment stage.
   const bookingPaymentRequired =
-    computeRequiredPayment(
-      bookingTotal,
-      normalizedPaymentOption
-    );
+    combinedTotal > 0
+      ? Number(
+          (
+            paymentRequiredNow *
+            (bookingTotal / combinedTotal)
+          ).toFixed(2)
+        )
+      : 0;
+
+  const salesPaymentRequired = Number(
+    Math.max(
+      0,
+      paymentRequiredNow - bookingPaymentRequired
+    ).toFixed(2)
+  );
 
   return {
     bookingPaymentRequired,
 
-    salesPaymentRequired:
-      Number(
-        salesTotal.toFixed(2)
-      ),
+    salesPaymentRequired,
 
-    paymentRequiredNow:
-      Number(
-        (
-          bookingPaymentRequired +
-          salesTotal
-        ).toFixed(2)
-      ),
+    paymentRequiredNow,
 
     remainingBookingBalance:
       Number(
         Math.max(
           0,
-          bookingTotal -
-            bookingPaymentRequired
+          combinedTotal -
+            paymentRequiredNow
+        ).toFixed(2)
+      ),
+
+    remainingCombinedBalance:
+      Number(
+        Math.max(
+          0,
+          combinedTotal - paymentRequiredNow
         ).toFixed(2)
       )
   };

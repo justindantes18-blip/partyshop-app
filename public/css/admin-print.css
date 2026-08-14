@@ -1,0 +1,47 @@
+/* A4 receipt layout shared by admin Booking and Sales Order printing. */
+@page { size: A4; margin: 14mm; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff; color: #2d1b2e; font: 13px/1.45 "DM Sans", Arial, sans-serif; }
+.admin-receipt-document { width: 100%; max-width: 182mm; margin: 0 auto; padding: 24px; border: 1px solid #d8b8ce; background: #fff; color: #17191d; }
+.admin-receipt-paper-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; padding-bottom: 18px; margin-bottom: 4px; border-bottom: 2px solid #9d174d; }
+.admin-receipt-brand { display: block; color: #9d174d; font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.admin-receipt-paper-header h2 { margin: 4px 0 2px; font-family: Georgia, "Times New Roman", serif; font-size: 25px; }
+.admin-receipt-paper-header p { margin: 0; color: #5f6671; font-size: 10px; }
+.admin-receipt-reference { display: grid; justify-items: end; gap: 5px; max-width: 42%; text-align: right; }
+.admin-receipt-reference small { color: #5f6671; font-size: 9px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; }
+.admin-receipt-reference strong { overflow-wrap: anywhere; }
+.admin-receipt-section { padding: 16px 0 2px; break-inside: avoid; }
+.admin-receipt-section + .admin-receipt-section { border-top: 1px solid #d8b8ce; }
+.admin-receipt-section h3 { margin: 0 0 9px; font-size: 14px; }
+.admin-receipt-paper-footer { display: grid; justify-items: center; gap: 2px; margin-top: 20px; padding-top: 12px; border-top: 1px solid #d8b8ce; color: #555; font-size: 9px; text-align: center; }
+.payment-record-actions { display: none; }
+.print-receipt { width: 100%; max-width: 182mm; margin: 0 auto; padding: 28px; border: 1px solid #ead7e5; background: #fff; }
+.print-receipt-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; padding-bottom: 18px; margin-bottom: 18px; border-bottom: 1px solid #d8b8ce; }
+.print-brand { margin: 0 0 3px; color: #9d174d; font-size: 16px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+h1 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 26px; }
+.print-reference { margin: 0; padding: 8px 12px; border: 1px solid #d8b8ce; border-radius: 8px; font-size: 14px; font-weight: 700; text-align: right; }
+.print-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 0 20px; border-top: 1px solid #ead7e5; }
+.print-detail-grid > div { min-height: 54px; padding: 10px 12px; border-right: 1px solid #ead7e5; border-bottom: 1px solid #ead7e5; }
+.print-detail-grid > div:nth-child(2n) { border-right: 0; }
+.print-detail-grid small { display: block; margin: 0 0 4px; color: #765e72; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.print-detail-grid strong { display: block; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.receipt-detail-section { margin-top: 20px; break-inside: avoid; }
+.receipt-detail-section h4 { margin: 0 0 9px; color: #172033; font-size: 15px; }
+.table-wrap { overflow: visible; }
+table { width: 100%; border-collapse: collapse; }
+th { padding: 10px; background: #f8edf4; color: #634f60; font-size: 10px; text-align: left; text-transform: uppercase; }
+td { padding: 10px; border-bottom: 1px solid #ead7e5; vertical-align: top; }
+th:nth-last-child(-n+2), td:nth-last-child(-n+2) { text-align: right; }
+.status { display: inline-block; padding: 2px 7px; border: 1px solid #82707f; border-radius: 999px; color: #2d1b2e; font-size: 10px; font-weight: 700; text-transform: capitalize; }
+.muted-text { color: #765e72; }
+.print-receipt-footer { margin-top: 24px; padding-top: 12px; border-top: 1px solid #ead7e5; color: #765e72; font-size: 10px; text-align: center; }
+@media print {
+  body { color: #111; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .print-receipt { max-width: none; padding: 0; border: 0; }
+  .print-brand, .print-detail-grid small, .muted-text, .print-receipt-footer { color: #333; }
+  .print-receipt-header, .print-reference, .print-detail-grid, .print-detail-grid > div, th, td, .print-receipt-footer { border-color: #777; }
+  th { color: #111; background: #eee; }
+  tr { break-inside: avoid; }
+  .admin-receipt-document { max-width: none; padding: 0; border: 0; }
+  .admin-receipt-paper-header, .admin-receipt-section + .admin-receipt-section, .admin-receipt-paper-footer { border-color: #777; }
+}

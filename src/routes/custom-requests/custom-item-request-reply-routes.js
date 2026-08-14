@@ -31,8 +31,7 @@ customItemRequestReplyRoutes.put(
       "pending",
       "reviewed",
       "approved",
-      "declined",
-      "completed"
+      "declined"
     ];
 
     if (

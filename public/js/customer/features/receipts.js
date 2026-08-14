@@ -1,3 +1,14 @@
+function finishCustomerReceiptPrintWindow(printWindow) {
+  printWindow.addEventListener("load", () => {
+    setTimeout(() => {
+      printWindow.focus();
+      printWindow.print();
+    }, 300);
+  }, { once: true });
+  printWindow.addEventListener("afterprint", () => printWindow.close(), { once: true });
+  printWindow.document.close();
+}
+
 function renderCustomerReceiptItems(items = []) {
   if (!items.length) {
     return `
@@ -79,6 +90,10 @@ async function openCustomerSalesReceipt(orderId) {
 
     const order = data.order || {};
     const items = Array.isArray(data.items) ? data.items : [];
+    if (Number(order.linked_booking_id || 0) > 0) {
+      await openCustomerBookingReceipt(Number(order.linked_booking_id));
+      return;
+    }
     const paymentStatus = String(order.payment_status || "unpaid").toLowerCase();
     const orderStatus = String(order.status || "pending").toLowerCase();
     const orderBalance = Math.max(0, Number(order.total_amount || 0) - Number(order.amount_paid || 0));
@@ -285,34 +300,16 @@ function printCustomerSalesReceipt() {
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Digital Order Receipt</title>
         <link rel="stylesheet" href="${window.location.origin}/css/style.css">
-        <style>
-          @page { size: A4; margin: 14mm; }
-          html, body { margin: 0; background: #fff; color: #17191d; }
-          body { padding: 0; font-family: "DM Sans", Arial, sans-serif; }
-          .customer-payment-receipt-modal .customer-receipt-sheet {
-            width: 100%; max-width: none; margin: 0; padding: 0;
-            border: 0; border-radius: 0; box-shadow: none;
-          }
-          .customer-receipt-section, .customer-receipt-total,
-          .customer-receipt-qr, .customer-receipt-paper-footer {
-            break-inside: avoid; page-break-inside: avoid;
-          }
-        </style>
+        <link rel="stylesheet" href="${window.location.origin}/css/sales-receipt-print.css">
       </head>
       <body>
         <div class="customer-payment-receipt-modal customer-sales-receipt-modal">
           ${receiptClone.outerHTML}
         </div>
-        <script>
-          window.onload = function() {
-            setTimeout(function() { window.focus(); window.print(); }, 300);
-          };
-          window.onafterprint = function() { window.close(); };
-        <\/script>
       </body>
     </html>
   `);
-  printWindow.document.close();
+  finishCustomerReceiptPrintWindow(printWindow);
 }
 
 document.addEventListener("change", event => {
@@ -336,6 +333,7 @@ function getCustomerReceiptTypeLabel(type = "") {
   if (value === "partial_payment") return "Partial Payment";
   if (value === "final_payment") return "Final Payment";
   if (value === "full_payment") return "Full Payment";
+  if (value === "combined_checkout") return "Combined Checkout";
 
   return "Payment";
 }
@@ -447,7 +445,7 @@ function renderCustomerPaymentHistory(receipts = [], booking = {}) {
   }
 
   return `
-    <div style="margin-top:18px;">
+    <div class="customer-receipt-spaced-block">
       <div class="customer-receipt-status-line">
         Payment History / Separate Receipts
       </div>
@@ -601,7 +599,7 @@ function renderCustomerBookingStructuredServices(booking = {}) {
   const customerSelections = parseMaybeJsonObject(booking.customer_selections);
   const services = Array.isArray(customerSelections.structured_services) ? customerSelections.structured_services : [];
   if (!services.length) return "";
-  return `<div class="customer-catering-selection-list">${services.map(service => {
+  const renderService = service => {
     const category = normalizeServiceCategoryName(service.category || "");
     if (category === "Catering") {
       const dishGroups = (service.dish_groups || []).filter(group => Array.isArray(group.dishes) && group.dishes.length);
@@ -619,7 +617,16 @@ function renderCustomerBookingStructuredServices(booking = {}) {
     const durationSummary = getServiceDurationSummary(service);
     const operatorRows = operatorConfig ? operatorSummaryEntries(service.service_details || {}, operatorConfig).map(([label, value]) => `<span><strong>${label}:</strong> ${escHtml(value)}</span>`).join("") : "";
     return `<div class="customer-catering-selection"><strong>${escHtml(service.service_name || service.category || "Service")}</strong>${durationSummary ? `<span>${escHtml(durationSummary)}</span>` : ""}${operatorRows}${(isClown || operatorConfig ? [] : (service.groups || [])).filter(group => !["special program requests", "supported event types"].includes(normalize(group.group_name))).map(group => `<span>${escHtml(group.group_name || "Options")}: ${escHtml((group.selected_options || []).map(option => option.option_name).join(", ") || "None")}</span>`).join("")}${!isClown && !operatorConfig && service.custom_preference ? `<span>Custom preference: ${escHtml(service.custom_preference)}</span>` : ""}${!isClown && !operatorConfig && service.additional_charge ? `<span>Additional charges: ${formatPesoHtml(service.additional_charge)}</span>` : ""}<span class="customer-host-special-request"><strong>${requestLabel}</strong>: ${request ? escHtml(request) : `No ${escHtml(requestLabel.toLowerCase())} provided.`}</span></div>`;
-  }).join("")}</div>`;
+  };
+  if (booking.booking_origin === "custom_package_builder" && booking.base_package_name) {
+    const included = services.filter(service => Number(service.package_id || 0) > 0);
+    const additional = services.filter(service => Number(service.package_id || 0) <= 0);
+    return `<div class="customer-catering-selection-list">
+      ${included.length ? `<div class="customer-receipt-empty-line"><strong>Included through ${escHtml(booking.base_package_name)}</strong></div>${included.map(renderService).join("")}` : ""}
+      ${additional.length ? `<div class="customer-receipt-empty-line"><strong>Additional Services</strong></div>${additional.map(renderService).join("")}` : ""}
+    </div>`;
+  }
+  return `<div class="customer-catering-selection-list">${services.map(renderService).join("")}</div>`;
 }
 
 function renderCustomerBookingStructuredReferences(booking = {}) {
@@ -650,6 +657,62 @@ function renderCustomerDocumentModal({ eyebrow = "Customer record", title = "Doc
       </div>
       ${footer ? `<footer class="customer-document-modal__footer">${footer}</footer>` : ""}
     </div>
+  `;
+}
+
+function renderCustomerCombinedReceiptSections(booking = {}, items = [], services = [], shopItems = []) {
+  const rentals = (items || []).filter(item =>
+    String(item.item_type || "").toLowerCase() === "for_rent"
+  );
+  const bookingItems = (items || []).filter(item =>
+    !["for_rent", "event_addon"].includes(String(item.item_type || "").toLowerCase())
+  );
+  const bookingAddons = (items || []).filter(item =>
+    String(item.item_type || "").toLowerCase() === "event_addon"
+  );
+  const packageName = booking.display_title || booking.package_name || "Event Booking";
+  const packageContext = booking.booking_origin === "custom_package_builder" && booking.base_package_name
+    ? `Based on ${booking.base_package_name}`
+    : (booking.package_name || "Server-confirmed booking portion");
+
+  return `
+    <section class="customer-receipt-section customer-receipt-section--combined">
+      <h3>Booking / Package</h3>
+      <div class="customer-receipt-meta">
+        <div class="customer-receipt-meta-item customer-receipt-meta-item--wide">
+          <span>Booking</span>
+          <strong>${escHtml(packageName)}</strong>
+          <small class="receipt-item-variant">${escHtml(packageContext)}</small>
+        </div>
+      </div>
+      ${bookingItems.length ? `<div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Booking Item</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(bookingItems)}</tbody></table></div>` : ""}
+    </section>
+
+    <section class="customer-receipt-section customer-receipt-section--combined">
+      <h3>Services</h3>
+      ${services.length ? `<div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Service</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(services.map(service => ({ ...service, item_name: service.service_name, item_type: service.category })))}</tbody></table></div>` : `<div class="customer-receipt-empty-line">No separately priced services recorded.</div>`}
+      ${renderCustomerBookingStructuredServices(booking)}
+    </section>
+
+    <section class="customer-receipt-section customer-receipt-section--combined">
+      <h3>Rentals</h3>
+      ${rentals.length ? `<div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Rental</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(rentals)}</tbody></table></div>` : `<div class="customer-receipt-empty-line">No rental items recorded.</div>`}
+    </section>
+
+    <section class="customer-receipt-section customer-receipt-section--combined">
+      <h3>Booking Add-ons</h3>
+      ${bookingAddons.length ? `<div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Add-on</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(bookingAddons)}</tbody></table></div>` : `<div class="customer-receipt-empty-line">No physical booking add-ons recorded.</div>`}
+    </section>
+
+    <section class="customer-receipt-section customer-receipt-section--combined">
+      <h3>Shop Items</h3>
+      <div class="customer-receipt-table-wrap customer-inner-scroll">
+        <table class="customer-receipt-table">
+          <thead><tr><th>Shop Item</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead>
+          <tbody>${renderCustomerBookingReceiptItems(shopItems)}</tbody>
+        </table>
+      </div>
+    </section>
   `;
 }
 
@@ -695,6 +758,10 @@ async function loadCustomerReceiptBundle(bookingId) {
   return {
     booking,
     items: Array.isArray(bookingData.items) ? bookingData.items : [],
+    shopItems: Array.isArray(bookingData.shop_items) ? bookingData.shop_items : [],
+    shopFulfillment: bookingData.shop_fulfillment || null,
+    services: Array.isArray(bookingData.services) ? bookingData.services : [],
+    combinedReceipt: bookingData.combined_receipt || null,
     receipts: Array.isArray(receiptData) ? receiptData : [],
     bookingId: realBookingId
   };
@@ -702,7 +769,7 @@ async function loadCustomerReceiptBundle(bookingId) {
 
 async function openCustomerBookingReceipt(bookingId, forceList = false) {
     try {
-    const { booking, receipts, bookingId: realBookingId } =
+    const { booking, receipts, combinedReceipt, bookingId: realBookingId } =
       await loadCustomerReceiptBundle(bookingId);
 
     if (!receipts.length) {
@@ -710,7 +777,7 @@ async function openCustomerBookingReceipt(bookingId, forceList = false) {
       return;
     }
 
-      if (receipts.length === 1 && !forceList) {
+      if (combinedReceipt?.is_combined || (receipts.length === 1 && !forceList)) {
         openCustomerSinglePaymentReceipt(realBookingId, receipts[0].transaction_id);
         return;
       }
@@ -822,7 +889,7 @@ async function openCustomerBookingReceipt(bookingId, forceList = false) {
             <button
               type="button"
               class="receipt-list-card"
-              onclick="openCustomerSinglePaymentReceipt('${escHtml(String(realBookingId))}', '${escHtml(String(receipt.transaction_id))}')">
+              data-csp-click="openCustomerSinglePaymentReceipt" data-csp-arg-0="${escHtml(String(realBookingId))}" data-csp-arg-0-kind="string" data-csp-arg-1="${escHtml(String(receipt.transaction_id))}" data-csp-arg-1-kind="string">
 
               <div class="receipt-list-card-icon">
                 <span class="material-symbols-rounded">receipt_long</span>
@@ -891,7 +958,7 @@ function backToCustomerReceiptList(fallbackBookingId = "") {
 
 async function openCustomerSinglePaymentReceipt(bookingId, transactionId) {
   try {
-    const { booking, items, receipts } = await loadCustomerReceiptBundle(bookingId);
+    const { booking, items, shopItems, services, combinedReceipt, receipts } = await loadCustomerReceiptBundle(bookingId);
 
     const receipt = receipts.find(r =>
       String(r.transaction_id) === String(transactionId)
@@ -930,18 +997,21 @@ async function openCustomerSinglePaymentReceipt(bookingId, transactionId) {
       booking.rental_return_date
         ? `${formatCustomerDate(booking.rental_return_date, { month: "long", day: "numeric", year: "numeric" })} • ${formatCustomerBookingTime(booking.rental_return_time)}`
         : "Not set";
-const totalAmount = getReceiptBookingTotal(booking, receipt);
-const thisPayment = getReceiptPaidAmount(receipt, booking, receipts);
-const balanceAfter = getReceiptBalanceAfter(receipt, booking, totalAmount, thisPayment);
+    const isCombinedReceipt = Boolean(combinedReceipt?.is_combined);
+const totalAmount = isCombinedReceipt ? Number(combinedReceipt.total || 0) : getReceiptBookingTotal(booking, receipt);
+const thisPayment = isCombinedReceipt ? Number(combinedReceipt.amount_paid || 0) : getReceiptPaidAmount(receipt, booking, receipts);
+const balanceAfter = isCombinedReceipt ? Number(combinedReceipt.remaining_balance ?? combinedReceipt.remaining_booking_balance ?? 0) : getReceiptBalanceAfter(receipt, booking, totalAmount, thisPayment);
     const sortedReceipts = [...receipts].sort((a, b) => {
       const dateDifference = new Date(a.paid_at || 0).getTime() - new Date(b.paid_at || 0).getTime();
       return dateDifference || Number(a.transaction_id || 0) - Number(b.transaction_id || 0);
     });
     const selectedReceiptIndex = sortedReceipts.findIndex(item => String(item.transaction_id) === String(receipt.transaction_id));
-    const previousPayments = sortedReceipts
+    const previousPayments = isCombinedReceipt ? 0 : sortedReceipts
       .slice(0, Math.max(selectedReceiptIndex, 0))
       .reduce((sum, item) => sum + getReceiptPaidAmount(item, booking, sortedReceipts), 0);
-    const totalPaid = sortedReceipts.reduce((sum, item) => sum + getReceiptPaidAmount(item, booking, sortedReceipts), 0);
+    const totalPaid = isCombinedReceipt
+      ? Number(combinedReceipt.amount_paid || 0)
+      : sortedReceipts.reduce((sum, item) => sum + getReceiptPaidAmount(item, booking, sortedReceipts), 0);
     const transactionReference = receipt.reference_number || receipt.reference || receipt.transaction_reference || receipt.paymongo_payment_id || "";
 
     const qrData = booking.booking_qr_token
@@ -949,6 +1019,11 @@ const balanceAfter = getReceiptBalanceAfter(receipt, booking, totalAmount, thisP
       : "";
 
     const receiptTypeLabel = getCustomerReceiptTypeLabel(receipt.payment_type);
+    const bookingDisplayTitle = booking.display_title || booking.package_name || booking.pkg || "Booking";
+    const customPackageContext = booking.booking_origin === "custom_package_builder"
+      ? (booking.base_package_name ? `Based on: ${booking.base_package_name}` : "Standalone selection")
+      : "";
+    const isCustomPackage = booking.booking_origin === "custom_package_builder";
 
     const receiptBody = `
       <div class="customer-receipt-wrap">
@@ -956,8 +1031,8 @@ const balanceAfter = getReceiptBalanceAfter(receipt, booking, totalAmount, thisP
           <div class="customer-receipt-paper-header customer-receipt-hero">
             <div>
               <div class="customer-receipt-brand">Yus Party Shop</div>
-              <h2>Booking Payment Receipt</h2>
-              <div class="customer-receipt-subtitle">Customer Copy &middot; ${escHtml(receiptTypeLabel)}</div>
+              <h2>${escHtml(isCombinedReceipt ? "Combined Receipt" : (isCustomPackage ? "Custom Package Receipt" : bookingDisplayTitle))}</h2>
+              <div class="customer-receipt-subtitle">Customer Copy &middot; ${escHtml(isCombinedReceipt ? "One Combined Checkout" : receiptTypeLabel)}</div>
               <div class="customer-receipt-shop-contact">
                 <span>Service area: Philippines</span>
                 <span>support@yuspartyshop.local</span>
@@ -974,7 +1049,7 @@ const balanceAfter = getReceiptBalanceAfter(receipt, booking, totalAmount, thisP
             </div>
           </div>
 
-          <div class="customer-receipt-brand-note"><h3>${escHtml(receiptTypeLabel)}</h3><p>This receipt records this specific payment transaction only.</p></div>
+          <div class="customer-receipt-brand-note"><h3>${escHtml(isCombinedReceipt ? "Combined Checkout" : receiptTypeLabel)}</h3><p>${customPackageContext ? `${escHtml(customPackageContext)}. ` : ""}${isCombinedReceipt ? "Your Booking and linked Shop Items are presented together as one customer transaction." : "This receipt records this specific payment transaction only."}</p></div>
 
           <section class="customer-receipt-section">
           <h3>Booking Information</h3>
@@ -992,6 +1067,13 @@ const balanceAfter = getReceiptBalanceAfter(receipt, booking, totalAmount, thisP
             <div class="customer-receipt-meta-item">
               <span>Booking No.</span>
               <strong>${escHtml(booking.booking_code || "-")}</strong>
+            </div>
+
+            ${isCombinedReceipt ? `<div class="customer-receipt-meta-item"><span>Checkout No.</span><strong>${escHtml(combinedReceipt.checkout_code || "-")}</strong></div><div class="customer-receipt-meta-item"><span>Order No.</span><strong>${escHtml(combinedReceipt.order_code || "-")}</strong></div>` : ""}
+
+            <div class="customer-receipt-meta-item">
+              <span>Booking</span>
+              <strong>${escHtml(bookingDisplayTitle)}</strong>
             </div>
 
             ${transactionReference ? `<div class="customer-receipt-meta-item"><span>Transaction / Reference</span><strong>${escHtml(transactionReference)}</strong></div>` : ""}
@@ -1025,11 +1107,11 @@ const balanceAfter = getReceiptBalanceAfter(receipt, booking, totalAmount, thisP
 
           <div class="customer-receipt-status-line">
             <span>Payment Type: ${escHtml(receiptTypeLabel)}</span>
-            <span>Payment Status: ${escHtml(prettifyCustomerBookingStatus(receipt.payment_status || booking.payment_status || "paid"))}</span>
+            <span>Payment Status: ${escHtml(prettifyCustomerBookingStatus(isCombinedReceipt ? combinedReceipt.payment_status : (receipt.payment_status || booking.payment_status || "paid")))}</span>
             </div>
 
-          <section class="customer-receipt-section">
-          <h3>Package / Service / Rental Details</h3>
+          ${isCombinedReceipt ? renderCustomerCombinedReceiptSections(booking, items, services, shopItems) : `<section class="customer-receipt-section">
+          <h3>${booking.booking_origin === "custom_package_builder" ? "Custom Package Rentals and Items" : "Package / Service / Rental Details"}</h3>
           <table class="customer-receipt-table customer-inner-scroll">
             <thead>
               <tr>
@@ -1045,39 +1127,44 @@ const balanceAfter = getReceiptBalanceAfter(receipt, booking, totalAmount, thisP
           </table>
           </section>
 
+          ${isCustomPackage && shopItems.length ? `<section class="customer-receipt-section"><h3>Shop Items</h3><table class="customer-receipt-table customer-inner-scroll"><thead><tr><th>Shop Item</th><th>Quantity</th><th>Price Each</th><th>Item Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(shopItems)}</tbody></table></section>` : ""}
+
           <section class="customer-receipt-section">
           <h3>Selected Event Add-ons</h3>
           ${renderCustomerBookingReceiptAddons(booking)}
           </section>
 
           <section class="customer-receipt-section">
-          <h3>Service Selections</h3>
+          <h3>${booking.booking_origin === "custom_package_builder" ? "Custom Package Services" : "Service Selections"}</h3>
           ${renderCustomerBookingStructuredServices(booking)}
           ${renderCustomerBookingStructuredReferences(booking)}
           ${renderCustomerBookingCateringSelections(booking)}
           </section>
+          `}
 
           <section class="customer-receipt-section">
           <h3>Payment Summary</h3>
           <div class="customer-receipt-total">
-          <span>Booking Total</span>
-            <strong>${formatPesoHtml(totalAmount)}</strong>
+          <span>${isCombinedReceipt ? "Booking Subtotal" : "Booking Total"}</span>
+            <strong>${formatPesoHtml(isCombinedReceipt ? combinedReceipt.booking_subtotal : totalAmount)}</strong>
           </div>
 
-          <div class="customer-receipt-total">
+          ${isCombinedReceipt ? `<div class="customer-receipt-total"><span>Shop Items Subtotal</span><strong>${formatPesoHtml(combinedReceipt.shop_items_subtotal)}</strong></div><div class="customer-receipt-total customer-receipt-total--grand"><span>Combined Total</span><strong>${formatPesoHtml(totalAmount)}</strong></div><div class="customer-receipt-total"><span>Payment Plan</span><strong>${String(combinedReceipt.payment_plan || "").toLowerCase() === "full" ? "Pay in Full" : "50% Downpayment"}</strong></div>` : ""}
+
+          ${!isCombinedReceipt ? `<div class="customer-receipt-total">
           <span>Previous Payments</span>
             <strong>${formatPesoHtml(previousPayments)}</strong>
-          </div>
+          </div>` : ""}
 
           <div class="customer-receipt-total customer-receipt-total--current">
-          <span>Payment in This Receipt</span>
+          <span>${isCombinedReceipt ? "Total Paid" : "Payment in This Receipt"}</span>
             <strong>${formatPesoHtml(thisPayment)}</strong>
           </div>
 
-          <div class="customer-receipt-total">
+          ${!isCombinedReceipt ? `<div class="customer-receipt-total">
             <span>Total Paid</span>
             <strong>${formatPesoHtml(totalPaid)}</strong>
-          </div>
+          </div>` : ""}
 
           <div class="customer-receipt-total">
             <span>Remaining Balance</span>
@@ -1089,7 +1176,7 @@ const balanceAfter = getReceiptBalanceAfter(receipt, booking, totalAmount, thisP
           <footer class="customer-receipt-paper-footer">
             <strong>Thank you for choosing Yus Party Shop.</strong>
             <span>Keep this receipt for your records.</span>
-            <span>This receipt records the payment transaction shown above.</span>
+            <span>${isCombinedReceipt ? "This is the customer receipt for the linked Booking and Shop Items checkout." : "This receipt records the payment transaction shown above."}</span>
             <span>Customer Copy.</span>
           </footer>
         </div>
@@ -1097,18 +1184,18 @@ const balanceAfter = getReceiptBalanceAfter(receipt, booking, totalAmount, thisP
     `;
 
     const actions = `
-      <button type="button" class="btn btn-outline btn-sm" onclick="backToCustomerReceiptList('${escHtml(String(bookingId))}')"><span class="material-symbols-rounded">arrow_back</span>Back to Receipts</button>
-      <button type="button" class="btn btn-primary btn-sm receipt-print-btn" onclick="printCustomerBookingReceipt()"><span class="material-symbols-rounded">print</span>Print</button>`;
+      ${isCombinedReceipt ? "" : `<button type="button" class="btn btn-outline btn-sm" data-csp-click="backToCustomerReceiptList" data-csp-arg-0="${escHtml(String(bookingId))}" data-csp-arg-0-kind="string"><span class="material-symbols-rounded">arrow_back</span>Back to Receipts</button>`}
+      <button type="button" class="btn btn-primary btn-sm receipt-print-btn" data-csp-click="printCustomerBookingReceipt"><span class="material-symbols-rounded">print</span>Print</button>`;
     const content = renderCustomerDocumentModal({
       eyebrow: `Booking ${escHtml(booking.booking_code || bookingId)}`,
-      title: "Booking Payment Receipt",
+      title: isCombinedReceipt ? "Combined Receipt" : "Booking Payment Receipt",
       actions,
       body: receiptBody,
-      footer: `<span>${escHtml(receiptTypeLabel)}</span><span>${formatPesoHtml(balanceAfter)} remaining</span>`,
-      className: "customer-payment-receipt-modal"
+      footer: `<span>${escHtml(isCombinedReceipt ? "Combined Checkout" : receiptTypeLabel)}</span><span>${formatPesoHtml(balanceAfter)} remaining</span>`,
+      className: `customer-payment-receipt-modal${isCombinedReceipt ? " customer-combined-receipt-modal" : ""}`
     });
 
-    showCustomAlert(content, receiptTypeLabel, true, "customer-receipt-alert");
+    showCustomAlert(content, isCombinedReceipt ? "Combined Receipt" : receiptTypeLabel, true, "customer-receipt-alert");
 
     setTimeout(() => {
       const qrBox = document.getElementById("customer-booking-receipt-qr-box");
@@ -1148,6 +1235,9 @@ function printCustomerBookingReceipt() {
   }
 
   const receiptHtml = receiptEl.outerHTML;
+  const printTitle = receiptEl.closest(".customer-combined-receipt-modal")
+    ? "Combined Receipt"
+    : "Booking Payment Receipt";
 
   printWindow.document.open();
   printWindow.document.write(`
@@ -1155,232 +1245,19 @@ function printCustomerBookingReceipt() {
     <html lang="en">
     <head>
       <meta charset="UTF-8">
-      <title>Booking Payment Receipt</title>
+      <title>${printTitle}</title>
 
       <link rel="preconnect" href="https://fonts.googleapis.com">
       <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-
-      <style>
-        @page {
-          size: A4;
-          margin: 14mm;
-        }
-
-        * {
-          box-sizing: border-box;
-        }
-
-        body {
-          margin: 0;
-          padding: 24px;
-          background: #ffffff;
-          color: #2d1b2e;
-          font-family: "DM Sans", Arial, sans-serif;
-          font-size: 13px;
-          line-height: 1.45;
-        }
-
-        .customer-receipt-sheet {
-          width: 100%;
-          max-width: 760px;
-          margin: 0 auto;
-          padding: 28px;
-          border: 1px solid #f0d6eb;
-          border-radius: 4px;
-          background: #ffffff;
-        }
-
-        .customer-receipt-hero {
-          display: grid;
-          grid-template-columns: 170px 1fr;
-          gap: 22px;
-          align-items: center;
-          padding-bottom: 18px;
-          margin-bottom: 18px;
-          border-bottom: 1px solid #f0d6eb;
-        }
-
-        .customer-receipt-qr-box {
-          width: 128px;
-          height: 128px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          margin: 0 auto 8px;
-        }
-
-        .customer-receipt-qr-note {
-          text-align: center;
-          color: #7c5d78;
-          font-size: 12px;
-        }
-
-        .customer-receipt-brand-note h3 {
-          margin: 0 0 8px;
-          font-family: "Playfair Display", serif;
-          font-size: 24px;
-        }
-
-        .customer-receipt-brand-note p {
-          margin: 0;
-          color: #7c5d78;
-        }
-
-        .customer-receipt-meta {
-          display: grid;
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 12px;
-          margin-bottom: 16px;
-        }
-
-        .customer-receipt-meta-item {
-          padding: 8px 0;
-          border-bottom: 1px solid #f0d6eb;
-        }
-
-        .customer-receipt-meta-item span {
-          display: block;
-          margin-bottom: 4px;
-          color: #8b6a8c;
-          font-size: 11px;
-          font-weight: 700;
-          text-transform: uppercase;
-          letter-spacing: .04em;
-        }
-
-        .customer-receipt-meta-item strong {
-          color: #2d1b2e;
-        }
-
-        .customer-receipt-status-line {
-          padding: 12px;
-          margin-bottom: 16px;
-          border-radius: 12px;
-          background: #fff8fc;
-          color: #9d174d;
-          font-weight: 700;
-        }
-
-        .customer-receipt-table {
-          width: 100%;
-          border-collapse: collapse;
-          margin-bottom: 18px;
-        }
-
-        .customer-receipt-table th,
-        .customer-receipt-table td {
-          padding: 11px 10px;
-          border-bottom: 1px solid #f0d6eb;
-          text-align: left;
-        }
-
-        .customer-receipt-table th {
-          color: #8b6a8c;
-          font-size: 11px;
-          text-transform: uppercase;
-          letter-spacing: .04em;
-          background: #fff1f8;
-        }
-
-        .customer-receipt-table th:nth-child(2),
-        .customer-receipt-table th:nth-child(3),
-        .customer-receipt-table th:nth-child(4),
-        .customer-receipt-table td:nth-child(2),
-        .customer-receipt-table td:nth-child(3),
-        .customer-receipt-table td:nth-child(4) {
-          text-align: right;
-          white-space: nowrap;
-        }
-
-        .receipt-item-name {
-          display: block;
-          font-weight: 700;
-        }
-
-        .receipt-item-variant {
-          display: block;
-          color: #8b6a8c;
-          font-size: 12px;
-          margin-top: 2px;
-        }
-
-        .customer-receipt-total {
-          display: flex;
-          justify-content: space-between;
-          gap: 18px;
-          padding: 14px;
-          margin-top: 10px;
-          border: 1px solid #f0d6eb;
-          border-radius: 12px;
-          background: #fff8fc;
-        }
-
-        .customer-receipt-total strong {
-          color: #db2777;
-          font-size: 18px;
-        }
-
-        .customer-receipt-total--current {
-          border-color: #db2777;
-          background: #fff1f8;
-        }
-
-        .customer-receipt-section,
-        .customer-receipt-total,
-        .customer-receipt-paper-footer,
-        .customer-receipt-qr-wrap {
-          break-inside: avoid;
-          page-break-inside: avoid;
-        }
-
-        .customer-receipt-paper-footer {
-          margin-top: 22px;
-          padding-top: 14px;
-          border-top: 1px solid #f0d6eb;
-          color: #7c5d78;
-          text-align: center;
-          font-size: 12px;
-        }
-
-        .customer-receipt-footer-note {
-          margin-top: 16px;
-          color: #7c5d78;
-          text-align: center;
-        }
-
-        @media print {
-          body {
-            padding: 0;
-          }
-
-          .customer-receipt-sheet {
-            max-width: none;
-            border: none;
-            border-radius: 0;
-            padding: 0;
-          }
-        }
-      </style>
+        <link rel="stylesheet" href="${window.location.origin}/css/booking-receipt-print.css">
     </head>
 
     <body>
       ${receiptHtml}
 
-      <script>
-        window.onload = function() {
-          setTimeout(function() {
-            window.focus();
-            window.print();
-          }, 300);
-        };
-
-        window.onafterprint = function() {
-          window.close();
-        };
-      <\/script>
     </body>
     </html>
   `);
 
-  printWindow.document.close();
+  finishCustomerReceiptPrintWindow(printWindow);
 }

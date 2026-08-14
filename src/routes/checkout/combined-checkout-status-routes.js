@@ -12,6 +12,10 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  getTrustedCustomPackageIdentity
+} = require("../../services/booking/customer-booking-display");
+
 function createCombinedCheckoutStatusRoutes({
   checkoutGroupStorageReady,
   getCheckoutGroupStorageError
@@ -57,7 +61,19 @@ function createCombinedCheckoutStatusRoutes({
                   cg.booking_subtotal, cg.sales_subtotal, cg.booking_payment_required,
                   cg.sales_payment_required, cg.payment_required_now,
                   cg.remaining_booking_balance, cg.payment_status, cg.status,
-                  b.booking_code, so.order_code
+                  b.booking_code, b.customer_selections, so.order_code,
+                  (SELECT COALESCE(SUM(
+                    CASE
+                      WHEN t.booking_id = cg.booking_id
+                        THEN COALESCE(t.amount, t.amount_paid, 0)
+                      WHEN t.sales_order_id = cg.sales_order_id
+                        THEN COALESCE(t.amount_paid, t.amount, 0)
+                      ELSE 0
+                    END
+                  ), 0)
+                   FROM transactions t
+                   WHERE t.paymongo_payment_id = cg.paymongo_payment_id
+                     AND (t.booking_id = cg.booking_id OR t.sales_order_id = cg.sales_order_id)) AS latest_payment_amount
            FROM checkout_groups AS cg
            LEFT JOIN bookings AS b ON b.id = cg.booking_id
            LEFT JOIN sales_orders AS so ON so.id = cg.sales_order_id
@@ -80,12 +96,28 @@ function createCombinedCheckoutStatusRoutes({
 
         const checkout = rows[0];
 
+        const customPackageIdentity =
+          getTrustedCustomPackageIdentity(checkout);
+
         return res.json({
           checkout_group_id:
             checkout.id,
 
           checkout_code:
             checkout.checkout_code,
+
+          is_custom_package:
+          Boolean(customPackageIdentity),
+
+          booking_origin:
+          customPackageIdentity
+            ? "custom_package_builder"
+            : null,
+
+         display_title:
+          customPackageIdentity
+            ? "Custom Package"
+            : null,
 
           booking_id:
             checkout.booking_id,
@@ -111,6 +143,11 @@ function createCombinedCheckoutStatusRoutes({
               ""
             ).toLowerCase() ===
             "paid",
+
+          payment_received:
+            ["partial", "paid"].includes(
+              String(checkout.status || "").toLowerCase()
+            ),
 
           trusted_totals: {
             booking_subtotal:
@@ -143,8 +180,8 @@ function createCombinedCheckoutStatusRoutes({
 
             payment_required_now:
               Number(
-                checkout
-                  .payment_required_now ||
+                checkout.latest_payment_amount ||
+                checkout.payment_required_now ||
                 0
               ),
 

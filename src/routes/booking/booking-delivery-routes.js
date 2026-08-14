@@ -20,9 +20,12 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  requireBackOffice,
+  getBackOfficeActor
+} = require("../../middleware/auth");
+
 function createBookingDeliveryRoutes({
-  normalizeStaffActorName,
-  verifyStaffScanPin,
   createQrActionError,
   logInventoryMovement,
   logAdminActivity
@@ -36,35 +39,13 @@ function createBookingDeliveryRoutes({
     qrActionIpLimiter,
     qrActionTokenLimiter,
     requireValidQrToken,
+    requireBackOffice,
     async (req, res) => {
+      const actor =
+        getBackOfficeActor(req);
+
       const deliveredBy =
-        normalizeStaffActorName(
-          req.body?.delivered_by ||
-          req.body?.staff_name
-        );
-
-      if (!deliveredBy) {
-        return res.status(400).json({
-          message:
-            "Enter a valid staff name."
-        });
-      }
-
-      const authorization =
-        verifyStaffScanPin(
-          req.body?.staff_pin
-        );
-
-      if (!authorization.ok) {
-        return res
-          .status(
-            authorization.statusCode
-          )
-          .json({
-            message:
-              authorization.message
-          });
-      }
+        actor.name;
 
       try {
         const result =
@@ -222,6 +203,9 @@ function createBookingDeliveryRoutes({
 
         if (!result.alreadyCompleted) {
           logAdminActivity({
+            admin_id:
+              actor.id,
+
             admin_name:
               deliveredBy,
 

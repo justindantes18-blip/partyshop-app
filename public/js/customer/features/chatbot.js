@@ -178,7 +178,7 @@ function buildChatQuickButtons() {
   const quick = document.getElementById("chat-quick");
   if (!quick) return;
 
-  const isCustomer = currentUser === "customer";
+  const isCustomer = Boolean(getLoggedInCustomer());
 
   const buttons = isCustomer
     ? [
@@ -197,10 +197,10 @@ function buildChatQuickButtons() {
       ];
 
   quick.innerHTML = buttons
-    .map(text => `<button type="button" class="chat-quick-btn" onclick="chatQuick('${text}')">${text}</button>`)
+    .map(text => `<button type="button" class="chat-quick-btn" data-csp-click="chatQuick" data-csp-arg-0="${text}" data-csp-arg-0-kind="string">${text}</button>`)
     .join("");
 
-  quick.style.display = "flex";
+  quick.hidden = false;
 }
 
 
@@ -270,9 +270,6 @@ if (sender !== "user") {
 
   bubble.textContent =
     String(text || "");
-
-  bubble.style.whiteSpace =
-    "pre-wrap";
 
   row.appendChild(bubble);
   messages.appendChild(row);
@@ -506,10 +503,7 @@ function openCustomerChatTarget(
       "orders"
     ]);
 
-  const isCustomer =
-    typeof currentUser !==
-      "undefined" &&
-    currentUser === "customer";
+  const isCustomer = Boolean(getLoggedInCustomer());
 
   if (
     customerOnlyTargets.has(
@@ -558,10 +552,7 @@ function openCustomerChatAiTool(
       ? "builder"
       : "budget";
 
-  const isCustomer =
-    typeof currentUser !==
-      "undefined" &&
-    currentUser === "customer";
+  const isCustomer = Boolean(getLoggedInCustomer());
 
   if (
     cleanTab === "builder" &&
@@ -826,8 +817,7 @@ async function sendChat() {
       );
 
     if (quick) {
-      quick.style.display =
-        "none";
+      quick.hidden = true;
     }
 
     loadingMessage =

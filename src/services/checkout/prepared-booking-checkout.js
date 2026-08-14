@@ -27,6 +27,28 @@ const {
   validateBookingAvailabilityInTransaction
 } = require("../booking/booking-availability");
 
+const {
+  reserveBookingEventDatesInTransaction,
+  releaseBookingEventDatesInTransaction
+} = require(
+  "../booking/event-date-reservations"
+);
+
+const {
+  isTrustedRentalOnlyBooking
+} = require(
+  "../booking/booking-exclusivity"
+);
+
+const {
+  packageSupportsEvent
+} = require("../packages/package-event-compatibility");
+
+const {
+  SERVICE_EVENT_TYPE_LABELS,
+  serviceSupportsEvent
+} = require("../services/service-event-compatibility");
+
 function createPreparedBookingCheckoutRevalidator({
   parseBookingJsonValue,
   validateStructuredServiceSelections,
@@ -37,6 +59,8 @@ function createPreparedBookingCheckoutRevalidator({
     {
       bookingId,
       customerId,
+      checkoutAttemptId = null,
+      checkoutGroupId = null,
       lockedBooking = null
     } = {}
   ) {
@@ -138,6 +162,7 @@ function createPreparedBookingCheckoutRevalidator({
          LEFT JOIN inventory i
            ON i.id = bi.inventory_id
          WHERE bi.booking_id = ?
+         ORDER BY bi.inventory_id ASC
          FOR UPDATE`,
         [booking.id]
       );
@@ -217,19 +242,22 @@ function createPreparedBookingCheckoutRevalidator({
       throw checkoutReviewRequired();
     }
 
+    const startDate =
+      normalizeDateOnly(
+        booking.event_date
+      );
+
+    const endDate =
+      normalizeDateOnly(
+        booking.event_end_date
+      ) || startDate;
+
     try {
       await validateBookingAvailabilityInTransaction(
         connection,
         normalizedItems,
-        normalizeDateOnly(
-          booking.event_date
-        ),
-        normalizeDateOnly(
-          booking.event_end_date
-        ) ||
-          normalizeDateOnly(
-            booking.event_date
-          ),
+        startDate,
+        endDate,
         {
           excludeBookingId:
             Number(booking.id)
@@ -427,6 +455,48 @@ function createPreparedBookingCheckoutRevalidator({
       throw checkoutReviewRequired();
     }
 
+    const rentalOnlyBooking = isTrustedRentalOnlyBooking({
+      packageId: booking.package_id,
+      inventoryItems: normalizedItems,
+      structuredServices:
+        trustedStructured.services,
+      serviceAddons:
+        trustedServiceAddons.items
+    });
+
+    if (rentalOnlyBooking) {
+      await releaseBookingEventDatesInTransaction(
+        connection,
+        {
+          bookingId:
+            Number(booking.id)
+        }
+      );
+    } else {
+      await reserveBookingEventDatesInTransaction(
+        connection,
+        {
+          startDate,
+          endDate,
+
+          bookingId:
+            Number(booking.id),
+
+          customerId:
+            Number(booking.customer_id),
+
+          checkoutAttemptId,
+          checkoutGroupId,
+
+          reservationStatus:
+            "prepared",
+
+          holdExpiresAt:
+            null
+        }
+      );
+    }
+
     let inventorySubtotal = 0;
 
     if (
@@ -440,7 +510,9 @@ function createPreparedBookingCheckoutRevalidator({
           `SELECT
              id,
              price,
-             status
+             status,
+             event_type,
+             applies_to_all_events
            FROM packages
            WHERE id = ?
            LIMIT 1
@@ -463,12 +535,28 @@ function createPreparedBookingCheckoutRevalidator({
         throw checkoutReviewRequired();
       }
 
+      const packageEventRows = await transactionQuery(
+        connection,
+        `SELECT event_type
+         FROM package_event_types
+         WHERE package_id = ?
+         FOR UPDATE`,
+        [Number(booking.package_id)]
+      );
+
+      if (!packageSupportsEvent({ ...packageRows[0], event_types: packageEventRows.map(row => row.event_type) }, booking.event_type)) {
+        throw checkoutReviewRequired();
+      }
+
       const packageServices =
         await transactionQuery(
           connection,
           `SELECT
              ps.service_id,
-             s.status
+             ps.is_included,
+             s.service_name,
+             s.status,
+             s.applies_to_all_events
            FROM package_services ps
            LEFT JOIN services s
              ON s.id = ps.service_id
@@ -493,6 +581,34 @@ function createPreparedBookingCheckoutRevalidator({
       ) {
         throw checkoutReviewRequired();
       }
+
+      const packageServiceIds = packageServices.map(service => Number(service.service_id)).filter(Boolean);
+      const serviceEventRows = packageServiceIds.length
+        ? await transactionQuery(
+            connection,
+            `SELECT service_id, event_type
+             FROM service_event_types
+             WHERE service_id IN (?)
+             FOR UPDATE`,
+            [packageServiceIds]
+          )
+        : [];
+      const eventTypesByService = new Map();
+      for (const row of serviceEventRows) {
+        const serviceId = Number(row.service_id);
+        if (!eventTypesByService.has(serviceId)) eventTypesByService.set(serviceId, []);
+        eventTypesByService.get(serviceId).push(row.event_type);
+      }
+      const packageEventTypes = Number(packageRows[0].applies_to_all_events) === 1
+        ? SERVICE_EVENT_TYPE_LABELS
+        : packageEventRows.map(row => row.event_type);
+      const incompatiblePackageService = packageServices
+        .filter(service => Number(service.is_included) === 1)
+        .find(service => packageEventTypes.some(eventType => !serviceSupportsEvent({
+          ...service,
+          event_types: eventTypesByService.get(Number(service.service_id)) || []
+        }, eventType)));
+      if (incompatiblePackageService) throw checkoutReviewRequired();
 
       inventorySubtotal =
         Number(

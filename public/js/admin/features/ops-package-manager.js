@@ -7,8 +7,47 @@ const PACKAGE_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "i
 const PACKAGE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 const PACKAGE_IMAGE_MAX_FILES = 10;
 const PACKAGE_IMAGE_THUMBNAIL_SIZE = 160;
+
 let packageImagePreviewRenderVersion = 0;
 let packageImagePickerScrollTop = 0;
+
+function packageEventTypes(pkg = {}) {
+  return asArray(firstValue(pkg, ["event_types"], [])).map(value => String(value || "").trim()).filter(Boolean);
+}
+
+function packageAppliesToAllEvents(pkg = {}) {
+  return isEnabledFlag(firstValue(pkg, ["applies_to_all_events"], 0));
+}
+
+function packageEventTypeSummary(pkg = {}, visibleLimit = 3) {
+  if (packageAppliesToAllEvents(pkg)) return "All Events";
+  const eventTypes = packageEventTypes(pkg);
+  if (!eventTypes.length) return "No suitable events";
+  const shown = eventTypes.slice(0, visibleLimit);
+  return `${shown.join(", ")}${eventTypes.length > shown.length ? ` +${eventTypes.length - shown.length}` : ""}`;
+}
+
+function selectedPackageEventTypes() {
+  return $all('#pkgEventTypeOptions input[name="event_types"]:checked').map(input => input.value);
+}
+
+function setPackageEventTypesError(message = "") {
+  const error = $("#pkgEventTypesError");
+  if (!error) return;
+  error.textContent = message;
+  error.hidden = !message;
+}
+
+function syncPackageEventTypeControls({ clearRestricted = false } = {}) {
+  const allEvents = Boolean($("#pkgAllEventTypes")?.checked);
+  $all('#pkgEventTypeOptions input[name="event_types"]').forEach(input => {
+    if (allEvents && clearRestricted) input.checked = false;
+    input.disabled = allEvents;
+  });
+  $("#pkgEventTypeOptions")?.setAttribute("aria-disabled", allEvents ? "true" : "false");
+  $("#pkgEventTypesRequiredMarker")?.toggleAttribute("hidden", allEvents);
+  setPackageEventTypesError("");
+}
 
 function packageItemName(item) {
   return firstValue(item, ["item_name", "name", "inventory_name", "service_name"], "Unnamed item");
@@ -265,6 +304,7 @@ function addPackageInventoryRow(row = {}) {
     <label class="wide">Customer Help Text<textarea class="pkg-item-reference-help" rows="2" placeholder="Tell customers what image to upload.">${esc(referenceHelp)}</textarea></label>
   `;
   box.appendChild(el);
+  syncAdminRequiredFields(el);
 }
 
 function serviceByPackageRow(row) {
@@ -415,10 +455,12 @@ function addPackageServiceRow(row = {}) {
   box.appendChild(el);
   renderPackageCateringConfig(el, row);
   renderPackagePhotographyConfig(el, row);
+  syncAdminRequiredFields(el);
 }
 
 function resetPackageForm() {
   $("#packageForm")?.reset();
+  syncPackageEventTypeControls();
   clearPackageImageObjectUrls();
   appState.packageImageFiles = [];
   appState.packageExistingImages = [];
@@ -456,7 +498,11 @@ function openPackageModal(pkg = null) {
     appState.packageExistingImages = asArray(firstValue(pkg, ["images", "gallery"], []));
     setPackageModalMode("edit");
     $("#pkgName").value = firstValue(pkg, ["name", "package_name"], "");
-    $("#pkgEventType").value = firstValue(pkg, ["event_type"], "");
+    const allEvents = packageAppliesToAllEvents(pkg);
+    const selectedEventTypes = new Set(packageEventTypes(pkg));
+    $("#pkgAllEventTypes").checked = allEvents;
+    $all('#pkgEventTypeOptions input[name="event_types"]').forEach(input => { input.checked = !allEvents && selectedEventTypes.has(input.value); });
+    syncPackageEventTypeControls();
     $("#pkgDescription").value = firstValue(pkg, ["description", "desc"], "");
     $("#pkgBasePrice").value = firstValue(pkg, ["price"], "");
     $("#pkgMinPax").value = firstValue(pkg, ["min_pax"], "");
@@ -630,7 +676,8 @@ function collectServicePackageRows() {
 async function savePackage(event) {
   event.preventDefault();
   const name = $("#pkgName")?.value.trim() || "";
-  const eventType = $("#pkgEventType")?.value || "";
+  const appliesToAllEvents = Boolean($("#pkgAllEventTypes")?.checked);
+  const eventTypes = selectedPackageEventTypes();
   const description = $("#pkgDescription")?.value.trim() || "";
   const priceText = $("#pkgBasePrice")?.value.trim() || "";
   const minPaxText = $("#pkgMinPax")?.value.trim() || "";
@@ -642,8 +689,15 @@ async function savePackage(event) {
   const inventoryItems = collectInventoryPackageRows();
   const services = collectServicePackageRows();
 
-  if (!name || !eventType || !price || !minPax || !maxPax) {
-    showToast("Please complete package name, event type, base price, and pax range.", "error");
+  if (!name || !price || !minPax || !maxPax) {
+    showToast("Please complete package name, base price, and pax range.", "error");
+    return;
+  }
+  if (!appliesToAllEvents && !eventTypes.length) {
+    const message = "Select at least one suitable event type or choose Suitable for all event types.";
+    setPackageEventTypesError(message);
+    $("#pkgEventTypeOptions")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    showToast(message, "error");
     return;
   }
   if (!/^(?:\d+|\d*\.\d{1,2})$/.test(priceText)) {
@@ -710,7 +764,8 @@ async function savePackage(event) {
 
   const formData = new FormData();
   formData.append("name", name);
-  formData.append("event_type", eventType);
+  formData.append("applies_to_all_events", appliesToAllEvents ? "1" : "0");
+  formData.append("event_types", JSON.stringify(eventTypes));
   formData.append("description", description);
   formData.append("price", String(price));
   formData.append("min_pax", String(minPax));
@@ -787,6 +842,8 @@ function setupPackageForm() {
   $("#pkgDeleteBtn")?.addEventListener("click", confirmDeletePackageFromModal);
   $("#pkgAddInventoryRow")?.addEventListener("click", () => addPackageInventoryRow());
   $("#pkgAddServiceRow")?.addEventListener("click", () => addPackageServiceRow());
+  $("#pkgAllEventTypes")?.addEventListener("change", () => syncPackageEventTypeControls({ clearRestricted: true }));
+  $all('#pkgEventTypeOptions input[name="event_types"]').forEach(input => input.addEventListener("change", () => setPackageEventTypesError("")));
   $("#packageForm")?.addEventListener("submit", savePackage);
   $("#packageModal")?.addEventListener("click", (event) => {
     if (event.target.id === "packageModal") closePackageModal();
@@ -899,7 +956,7 @@ async function openPackageView(id) {
       : `<p class="muted-text">No included services added.</p>`;
     const rows = [
       ["Package Name", esc(firstValue(pkg, ["name"], ""))],
-      ["Event Type", esc(firstValue(pkg, ["event_type"], "—"))],
+      ["Suitable Event Types", esc(packageEventTypeSummary(pkg, 9))],
       ["Description", esc(firstValue(pkg, ["description"], "—"))],
       ["Base Price", formatPeso(firstValue(pkg, ["price"], 0))],
       ["Minimum Pax", esc(firstValue(pkg, ["min_pax"], "—"))],
@@ -970,7 +1027,11 @@ function packageInclusionSummary(pkg) {
 
 function renderPackages() {
   const packages = appState.data.packages;
-  populateSelect("packageEventFilter", packages.map((p) => firstValue(p, ["event_type", "type"])), "All Event Types");
+  populateSelect(
+  "packageEventFilter",
+  ADMIN_EVENT_TYPE_OPTIONS,
+  "All Event Types"
+);
   populateSelect("packageStatusFilter", packages.map((p) => firstValue(p, ["status"])), "All Statuses");
   populateSelect("packageGuestFilter", packages.map(packageGuestRange), "All Guest Ranges");
 
@@ -979,10 +1040,10 @@ function renderPackages() {
   const guestFilter = $("#packageGuestFilter")?.value || "";
   const query = $("#packageSearch")?.value || "";
   const filtered = packages.filter((p) => {
-    if (!filterValueMatches(firstValue(p, ["event_type", "type"]), eventFilter)) return false;
+    if (eventFilter && !packageAppliesToAllEvents(p) && !packageEventTypes(p).some(eventType => filterValueMatches(eventType, eventFilter))) return false;
     if (!filterValueMatches(firstValue(p, ["status"]), statusFilter)) return false;
     if (!filterValueMatches(packageGuestRange(p), guestFilter)) return false;
-    return textMatches(p, query, ["package_name", "name", "event_type", "description", "status", "rawItems", "items", "rawServices", "services"]);
+    return textMatches({ ...p, suitable_event_types: packageEventTypes(p).join(" ") }, query, ["package_name", "name", "suitable_event_types", "description", "status", "rawItems", "items", "rawServices", "services"]);
   });
 
   const body = $("#packagesBody");
@@ -992,7 +1053,7 @@ function renderPackages() {
     const packageId = firstValue(p, ["id", "package_id"], "");
     return `<tr>
       <td><div class="item-cell">${imageThumb(p)}<div><strong>${esc(getPackageName(p))}</strong><small>${esc(firstValue(p, ["description", "short_description"], ""))}</small></div></div></td>
-      <td>${esc(firstValue(p, ["event_type", "type"], "—"))}</td>
+      <td>${esc(packageEventTypeSummary(p))}</td>
       <td>${esc(packageGuestRange(p))}</td>
       <td>${formatPeso(price)}<br><small>Base price</small></td>
       <td>${packageInclusionSummary(p)}</td>

@@ -21,10 +21,17 @@ const {
 } = require("../../services/notifications/notifications");
 
 const {
-  normalizeStaffActorName,
-  verifyStaffScanPin,
   createQrActionError
 } = require("../../utils/shared/qr-actions");
+
+const {
+  requireBackOffice,
+  getBackOfficeActor
+} = require("../../middleware/auth");
+
+const {
+  logAdminActivity
+} = require("../../services/admin/admin-activity");
 
 const {
   logServerError
@@ -39,34 +46,13 @@ salesOrderCompletionRoutes.post(
   qrActionIpLimiter,
   qrActionTokenLimiter,
   requireValidQrToken,
+  requireBackOffice,
   async (req, res) => {
+    const actor =
+      getBackOfficeActor(req);
+
     const completedBy =
-      normalizeStaffActorName(
-        req.body?.completed_by
-      );
-
-    if (!completedBy) {
-      return res.status(400).json({
-        message:
-          "Enter a valid staff name."
-      });
-    }
-
-    const authorization =
-      verifyStaffScanPin(
-        req.body?.staff_pin
-      );
-
-    if (!authorization.ok) {
-      return res
-        .status(
-          authorization.statusCode
-        )
-        .json({
-          message:
-            authorization.message
-        });
-    }
+      actor.name;
 
     try {
       const result =
@@ -145,6 +131,29 @@ salesOrderCompletionRoutes.post(
         );
 
       if (!result.alreadyCompleted) {
+        logAdminActivity({
+          admin_id:
+            actor.id,
+
+          admin_name:
+            completedBy,
+
+          action_type:
+            "edit",
+
+          module:
+            "sales_orders",
+
+          target_id:
+            result.order.id,
+
+          target_name:
+            result.order.order_code,
+
+          details:
+            "QR sales-order completion confirmed."
+        });
+
         try {
           await createNotification({
             user_role: "admin",

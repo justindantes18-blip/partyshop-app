@@ -2,6 +2,10 @@ const express = require("express");
 const { dbQuery } = require("../../../database/query");
 const { requireBackOffice } = require("../../../middleware/auth");
 const { logServerError } = require("../../../utils/shared/logger");
+const {
+  getAiFeatureLabel,
+  resolveStoredAiActor
+} = require("../../../services/ai/runtime/ai-request-attribution");
 
 function createAdminBusinessInsightSnapshotRoutes({
   formatBusinessSnapshotDateOnly,
@@ -141,6 +145,11 @@ router.get(
           row.ai_findings_json,
           []
         ).length,
+
+      riskCount:
+        Array.isArray(metrics.aiRisks)
+          ? metrics.aiRisks.length
+          : 0,
   
       recommendationCount:
         parseBusinessSnapshotJson(
@@ -232,6 +241,12 @@ router.get(
 
           usage_log.actor_user_id
             AS usage_actor_user_id,
+
+          usage_log.actor_type
+            AS usage_actor_type,
+
+          usage_log.actor_name_snapshot
+            AS usage_actor_name_snapshot,
 
           usage_log.feature
             AS usage_feature,
@@ -393,6 +408,21 @@ router.get(
             []
           ),
 
+        // Older snapshots do not contain aiRisks; an empty array keeps the
+        // previous-analysis viewer backward compatible.
+        aiRisks:
+          Array.isArray(
+            parseBusinessSnapshotJson(
+              row.metrics_json,
+              {}
+            ).aiRisks
+          )
+            ? parseBusinessSnapshotJson(
+                row.metrics_json,
+                {}
+              ).aiRisks
+            : [],
+
 aiRecommendations:
   parseBusinessSnapshotJson(
     row
@@ -408,27 +438,19 @@ usage:
         id:
           Number(row.usage_id),
 
-        actor: {
-          id:
-            Number(
-              row
-                .usage_actor_user_id ||
-              0
-            ) || null,
+        actor: resolveStoredAiActor({
+          actor_user_id: row.usage_actor_user_id,
+          actor_type: row.usage_actor_type,
+          actor_name_snapshot: row.usage_actor_name_snapshot,
+          actor_name: row.usage_actor_name,
+          actor_role: row.usage_actor_role
+        }),
 
-          name:
-            row.usage_actor_name ||
-            "System or unknown user",
+        featureKey:
+          String(row.usage_feature || "openai_request"),
 
-          role:
-            row.usage_actor_role ||
-            ""
-        },
-
-        feature:
-          String(
-            row.usage_feature || ""
-          ),
+        featureLabel:
+          getAiFeatureLabel(row.usage_feature || "openai_request"),
 
         model:
           String(

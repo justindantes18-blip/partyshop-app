@@ -7,7 +7,6 @@
 // ============================================================
 
 // -- VIEW STATE ----------------------------------------------
-let currentUser=null;
 let chartInstances={};
 // -- VIEW SWITCHING ------------------------------------------
 function switchView(view, section){
@@ -23,26 +22,17 @@ if (view === 'auth') {
   return;
 }
 
-  if (view === 'admin') {
-    currentUser = 'admin';
-    adminNav(section || 'dashboard');
-    hideChatbot();
-    return;
-  }
-
  if (view === 'customer') {
   if (!getLoggedInCustomer()) {
     switchView("auth", "login");
     return;
   }
-  currentUser = 'customer';
   custNav(section || 'dashboard');
   showChatbotFab();
   return;
 }
 
  if (view === 'guest') {
-  currentUser = null;
   showChatbotFab();
   showSection('guest', section || 'home');
 }
@@ -209,7 +199,7 @@ function startGuestCategoryCarouselAutoplay() {
     !carousel ||
     !home ||
     !guestView?.classList.contains("active") ||
-    home.style.display === "none" ||
+    home.hidden ||
     document.hidden ||
     reducedMotion
   ) {
@@ -504,7 +494,7 @@ function showSection(view, sec) {
 
   ['home', 'products', 'rentals', 'services', 'budget', 'packages', 'checkout'].forEach(s => {
     const el = document.getElementById('guest-' + s);
-    if (el) el.style.display = (s === sec) ? 'block' : 'none';
+    if (el) el.hidden = s !== sec;
   });
 
   ['home', 'products', 'rentals', 'services', 'budget', 'packages'].forEach(s => {
@@ -551,10 +541,10 @@ function checkAvailability(){
   const d=document.getElementById('co-date')?.value;
   const msg=document.getElementById('avail-msg');
   if(!msg)return;
-  msg.style.display='block';
+  msg.hidden=false;
   const booked=DB.bookings().map(b=>b.date);
   msg.innerHTML=booked.includes(d)? `<span class="avail-no"><span class="material-symbols-rounded">event_busy</span> Fully Booked on this date. Please choose another.</span>`
-: d ? `<span class="avail-ok"><span class="material-symbols-rounded">check_circle</span> Date is available!</span>` : '';
+  : d ? `<span class="avail-ok"><span class="material-symbols-rounded">check_circle</span> Date is available!</span>` : '';
 }
 
 function buildCheckoutServiceLine(item = {}) {
@@ -703,16 +693,41 @@ async function completeBookingCheckoutFromCustomerPage() {
     return;
   }
 
-  if (!rentalOnly) {
-    const bookedSet = buildBookedDateSet(DB.bookings());
-    const requestedDates = dateListInclusive(date, endDate);
-    const blockedDates = requestedDates.filter(d => bookedSet.has(d));
+if (!rentalOnly) {
+  const bookedSet =
+    typeof window
+      .getUnavailableEventDateSet ===
+      "function"
+      ? await window
+          .getUnavailableEventDateSet({
+            force: true
+          })
+      : buildBookedDateSet(
+          DB.bookings()
+        );
 
-    if (blockedDates.length) {
-      showToast("error", `Some selected dates are unavailable: ${blockedDates.join(", ")}`);
-      return;
-    }
+  const requestedDates =
+    dateListInclusive(
+      date,
+      endDate
+    );
+
+  const blockedDates =
+    requestedDates.filter(
+      requestedDate =>
+        bookedSet.has(
+          requestedDate
+        )
+    );
+
+  if (blockedDates.length) {
+    showToast(
+      "error",
+      `Some selected dates are unavailable: ${blockedDates.join(", ")}`
+    );
+    return;
   }
+}
 
   if (isPastBookingDate(date)) {
     showToast("error", "Past dates are not allowed. Please choose today or a future date.");
@@ -906,12 +921,11 @@ async function completeBookingCheckoutFromCustomerPage() {
       ai_checkout_draft_id: window.aiCheckoutDraft?.id || "",
       ai_checkout_draft_version: window.aiCheckoutDraft?.version || "",
       checkout_attempt_key: checkoutWizardState.attemptKey,
-      customer_id: loggedInUser.id,
-      customer_name: loggedInUser.full_name,
       event_type: eventType,
       event_date: date,
       event_end_date: endDate,
       event_start_time: eventStartTime,
+      alternate_contact_phone: document.getElementById("cco-alternate-contact-phone")?.value.trim() || "",
       guest_count: guestCount,
       package_id: packageCartItem?.package_id || null,
       package_name: finalPackageName,
@@ -984,11 +998,6 @@ async function completeBookingCheckoutFromCustomerPage() {
       return;
     }
 
-    localStorage.setItem("lastBookingId", prepared.booking_id);
-    localStorage.setItem("lastBookingCode", prepared.booking_code || "");
-
-    addActivity(`Customer booking placed - ${prepared.booking_code || prepared.booking_id}`);
-
     savePendingCustomerCheckout({
       mode: "booking",
       booking_id: prepared.booking_id,
@@ -1008,6 +1017,8 @@ async function completeBookingCheckoutFromCustomerPage() {
 async function prepareCombinedCheckoutFromCustomerPage() {
   const cart = getActiveCheckoutCart();
   const composition = getCheckoutComposition(cart);
+  const rentalOnly =
+  isRentalOnlyCart(cart);
   if (composition.mode !== "combined") {
     showToast("error", "This checkout no longer contains both booking and shop items.");
     return;
@@ -1083,25 +1094,34 @@ async function prepareCombinedCheckoutFromCustomerPage() {
     return;
   }
 
-  const fulfillmentMethod = document.getElementById("sale-fulfillment")?.value || "pickup";
-  const fulfillmentDate = document.getElementById("sale-pickup-date")?.value || "";
-  const fulfillmentTime = document.getElementById("sale-pickup-time")?.value || "";
-  const contactPhone = document.getElementById("sale-contact-phone")?.value.trim() || "";
-  const deliveryAddress = fulfillmentMethod === "delivery"
-    ? document.getElementById("sale-address")?.value.trim() || ""
-    : "";
-  const orderNotes = document.getElementById("sale-notes")?.value.trim() || "";
+  const linkedFulfillmentValidation = validateLinkedCombinedShopFulfillment();
+  if (!linkedFulfillmentValidation.ok) {
+    showCheckoutValidationError(linkedFulfillmentValidation.message, "cco-date");
+    return;
+  }
+  const shopFulfillment = getCheckoutShopFulfillmentValues();
+  const fulfillmentMethod = shopFulfillment.method;
+  const fulfillmentDate = shopFulfillment.date;
+  const fulfillmentTime = shopFulfillment.time;
+  const contactPhone = shopFulfillment.contactPhone;
+  const deliveryAddress = shopFulfillment.address;
+  const orderNotes = shopFulfillment.notes;
 
   if (!fulfillmentDate) {
     showCheckoutValidationError(`Please select a ${fulfillmentMethod === "delivery" ? "delivery" : "pickup"} date.`, "sale-pickup-date");
     return;
   }
   if (!fulfillmentTime) {
-    showCheckoutValidationError(`Please select a ${fulfillmentMethod === "delivery" ? "delivery" : "pickup"} time.`, "sale-pickup-time");
+    showCheckoutValidationError(`Please select a ${fulfillmentMethod === "delivery" ? "delivery" : "pickup"} time.`, getCheckoutShopFulfillmentTimeFieldId());
     return;
   }
   if (!contactPhone) {
     showCheckoutValidationError("Please enter a contact phone number.", "sale-contact-phone");
+    return;
+  }
+  const contactPhoneError = getCustomerProfilePhoneValidationMessage(contactPhone);
+  if (contactPhoneError) {
+    showCheckoutValidationError(contactPhoneError, "sale-contact-phone");
     return;
   }
   if (fulfillmentMethod === "delivery" && !deliveryAddress) {
@@ -1119,14 +1139,36 @@ async function prepareCombinedCheckoutFromCustomerPage() {
     showCheckoutValidationError("Please choose an available rental date range.", "cco-date");
     return;
   }
-  if (!composition.hasRentals) {
-    const bookedDates = buildBookedDateSet(DB.bookings());
-    const blockedDates = dateListInclusive(eventDate, eventEndDate).filter(date => bookedDates.has(date));
-    if (blockedDates.length) {
-      showToast("error", `Some selected dates are unavailable: ${blockedDates.join(", ")}`);
-      return;
-    }
+if (!rentalOnly) {
+  const bookedDates =
+    typeof window
+      .getUnavailableEventDateSet ===
+      "function"
+      ? await window
+          .getUnavailableEventDateSet({
+            force: true
+          })
+      : buildBookedDateSet(
+          DB.bookings()
+        );
+
+  const blockedDates =
+    dateListInclusive(
+      eventDate,
+      eventEndDate
+    ).filter(
+      date =>
+        bookedDates.has(date)
+    );
+
+  if (blockedDates.length) {
+    showToast(
+      "error",
+      `Some selected dates are unavailable: ${blockedDates.join(", ")}`
+    );
+    return;
   }
+}
 
   const bookingSubtotal = getBookingCartSubtotal(composition.bookingItems);
   const salesSubtotal = getBookingCartSubtotal(composition.saleItems);
@@ -1148,6 +1190,7 @@ async function prepareCombinedCheckoutFromCustomerPage() {
   });
   const orderItems = submissionLines.salesOrderItems;
   const hasPreparedBookingLines = Boolean(
+    window.aiCheckoutDraft?.id ||
     bookingItems.length ||
     submittedEventAddons.length ||
     structuredServices.length
@@ -1223,12 +1266,11 @@ async function prepareCombinedCheckoutFromCustomerPage() {
     ai_checkout_draft_version: window.aiCheckoutDraft?.version || null,
     checkout_mode: "combined",
     checkout_attempt_key: checkoutWizardState.attemptKey,
-    customer_id: loggedInUser.id,
-    customer_name: loggedInUser.full_name || loggedInUser.name || "Customer",
     booking: {
       event_date: eventDate,
       event_end_date: eventEndDate,
       event_start_time: eventStartTime,
+      alternate_contact_phone: document.getElementById("cco-alternate-contact-phone")?.value.trim() || "",
       event_type: eventType,
       guest_count: guestCount,
       venue_address: venueAddress,
@@ -1306,34 +1348,40 @@ async function prepareCombinedCheckoutFromCustomerPage() {
   }
 }
 
-async function customerCompleteCheckoutFromCustomerPage() {
-  if (checkoutWizardState.isSubmitting) return;
-  if (!validateCheckoutWizardStep(getCheckoutWizardFinalStep())) return;
-  checkoutWizardState.isSubmitting = true;
-  const submitButton = document.querySelector(".js-place-customer-booking");
-  const submitLabel = submitButton?.querySelector(".checkout-submit-label");
-  if (submitButton) submitButton.disabled = true;
-  if (submitLabel) submitLabel.textContent = "Preparing secure payment...";
-  const cart = getActiveCheckoutCart();
-  const composition = getCheckoutComposition(cart);
-  setCheckoutMode(composition.mode);
+let customerCheckoutSubmissionPromise = null;
 
-  try {
-    refreshCheckoutAttemptForCurrentSelection();
-    if (offerPendingCheckoutResume(composition.mode, cart)) return;
-    if (composition.mode === "combined") await prepareCombinedCheckoutFromCustomerPage();
-    else if (composition.mode === "sale") await completeSalesCheckoutFromCustomerPage();
-    else await completeBookingCheckoutFromCustomerPage();
-  } finally {
-    checkoutWizardState.isSubmitting = false;
-    const restoreSubmissionButton = () => {
-      if (submitButton && document.contains(submitButton)) submitButton.disabled = false;
-      if (submitLabel && document.contains(submitLabel)) submitLabel.textContent = "Continue to Payment";
-    };
-    const retryDelay = Math.max(0, checkoutWizardState.retryDisabledUntil - Date.now());
-    if (retryDelay) setTimeout(restoreSubmissionButton, retryDelay);
-    else restoreSubmissionButton();
-  }
+function customerCompleteCheckoutFromCustomerPage() {
+  if (customerCheckoutSubmissionPromise) return customerCheckoutSubmissionPromise;
+  if (!validateCheckoutWizardStep(getCheckoutWizardFinalStep())) return;
+  customerCheckoutSubmissionPromise = (async () => {
+    checkoutWizardState.isSubmitting = true;
+    const submitButton = document.querySelector(".js-place-customer-booking");
+    const submitLabel = submitButton?.querySelector(".checkout-submit-label");
+    if (submitButton) submitButton.disabled = true;
+    if (submitLabel) submitLabel.textContent = "Preparing secure payment...";
+    const cart = getActiveCheckoutCart();
+    const composition = getCheckoutComposition(cart);
+    setCheckoutMode(composition.mode);
+
+    try {
+      refreshCheckoutAttemptForCurrentSelection();
+      if (composition.mode === "combined") await prepareCombinedCheckoutFromCustomerPage();
+      else if (composition.mode === "sale") await completeSalesCheckoutFromCustomerPage();
+      else await completeBookingCheckoutFromCustomerPage();
+    } finally {
+      checkoutWizardState.isSubmitting = false;
+      const restoreSubmissionButton = () => {
+        if (submitButton && document.contains(submitButton)) submitButton.disabled = false;
+        if (submitLabel && document.contains(submitLabel)) submitLabel.textContent = "Continue to Payment";
+      };
+      const retryDelay = Math.max(0, checkoutWizardState.retryDisabledUntil - Date.now());
+      if (retryDelay) setTimeout(restoreSubmissionButton, retryDelay);
+      else restoreSubmissionButton();
+    }
+  })().finally(() => {
+    customerCheckoutSubmissionPromise = null;
+  });
+  return customerCheckoutSubmissionPromise;
 }
 
 async function completeSalesCheckoutFromCustomerPage() {
@@ -1361,13 +1409,13 @@ async function completeSalesCheckoutFromCustomerPage() {
     return;
   }
 
-  const fulfillmentMethod = document.getElementById("sale-fulfillment")?.value || "pickup";
-  const rawDeliveryAddress = document.getElementById("sale-address")?.value.trim() || "";
-  const deliveryAddress = fulfillmentMethod === "delivery" ? rawDeliveryAddress : "";
-  const fulfillmentDate = document.getElementById("sale-pickup-date")?.value || "";
-  const fulfillmentTime = document.getElementById("sale-pickup-time")?.value || "";
-  const contactPhone = document.getElementById("sale-contact-phone")?.value.trim() || "";
-  const notes = document.getElementById("sale-notes")?.value.trim() || "";
+  const shopFulfillment = getCheckoutShopFulfillmentValues();
+  const fulfillmentMethod = shopFulfillment.method;
+  const deliveryAddress = shopFulfillment.address;
+  const fulfillmentDate = shopFulfillment.date;
+  const fulfillmentTime = shopFulfillment.time;
+  const contactPhone = shopFulfillment.contactPhone;
+  const notes = shopFulfillment.notes;
 
   if (!fulfillmentDate) {
     showToast(
@@ -1380,12 +1428,7 @@ async function completeSalesCheckoutFromCustomerPage() {
   }
 
   if (!fulfillmentTime) {
-    showToast(
-      "error",
-      fulfillmentMethod === "delivery"
-        ? "Please select a delivery time."
-        : "Please select a pickup time."
-    );
+    showCheckoutValidationError(fulfillmentMethod === "delivery" ? "Please select a delivery time." : "Please select a pickup time.", getCheckoutShopFulfillmentTimeFieldId());
     return;
   }
 
@@ -1417,8 +1460,6 @@ async function completeSalesCheckoutFromCustomerPage() {
         ai_checkout_draft_id: window.aiCheckoutDraft?.id || null,
         ai_checkout_draft_version: window.aiCheckoutDraft?.version || null,
         checkout_attempt_key: checkoutWizardState.attemptKey,
-        customer_id: loggedInUser.id,
-        customer_name: loggedInUser.full_name || loggedInUser.name || "Customer",
         fulfillment_method: fulfillmentMethod,
         delivery_address: deliveryAddress,
         pickup_date: fulfillmentDate,
@@ -1474,9 +1515,6 @@ async function completeSalesCheckoutFromCustomerPage() {
       return;
     }
 
-    localStorage.setItem("lastSalesOrderId", prepared.sales_order_id);
-    localStorage.setItem("lastSalesOrderCode", prepared.order_code || "");
-
     savePendingCustomerCheckout({
       mode: "sale",
       sales_order_id: prepared.sales_order_id,
@@ -1497,7 +1535,7 @@ window.addEventListener("resize", syncCateringMenuPreviewControls);
 
 function renderCustomerAiEmptyState(type = "budget") {
   const isBuilder = type === "builder";
-  return `<div class="customer-ai-empty-state"><span class="material-symbols-rounded">${isBuilder ? "inventory_2" : "insights"}</span><strong>${isBuilder ? "Your recommendation will appear here" : "Your estimate will appear here"}</strong><p>${isBuilder ? "Complete the guided choices, then generate a recommendation." : "Complete the guided fields, then select Estimate Budget."}</p></div>`;
+  return `<div class="customer-ai-empty-state"><span class="material-symbols-rounded">${isBuilder ? "inventory_2" : "insights"}</span><strong>${isBuilder ? "Your Custom Package will appear here" : "Your estimate will appear here"}</strong><p>${isBuilder ? "Complete the guided choices, then build your Custom Package." : "Complete the guided fields, then select Estimate Budget."}</p></div>`;
 }
 
 function custBudget() {
@@ -1510,15 +1548,15 @@ function custBudget() {
         <p>Estimate your event budget or build recommendations from the services and items you need.</p>
         <small><span class="material-symbols-rounded">verified_user</span>Results are planning estimates and recommendations. Final availability and pricing are confirmed by staff.</small>
       </div>
-      <button class="btn btn-outline" type="button" onclick="custNav('packages')"><span class="material-symbols-rounded">redeem</span>Choose Package Manually</button>
+      <button class="btn btn-outline" type="button" data-csp-click="custNav" data-csp-arg-0="packages" data-csp-arg-0-kind="string"><span class="material-symbols-rounded">redeem</span>Choose Package Manually</button>
     </div>
 
     <div class="customer-ai-tabs" role="tablist" aria-label="AI planning tools">
-      <button type="button" role="tab" id="customer-ai-tab-budget" class="customer-ai-tab is-active" data-ai-tab="budget" aria-selected="true" aria-controls="customer-budget-estimator" onclick="switchCustomerAiTab('budget')">
+      <button type="button" role="tab" id="customer-ai-tab-budget" class="customer-ai-tab is-active" data-ai-tab="budget" aria-selected="true" aria-controls="customer-budget-estimator" data-csp-click="switchCustomerAiTab" data-csp-arg-0="budget" data-csp-arg-0-kind="string">
         <span class="customer-ai-tab-icon material-symbols-rounded">calculate</span>
         <span><strong>Budget Estimator</strong><small>Plan costs from your event basics and services</small></span>
       </button>
-      <button type="button" role="tab" id="customer-ai-tab-builder" class="customer-ai-tab" data-ai-tab="builder" aria-selected="false" aria-controls="customer-package-builder" onclick="switchCustomerAiTab('builder')">
+      <button type="button" role="tab" id="customer-ai-tab-builder" class="customer-ai-tab" data-ai-tab="builder" aria-selected="false" aria-controls="customer-package-builder" data-csp-click="switchCustomerAiTab" data-csp-arg-0="builder" data-csp-arg-0-kind="string">
         <span class="customer-ai-tab-icon material-symbols-rounded">auto_awesome</span>
         <span><strong>Custom Package Builder</strong><small>Match available packages, services, and items</small></span>
       </button>
@@ -1535,20 +1573,20 @@ function custBudget() {
           <div class="form-group">
             <label class="form-label is-required" for="cbe-event-type">Event Type</label>
             <select id="cbe-event-type" class="form-input js-event-type-select" data-other-input="cbe-event-type-other" required aria-required="true">
-              <option value="">Select event type</option><option value="Birthday">Birthday</option><option value="Wedding">Wedding</option><option value="Debut">Debut</option><option value="Corporate">Corporate</option><option value="Baptism">Baptism</option><option value="Kids Party">Kids Party</option><option value="Graduation">Graduation</option><option value="Anniversary">Anniversary</option><option value="Others">Others</option>
+              <option value="">Select event type</option><option value="Birthday">Birthday</option><option value="Wedding">Wedding</option><option value="Debut">Debut</option><option value="Corporate">Corporate</option><option value="Christening / Baptism">Christening / Baptism</option><option value="Kids Party">Kids Party</option><option value="Graduation">Graduation</option><option value="Anniversary">Anniversary</option><option value="Others">Others</option>
             </select>
           </div>
           <div class="form-group">
             <label class="form-label is-required" for="cbe-event-date">Event Date</label><input id="cbe-event-date" type="date" class="form-input" required aria-required="true">
           </div>
-          <div class="form-group customer-floating-field">
-            <input id="cbe-guest-count" type="number" class="form-input" min="1" max="100" step="1" placeholder=" " required aria-required="true"><label class="is-required" for="cbe-guest-count">Guest Count</label>
+          <div class="form-group budget-estimator-persistent-field">
+            <label class="form-label is-required" for="cbe-guest-count">Guest Count</label><input id="cbe-guest-count" type="number" class="form-input" min="1" max="100" step="1" required aria-required="true">
           </div>
-          <div class="form-group customer-floating-field">
-            <input id="cbe-budget-goal" type="number" class="form-input" min="1" max="10000000" step="0.01" placeholder=" " required aria-required="true"><label class="is-required" for="cbe-budget-goal">Budget (PHP)</label>
+          <div class="form-group budget-estimator-persistent-field">
+            <label class="form-label" for="cbe-budget-goal">Budget (PHP)</label><div class="budget-estimator-currency-input"><span aria-hidden="true">₱</span><input id="cbe-budget-goal" type="number" class="form-input" min="1" max="10000000" step="0.01" inputmode="decimal"></div><small class="budget-estimator-field-help">Optional numeric planning target.</small>
           </div>
-          <div class="form-group ai-other-event-field customer-floating-field is-hidden" id="cbe-event-type-other-wrap">
-            <input id="cbe-event-type-other" class="form-input" placeholder=" "><label for="cbe-event-type-other">Specify event type</label>
+          <div class="form-group ai-other-event-field budget-estimator-persistent-field is-hidden" id="cbe-event-type-other-wrap">
+            <label class="form-label" for="cbe-event-type-other">Specify event type</label><input id="cbe-event-type-other" class="form-input" placeholder="Type your event type">
           </div>
         </div>
       </div>
@@ -1599,8 +1637,8 @@ function custBudget() {
       <div class="customer-ai-action-region">
         <div><strong>Generate Estimate</strong><p>Receive a planning total, recommendation, and possible adjustments.</p></div>
         <div class="budget-estimator-actions">
-          <button class="btn btn-primary" id="cbe-estimate-btn" type="button" onclick="runBudgetEstimator('cbe')"><span class="material-symbols-rounded">calculate</span>Estimate Budget</button>
-          <button class="btn btn-outline" type="button" onclick="clearBudgetEstimator('cbe')">Clear</button>
+          <button class="btn btn-primary" id="cbe-estimate-btn" type="button" data-csp-click="runBudgetEstimator" data-csp-arg-0="cbe" data-csp-arg-0-kind="string"><span class="material-symbols-rounded">calculate</span>Estimate Budget</button>
+          <button class="btn btn-outline" type="button" data-csp-click="clearBudgetEstimator" data-csp-arg-0="cbe" data-csp-arg-0-kind="string">Clear</button>
         </div>
       </div>
 
@@ -1611,64 +1649,74 @@ function custBudget() {
       <div class="custom-builder-intro customer-ai-tool-intro">
         <div class="custom-builder-icon"><span class="material-symbols-rounded">auto_awesome</span></div>
         <div>
-          <h2>Build Your Recommendation</h2>
-          <p>Describe your event and select what you need. The recommendation will use currently available packages and add-ons.</p>
+          <h2>Build Your Custom Package</h2>
+          <p>Choose your priorities and budget, and the builder will select suitable available services, rentals, and shop items for your event.</p>
         </div>
       </div>
 
       <div class="customer-ai-guided-section">
         <div class="customer-ai-section-heading"><span>1</span><div><h3>Event Basics</h3><p>Define the event, schedule, audience, and target budget.</p></div></div>
         <div class="custom-builder-grid">
-          <div class="form-group"><label class="form-label is-required" for="cpb-event-type">Event Type<span class="sr-only"> required</span></label><select id="cpb-event-type" class="form-input js-event-type-select" data-other-input="cpb-event-type-other" required aria-required="true" aria-describedby="cpb-planning-input-error"><option value="">Select event type</option><option value="Birthday">Birthday</option><option value="Wedding">Wedding</option><option value="Debut">Debut</option><option value="Corporate">Corporate</option><option value="Baptism">Baptism</option><option value="Kids Party">Kids Party</option><option value="Graduation">Graduation</option><option value="Anniversary">Anniversary</option><option value="Others">Others</option></select></div>
+          <div class="form-group"><label class="form-label is-required" for="cpb-event-type">Event Type<span class="sr-only"> required</span></label><select id="cpb-event-type" class="form-input js-event-type-select" data-other-input="cpb-event-type-other" required aria-required="true" aria-describedby="cpb-planning-input-error"><option value="">Select event type</option><option value="Birthday">Birthday</option><option value="Wedding">Wedding</option><option value="Debut">Debut</option><option value="Corporate">Corporate</option><option value="Christening / Baptism">Christening / Baptism</option><option value="Kids Party">Kids Party</option><option value="Graduation">Graduation</option><option value="Anniversary">Anniversary</option><option value="Others">Others</option></select></div>
           <div class="form-group ai-other-event-field customer-floating-field is-hidden" id="cpb-event-type-other-wrap"><input id="cpb-event-type-other" class="form-input" placeholder=" "><label for="cpb-event-type-other">Specify event type</label></div>
-          <div class="form-group"><label class="form-label is-required" for="cpb-event-date">Event Date<span class="sr-only"> required</span></label><input id="cpb-event-date" type="date" class="form-input" required aria-required="true" aria-describedby="cpb-planning-input-error"></div>
+          <div class="form-group"><label class="form-label is-required" for="cpb-event-date-trigger">Event Date<span class="sr-only"> required</span></label>${renderCheckoutDateControl("cpb-event-date", "", { required: true, minDate: getTodayLocalDateString() })}<small class="checkout-date-help">Choose today or a future local calendar date.</small></div>
           <div class="form-group customer-floating-field"><input id="cpb-guest-count" type="number" min="1" max="10000" class="form-input" placeholder=" " aria-describedby="cpb-guest-count-error"><label for="cpb-guest-count">Guest Count (Optional)</label><small id="cpb-guest-count-error" class="cpb-inline-error" role="alert" hidden></small></div>
           <div class="form-group customer-floating-field"><input id="cpb-budget" type="number" min="1" max="10000000" step="0.01" class="form-input" placeholder=" " required aria-required="true" aria-describedby="cpb-budget-error"><label for="cpb-budget">Target Budget (PHP)<span class="required-marker" aria-hidden="true">*</span><span class="sr-only">required</span></label><small id="cpb-budget-error" class="cpb-inline-error" role="alert" hidden></small></div>
         </div>
       </div>
 
       <div class="customer-ai-guided-section">
-        <div class="customer-ai-section-heading"><span>2</span><div><h3>Style and Preferences</h3><p>Choose an event style and share any details the recommendation should consider.</p></div></div>
-        <div class="custom-builder-grid">
-          <div class="form-group"><label class="form-label" for="cpb-style">Preferred Style / Theme</label><select id="cpb-style" class="form-input"><option value="">Select style</option><option value="Simple">Simple</option><option value="Elegant">Elegant</option><option value="Fun">Fun</option><option value="Colorful">Colorful</option><option value="Luxury">Luxury</option></select></div>
-          <div class="form-group customer-floating-field custom-builder-description customer-ai-notes-field"><textarea id="cpb-customer-request" class="form-input custom-builder-textarea" rows="4" placeholder=" "></textarea><label for="cpb-customer-request">Optional Notes</label></div>
-        </div>
+        <div class="customer-ai-section-heading"><span>2</span><div><h3>Event Look &amp; Style</h3><p>Choose the overall look you want for your event. This helps the Custom Package Builder suggest more suitable visual options when they are available.</p></div></div>
+        <fieldset class="cpb-style-selector">
+          <legend class="sr-only">Event Look and Style preference</legend>
+          <div class="cpb-style-grid">
+            ${[
+              ["Simple", "Simple &amp; Practical", "Clean and practical with fewer visual extras. A good choice for a neat, budget-conscious setup."],
+              ["Elegant", "Elegant &amp; Refined", "Classy and polished with a more refined event look."],
+              ["Fun", "Fun &amp; Playful", "Lively and playful for energetic, family-friendly celebrations."],
+              ["Colorful", "Bright &amp; Colorful", "Cheerful and festive with brighter colors and lively decorative choices."],
+              ["Luxury", "Luxury &amp; Premium", "More detailed and upscale, using premium-looking choices when your budget allows."],
+              ["", "Let the builder suggest", "No fixed style. The builder can choose a suitable direction from your event, budget, priorities, and notes."]
+            ].map(([value, label, description]) => `<label class="cpb-style-card"><input type="radio" name="cpb-style-preference" data-cpb-style value="${value}" ${value === "" ? "checked" : ""}><span><strong>${label}</strong><small>${description}</small></span></label>`).join("")}
+          </div>
+        </fieldset>
+        <div class="form-group cpb-theme-details"><label class="form-label" for="cpb-customer-request">Theme or Extra Details (Optional)</label><textarea id="cpb-customer-request" class="form-input custom-builder-textarea" rows="3" maxlength="2000" placeholder="Sage green and gold, floral backdrop, keep the setup simple."></textarea></div>
       </div>
 
       <div class="customer-ai-guided-section">
-        <label class="cpb-base-package-choice"><input type="checkbox" id="cpb-use-base-package" data-key="use_base_package" data-kind="preference" value="Use an existing Package or Set as a starting point when suitable" checked><span><strong>Use an existing Package or Set as a starting point when suitable</strong><small>OpenAI may select one eligible base Package, but it is not required.</small></span></label>
+        <label class="cpb-base-package-choice"><input type="checkbox" id="cpb-use-base-package" data-key="use_base_package" data-kind="preference" value="Use an existing Package or Set as a starting point when suitable" checked><span><strong>Use an existing Package or Set as a starting point when suitable</strong><small>The builder may use one eligible base Package when it provides useful coverage.</small></span></label>
       </div>
 
       <div class="customer-ai-guided-section" data-cpb-group="service">
         <div class="customer-ai-section-heading"><span>3</span><div><h3>Services</h3><p>Select each professional service the event may require. <strong data-cpb-selected-count>0 selected</strong></p></div></div>
         <div class="custom-builder-check-grid">
-          <div class="custom-builder-check-item" data-cpb-card><label for="cpb-service-catering"><input type="checkbox" id="cpb-service-catering" data-cpb-requirement data-key="catering" data-kind="service" value="Catering"><span class="material-symbols-rounded">room_service</span><span class="customer-ai-option-label">Catering</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for Catering" disabled tabindex="-1"><option value="must_have">Must-have</option><option value="preferred" selected>Preferred</option><option value="optional">Optional</option></select></label></div><div id="cpb-catering-pax-wrap" class="cpb-conditional-field is-hidden"><label for="cpb-catering-pax">Catering Pax <span class="required-marker" aria-hidden="true">*</span><span class="sr-only">required</span></label><input type="number" id="cpb-catering-pax" min="1" max="10000" step="1" inputmode="numeric" disabled aria-required="false" aria-describedby="cpb-catering-pax-help cpb-catering-pax-error"><small id="cpb-catering-pax-help">Enter how many people will be served by the Catering service.</small><small id="cpb-catering-pax-error" class="cpb-inline-error" role="alert" hidden></small></div></div>
-          <div class="custom-builder-check-item" data-cpb-card><label for="cpb-service-photography"><input type="checkbox" id="cpb-service-photography" data-cpb-requirement data-key="photography_video" data-kind="service" value="Photography & Video"><span class="material-symbols-rounded">photo_camera</span><span class="customer-ai-option-label">Photography & Video</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for Photography and Video" disabled tabindex="-1"><option value="must_have">Must-have</option><option value="preferred" selected>Preferred</option><option value="optional">Optional</option></select></label></div></div>
-          <div class="custom-builder-check-item" data-cpb-card><label for="cpb-service-host"><input type="checkbox" id="cpb-service-host" data-cpb-requirement data-key="host_emcee" data-kind="service" value="Host / Emcee"><span class="material-symbols-rounded">mic_external_on</span><span class="customer-ai-option-label">Host / Emcee</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for Host or Emcee" disabled tabindex="-1"><option value="must_have">Must-have</option><option value="preferred" selected>Preferred</option><option value="optional">Optional</option></select></label></div></div>
-          <div class="custom-builder-check-item" data-cpb-card><label for="cpb-service-clown"><input type="checkbox" id="cpb-service-clown" data-cpb-requirement data-key="clown_magician" data-kind="service" value="Clown / Magician"><span class="material-symbols-rounded">theater_comedy</span><span class="customer-ai-option-label">Clown / Magician</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for Clown or Magician" disabled tabindex="-1"><option value="must_have">Must-have</option><option value="preferred" selected>Preferred</option><option value="optional">Optional</option></select></label></div></div>
+          <div class="custom-builder-check-item" data-cpb-card><label for="cpb-service-catering"><input type="checkbox" id="cpb-service-catering" data-cpb-requirement data-key="catering" data-kind="service" value="Catering"><span class="material-symbols-rounded">room_service</span><span class="customer-ai-option-label">Catering</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for Catering" disabled tabindex="-1"><option value="must_have">Essential</option><option value="preferred" selected>Important</option><option value="optional">Nice to have</option></select></label></div><div id="cpb-catering-pax-wrap" class="cpb-conditional-field is-hidden"><label for="cpb-catering-pax">Catering Pax <span class="required-marker" aria-hidden="true">*</span><span class="sr-only">required</span></label><input type="number" id="cpb-catering-pax" min="1" max="10000" step="1" inputmode="numeric" disabled aria-required="false" aria-describedby="cpb-catering-pax-help cpb-catering-pax-error"><small id="cpb-catering-pax-help">Enter how many people will be served by the Catering service.</small><small id="cpb-catering-pax-error" class="cpb-inline-error" role="alert" hidden></small></div></div>
+          <div class="custom-builder-check-item" data-cpb-card><label for="cpb-service-photography"><input type="checkbox" id="cpb-service-photography" data-cpb-requirement data-key="photography_video" data-kind="service" value="Photography & Video"><span class="material-symbols-rounded">photo_camera</span><span class="customer-ai-option-label">Photography & Video</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for Photography and Video" disabled tabindex="-1"><option value="must_have">Essential</option><option value="preferred" selected>Important</option><option value="optional">Nice to have</option></select></label></div></div>
+          <div class="custom-builder-check-item" data-cpb-card><label for="cpb-service-host"><input type="checkbox" id="cpb-service-host" data-cpb-requirement data-key="host_emcee" data-kind="service" value="Host / Emcee"><span class="material-symbols-rounded">mic_external_on</span><span class="customer-ai-option-label">Host / Emcee</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for Host or Emcee" disabled tabindex="-1"><option value="must_have">Essential</option><option value="preferred" selected>Important</option><option value="optional">Nice to have</option></select></label></div></div>
+          <div class="custom-builder-check-item" data-cpb-card><label for="cpb-service-clown"><input type="checkbox" id="cpb-service-clown" data-cpb-requirement data-key="clown_magician" data-kind="service" value="Clown / Magician"><span class="material-symbols-rounded">theater_comedy</span><span class="customer-ai-option-label">Clown / Magician</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for Clown or Magician" disabled tabindex="-1"><option value="must_have">Essential</option><option value="preferred" selected>Important</option><option value="optional">Nice to have</option></select></label></div></div>
         </div>
       </div>
 
       <div class="customer-ai-guided-section" data-cpb-group="rental">
         <div class="customer-ai-section-heading"><span>4</span><div><h3>Rentals</h3><p>Choose event-use items. <strong data-cpb-selected-count>0 selected</strong></p></div></div>
         <div class="custom-builder-check-grid">
-          ${[["chairs","Chairs","chair"],["tables","Tables","table_restaurant"],["tents","Tents","camping"],["backdrops","Backdrops","panorama"],["speakers","Speakers","speaker"],["lights","Lights","light_mode"],["photo_booth_props","Photo booth props","photo_camera"]].map(([key,label,icon]) => `<div class="custom-builder-check-item" data-cpb-card><label for="cpb-rental-${key}"><input type="checkbox" id="cpb-rental-${key}" data-cpb-requirement data-key="${key}" data-kind="rental" value="${label}"><span class="material-symbols-rounded">${icon}</span><span class="customer-ai-option-label">${label}</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for ${label}" disabled tabindex="-1"><option value="must_have">Must-have</option><option value="preferred" selected>Preferred</option><option value="optional">Optional</option></select></label><label>Qty<input type="number" data-cpb-quantity aria-label="Quantity for ${label}" min="1" max="10000" step="1" inputmode="numeric" value="1" disabled tabindex="-1"></label><small class="cpb-inline-error" data-cpb-quantity-error role="alert" hidden></small></div></div>`).join("")}
+          ${[["chairs","Chairs","chair"],["tables","Tables","table_restaurant"],["tents","Tents","camping"],["backdrops","Backdrops","panorama"],["speakers","Speakers","speaker"],["lights","Lights","light_mode"],["photo_booth_props","Photo booth props","photo_camera"]].map(([key,label,icon]) => `<div class="custom-builder-check-item" data-cpb-card><label for="cpb-rental-${key}"><input type="checkbox" id="cpb-rental-${key}" data-cpb-requirement data-key="${key}" data-kind="rental" value="${label}"><span class="material-symbols-rounded">${icon}</span><span class="customer-ai-option-label">${label}</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for ${label}" disabled tabindex="-1"><option value="must_have">Essential</option><option value="preferred" selected>Important</option><option value="optional">Nice to have</option></select></label><label>Qty<input type="number" data-cpb-quantity aria-label="Quantity for ${label}" min="1" max="10000" step="1" inputmode="numeric" value="1" disabled tabindex="-1"></label><small class="cpb-inline-error" data-cpb-quantity-error role="alert" hidden></small></div></div>`).join("")}
         </div>
       </div>
 
       <div class="customer-ai-guided-section" data-cpb-group="shop_item">
         <div class="customer-ai-section-heading"><span>5</span><div><h3>Shop Items</h3><p>Choose products to purchase for the event. <strong data-cpb-selected-count>0 selected</strong></p></div></div>
         <div class="custom-builder-check-grid">
-          ${[{key:"balloons",label:"Balloons",icon:"celebration",usesQuantity:true},{key:"decorations",label:"Decorations",icon:"local_florist",usesQuantity:false},{key:"souvenirs",label:"Souvenirs",icon:"redeem",usesQuantity:true},{key:"party_favors",label:"Party favors",icon:"featured_seasonal_and_gifts",usesQuantity:true},{key:"invitations",label:"Invitations",icon:"mail",usesQuantity:true},{key:"tableware",label:"Tableware",icon:"flatware",usesQuantity:true},{key:"personalized_items",label:"Personalized items",icon:"edit",usesQuantity:true}].map(({key,label,icon,usesQuantity}) => `<div class="custom-builder-check-item" data-cpb-card><label for="cpb-shop-${key}"><input type="checkbox" id="cpb-shop-${key}" data-cpb-requirement data-key="${key}" data-kind="shop_item" value="${label}"><span class="material-symbols-rounded">${icon}</span><span class="customer-ai-option-label">${label}</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for ${label}" disabled tabindex="-1"><option value="must_have">Must-have</option><option value="preferred" selected>Preferred</option><option value="optional">Optional</option></select></label>${usesQuantity ? `<label>Qty<input type="number" data-cpb-quantity aria-label="Quantity for ${label}" min="1" max="10000" step="1" inputmode="numeric" value="1" disabled tabindex="-1"></label><small class="cpb-inline-error" data-cpb-quantity-error role="alert" hidden></small>` : ""}</div></div>`).join("")}
+          ${[{key:"balloons",label:"Balloons",icon:"celebration",usesQuantity:true},{key:"decorations",label:"Decorations",icon:"local_florist",usesQuantity:false},{key:"souvenirs",label:"Souvenirs",icon:"redeem",usesQuantity:true},{key:"party_favors",label:"Party favors",icon:"featured_seasonal_and_gifts",usesQuantity:true},{key:"invitations",label:"Invitations",icon:"mail",usesQuantity:true},{key:"tableware",label:"Tableware",icon:"flatware",usesQuantity:true},{key:"personalized_items",label:"Personalized items",icon:"edit",usesQuantity:true}].map(({key,label,icon,usesQuantity}) => `<div class="custom-builder-check-item" data-cpb-card><label for="cpb-shop-${key}"><input type="checkbox" id="cpb-shop-${key}" data-cpb-requirement data-key="${key}" data-kind="shop_item" value="${label}"><span class="material-symbols-rounded">${icon}</span><span class="customer-ai-option-label">${label}</span></label><div class="cpb-requirement-controls"><label>Priority<select data-cpb-priority aria-label="Priority for ${label}" disabled tabindex="-1"><option value="must_have">Essential</option><option value="preferred" selected>Important</option><option value="optional">Nice to have</option></select></label>${usesQuantity ? `<label>Qty<input type="number" data-cpb-quantity aria-label="Quantity for ${label}" min="1" max="10000" step="1" inputmode="numeric" value="1" disabled tabindex="-1"></label><small class="cpb-inline-error" data-cpb-quantity-error role="alert" hidden></small>` : ""}</div></div>`).join("")}
         </div>
-        <div class="cpb-planning-preference"><label><input type="checkbox" id="cpb-prefer-included" data-cpb-requirement data-key="prefer_included_options" data-kind="preference" value="Prefer included options when available"><span>Prefer included options when available</span></label><select data-cpb-priority aria-label="Priority for included-options preference" disabled tabindex="-1"><option value="must_have">Must-have</option><option value="preferred" selected>Preferred</option><option value="optional">Optional</option></select></div>
+        <div class="cpb-planning-preference"><label><input type="checkbox" id="cpb-prefer-included" data-cpb-requirement data-key="prefer_included_options" data-kind="preference" value="Prefer included options when available"><span>Prefer included options when available</span></label><select data-cpb-priority aria-label="Priority for included-options preference" disabled tabindex="-1"><option value="must_have">Essential</option><option value="preferred" selected>Important</option><option value="optional">Nice to have</option></select></div>
       </div>
 
       <div class="customer-ai-action-region">
-        <div><strong>Generate Recommendation</strong><p>Receive a package suggestion, item breakdown, total estimate, and modification controls.</p></div>
+        <div><strong>Build Your Package</strong><p>Get one practical package with trusted quantities, pricing, and clear budget adjustments.</p></div>
         <div class="custom-builder-actions">
-          <button class="btn btn-primary" id="cpb-generate-btn" type="button" onclick="buildCustomPackageFromAI()"><span class="material-symbols-rounded">auto_awesome</span>Generate Recommendation</button>
-          <button class="btn btn-outline" type="button" onclick="clearCustomPackageBuilder()">Clear</button>
+          <button class="btn btn-primary" id="cpb-generate-btn" type="button" data-csp-click="buildCustomPackageFromAI"><span class="material-symbols-rounded">auto_awesome</span>Build My Package</button>
+          <button class="btn btn-outline" type="button" data-csp-click="clearCustomPackageBuilder">Clear</button>
         </div>
       </div>
       <small id="cpb-planning-input-error" class="cpb-inline-error" role="alert" hidden></small>
@@ -1704,111 +1752,6 @@ async function beginPackageBooking(id) {
   await startCheckoutFlow();
 }
 
-function adminNav(page){
-  document.querySelectorAll('[id^="asnav-"]').forEach(el => el.classList.remove('active'));
-  const nav = document.getElementById('asnav-' + page);
-  if (nav) nav.classList.add('active');
-
-  const main = document.getElementById('admin-content');
-  closeAllDrops();
-
-  const pages = {
-  dashboard: adminDashboard,
-  bookings: adminBookings,
-  inventory: adminInventory,
-  packages: adminPackagesPage,
-  customers: adminCustomers,
-  sales: adminSales,
-  ai: adminAI,
-  settings: adminSettings,
-  activity: adminActivityLog
-};
-
-  if (main && pages[page]) {
-    if (page === 'sales') {
-      main.innerHTML = `<div class="card" style="padding:24px">Loading sales data...</div>`;
-
-      Promise.resolve(pages[page]())
-        .then(html => {
-          main.innerHTML = html;
-          window.scrollTo(0, 0);
-          setTimeout(() => renderAdminCharts(page), 60);
-          renderNotifDropdowns();
-          updateNotifBadges();
-        })
-        .catch(err => {
-          console.error('adminNav sales render error:', err);
-          main.innerHTML = `<div class="card" style="padding:24px;color:#b91c1c">Failed to load Sales / Transactions.</div>`;
-        });
-
-      return;
-    } else {
-      main.innerHTML = pages[page]();
-    }
-  }
-
-  if (page === "dashboard") {
-    setTimeout(loadAdminDashboard, 0);
-  }
-
-  if (page === "bookings") {
-    setTimeout(loadAdminBookings, 0);
-  }
-
-  if (page === "inventory") {
-    setTimeout(loadAdminInventory, 0);
-  }
-
-  if (page === "packages") {
-    setTimeout(loadAdminPackages, 0);
-  }
-
-  if (page === "customers") {
-    setTimeout(loadAdminCustomers, 0);
-  }
-
-if (page === "settings") {
-  setTimeout(() => {
-    loadAdminShopSettings();
-  }, 0);
-}
-
-if (page === "activity") {
-  setTimeout(() => {
-    loadAdminLogs();
-  }, 0);
-}
-
-  window.scrollTo(0, 0);
-  setTimeout(() => renderAdminCharts(page), 60);
-  renderNotifDropdowns();
-  updateNotifBadges();
-}
-
-// -- ADMIN PAGES ----------------------------------------------
-
-
-function goToPendingBookings() {
-  adminNav('bookings');
-  setTimeout(() => {
-    const statusFilter = document.getElementById('bk-status-filter');
-    if (statusFilter) {
-      statusFilter.value = 'pending';
-      if (typeof filterBookings === 'function') {
-        const searchInput = document.getElementById('bk-search');
-        filterBookings(searchInput ? searchInput.value : '');
-      }
-    }
-  }, 100);
-}
-
-const adminBookingState = {
-  bookings: [],
-  filtered: [],
-  calendarDate: new Date(),
-  selectedDate: "",
-  selectedMonth: ""
-};
 
 function getTodayLocalDateString() {
   const now = new Date();
@@ -1846,1151 +1789,17 @@ function syncCheckoutDateRange() {
     endInput.value = start;
   }
 
+  if (typeof refreshCheckoutDateControl === "function") {
+    refreshCheckoutDateControl(startInput);
+    refreshCheckoutDateControl(endInput);
+  }
+
   checkCustomerCheckoutAvailability();
 }
 
-function parseLocalDate(dateStr) {
-  const [y, m, d] = String(dateStr).split("-").map(Number);
-  return new Date(y, m - 1, d);
-}
 
-function renderBookingCalendar() {
-  const titleEl = document.getElementById("booking-calendar-title");
-  const gridEl = document.getElementById("booking-calendar-grid");
-  if (!titleEl || !gridEl) return;
 
-  const current = adminBookingState.calendarDate;
-  const year = current.getFullYear();
-  const month = current.getMonth();
 
-  titleEl.textContent = current.toLocaleDateString("en-PH", {
-    month: "long",
-    year: "numeric"
-  });
-
-  const firstDay = new Date(year, month, 1).getDay();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const todayStr = new Date().toISOString().slice(0, 10);
-
-  const bookingsByDate = {};
-
-(adminBookingState.bookings || []).forEach(b => {
-  const status = String(b.status || "").toLowerCase();
-  if (status === "cancelled" || status === "awaiting_payment") return;
-
-  const start = dateOnly(b.event_date);
-  const end = dateOnly(b.event_end_date) || start;
-  const dates = dateListInclusive(start, end);
-
-  dates.forEach(dateStr => {
-    if (!bookingsByDate[dateStr]) bookingsByDate[dateStr] = [];
-    bookingsByDate[dateStr].push(b);
-  });
-});
-
-  let html = "";
-
-  for (let i = 0; i < firstDay; i++) {
-    html += `<div class="cal-day empty"></div>`;
-  }
-
-  for (let day = 1; day <= daysInMonth; day++) {
-    const fullDateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    const hasBookings = !!bookingsByDate[fullDateStr]?.length;
-    const isToday = fullDateStr === todayStr;
-    const isSelected = adminBookingState.selectedDate === fullDateStr;
-
-    let cls = "cal-day";
-    if (hasBookings) cls += " has-booking";
-    if (isToday) cls += " today";
-    if (isSelected) cls += " selected";
-
-    html += `
-      <div class="${cls}" onclick="selectBookingCalendarDate('${fullDateStr}')">
-        ${day}
-      </div>
-    `;
-  }
-
-  gridEl.innerHTML = html;
-}
-
-function selectBookingCalendarDate(fullDateStr) {
-  adminBookingState.selectedDate = fullDateStr;
-  adminBookingState.selectedMonth = "";
-  filterBookings(document.getElementById("bk-search")?.value || "");
-  renderBookingCalendar();
-  showBookingsForSelectedDate(fullDateStr);
-}
-
-function changeBookingCalendarMonth(step) {
-  adminBookingState.calendarDate.setMonth(adminBookingState.calendarDate.getMonth() + step);
-  renderBookingCalendar();
-}
-
-async function handleCalendarDateClick(dateStr) {
-  adminBookingState.selectedDate = dateStr;
-  renderBookingCalendar();
-  await openBookingsByDate(dateStr);
-}
-
-function openBookingsWithFilters({
-  status = "",
-  date = "",
-  month = "",
-  search = ""
-} = {}) {
-  adminBookingState.selectedDate = date || "";
-  adminBookingState.selectedMonth = month || "";
-
-  adminNav("bookings");
-
-  setTimeout(() => {
-    const searchInput = document.getElementById("bk-search");
-    const statusFilter = document.getElementById("bk-status-filter");
-    const eventFilter = document.getElementById("bk-event-filter");
-
-    if (searchInput) searchInput.value = search || "";
-    if (statusFilter) statusFilter.value = status || "";
-    if (eventFilter) eventFilter.value = "";
-
-    filterBookings(search || "");
-    renderBookingCalendar();
-
-    if (date) {
-      showBookingsForSelectedDate(date);
-    } else {
-      const wrap = document.getElementById("calendar-booking-details");
-      const content = document.getElementById("selected-date-content");
-      if (wrap) wrap.style.display = "none";
-      if (content) content.innerHTML = "";
-    }
-  }, 120);
-}
-
-function filterBookings(q) {
-  const search = (q || "").trim().toLowerCase();
-  const status = (document.getElementById("bk-status-filter")?.value || "").toLowerCase();
-  const eventType = (document.getElementById("bk-event-filter")?.value || "").toLowerCase();
-
-  const filtered = adminBookingState.bookings.filter(b => {
-    const bookingCode = String(b.booking_code || b.id || "").toLowerCase();
-    const customerName = String(b.customer_name || "").toLowerCase();
-    const packageName = String(b.package_name || "").toLowerCase();
-    const event = String(b.event_type || "").toLowerCase();
-    const eventDate = bookingTouchesDate(b, fullDateStr).toLowerCase();
-    const bookingStatus = String(b.status || "").toLowerCase();
-
-    const matchesSearch =
-      !search ||
-      bookingCode.includes(search) ||
-      customerName.includes(search) ||
-      packageName.includes(search) ||
-      event.includes(search) ||
-      eventDate.includes(search);
-
-    const matchesStatus = !status || bookingStatus === status;
-    const matchesEvent = !eventType || event === eventType;
-
-    const matchesMonth =
-      !adminBookingState.selectedMonth ||
-      eventDate.startsWith(adminBookingState.selectedMonth);
-
-    const matchesDate =
-      !adminBookingState.selectedDate ||
-      eventDate === adminBookingState.selectedDate;
-
-    return matchesSearch && matchesStatus && matchesEvent && matchesMonth && matchesDate;
-  });
-
-  adminBookingState.filtered = filtered;
-  renderAdminBookingsTable(filtered);
-}
-
-function showBookingsForSelectedDate(dateStr) {
-  const wrap = document.getElementById("calendar-booking-details");
-  const content = document.getElementById("selected-date-content");
-  if (!wrap || !content) return;
-
-  const matches = adminBookingState.bookings.filter(
-    b =>bookingTouchesDate(b, fullDateStr)
-  );
-
-  wrap.style.display = "block";
-
-  if (!matches.length) {
-    content.innerHTML = `
-      <div style="font-size:13px;color:var(--text-muted)">
-        No bookings found for ${dateStr}.
-      </div>
-    `;
-    return;
-  }
-
-  content.innerHTML = `
-    <div style="display:flex;flex-direction:column;gap:10px">
-      ${matches.map(b => `
-        <div class="card card-sm" style="padding:12px">
-          <div style="font-weight:700">${b.booking_code || `BK-${b.id}`}</div>
-          <div style="font-size:13px">${b.customer_name || "-"}</div>
-          <div style="font-size:13px">${b.event_type || "-"}</div>
-          <div style="font-size:13px">${formatPesoHtml(Number(b.amount || 0))}</div>
-          <div style="margin-top:6px">
-            <span class="badge badge-${String(b.status || "").toLowerCase()}">
-              ${b.status || "-"}
-            </span>
-          </div>
-        </div>
-      `).join("")}
-    </div>
-  `;
-}
-
-function formatDateLocal(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
- 
-function renderBookingRows(data) {
-  const validRows = (Array.isArray(data) ? data : []).filter(b => {
-    return (
-      (b.customer_name || "").trim() &&
-      (b.event_type || "").trim() &&
-      (b.event_date || "").trim() &&
-      (b.package_name || "").trim()
-    );
-  });
-
-  if (!validRows.length) {
-    return `
-      <tr>
-        <td colspan="8">
-          <div class="empty-state">
-            <div class="empty-icon"><span class="material-symbols-rounded">receipt_long</span></div>
-            <h3>No bookings yet</h3>
-            <p class="text-muted">No complete booking records were found.</p>
-          </div>
-        </td>
-      </tr>
-    `;
-  }
-
-  return validRows.map(b => `
-    <tr class="booking-${escHtml((b.status || "pending").toLowerCase())}">
-      <td class="fw-600">${escHtml(b.booking_code || String(b.id || "—"))}</td>
-      <td>${escHtml(b.customer_name || "—")}</td>
-      <td><span class="badge badge-pink">${escHtml(b.event_type || "—")}</span></td>
-      <td>${escHtml((b.event_date || "").split("T")[0] || "—")}</td>
-      <td>${escHtml(b.package_name || "—")}</td>
-      <td class="fw-600 text-pink">${formatPesoHtml(b.amount || 0)}</td>
-      <td>
-        <span class="badge badge-${escHtml((b.status || "pending").toLowerCase())}">
-          ${escHtml(b.status || "pending")}
-        </span>
-      </td>
-      <td>
-        <div style="display:flex;gap:4px">
-          <button class="btn btn-ghost btn-sm" onclick="openBookingDetails(${Number(b.id)})" aria-label="View booking details"><span class="material-symbols-rounded">visibility</span></button>
-          
-          <button class="btn btn-danger btn-sm" onclick="confirmDelete('booking','${Number(b.id)}')" aria-label="Delete booking"><span class="material-symbols-rounded">close</span></button>
-        </div>
-      </td>
-    </tr>
-  `).join("");
-}
-async function openBookingDetails(id) {
-  try {
-    const response = await fetch(`/api/bookings/${id}`);
-    const booking = await response.json();
-
-    if (!response.ok) {
-      showCustomAlert(booking.message || booking.error || "Failed to load booking details.", "Error");
-      return;
-    }
-
-    const content = `
-      <div style="display:grid;gap:10px;text-align:left">
-        <div><strong>Booking Code:</strong> ${escHtml(booking.booking_code || "—")}</div>
-        <div><strong>Customer:</strong> ${escHtml(booking.customer_name || "—")}</div>
-        <div><strong>Event:</strong> ${escHtml(booking.event_type || "—")}</div>
-        <div><strong>Date:</strong> ${escHtml((booking.event_date || "").split("T")[0] || "—")}</div>
-        <div><strong>Package:</strong> ${escHtml(booking.package_name || "—")}</div>
-        <div><strong>Amount:</strong> ${formatPesoHtml(booking.amount || 0)}</div>
-        <div><strong>Amount Paid:</strong> ${formatPesoHtml(booking.amount_paid || 0)}</div>
-        <div><strong>Payment Status:</strong> ${escHtml(booking.payment_status || "—")}</div>
-        <div><strong>Booking Status:</strong> ${escHtml(booking.status || "—")}</div>
-        <div><strong>Email:</strong> ${escHtml(booking.email || "—")}</div>
-        <div><strong>Phone:</strong> ${escHtml(booking.phone || "—")}</div>
-        <div><strong>Address:</strong> ${escHtml(booking.address || "—")}</div>
-      </div>
-    `;
-
-    showCustomAlert(content, "Booking Details", true);
-  } catch (error) {
-    console.error(error);
-    showCustomAlert("Unable to connect to the server.", "Error");
-  }
-}
-
-async function openBookingsByDate(dateStr){
-  try{
-    const response = await fetch(`/api/bookings-by-date/${dateStr}`);
-    const data = await response.json();
-
-    if(!response.ok){
-      showCustomAlert(data.message || data.error || 'Failed to load bookings for date.','Error');
-      return;
-    }
-
-    if(!data.length){
-      showCustomAlert(`No bookings found for ${dateStr}.`, 'Calendar');
-      return;
-    }
-
-    const content = data.map(b => `
-      <div style="padding:10px 0;border-bottom:1px solid var(--border)">
-        <div><strong>${escHtml(b.customer_name)}</strong> • ${escHtml(b.booking_code)}</div>
-        <div class="text-sm text-muted">Event: ${escHtml(b.event_type)}</div>
-        <div class="text-sm text-muted">Package/Items: ${escHtml(b.package_name)}</div>
-        <div class="text-sm text-muted">Email: ${escHtml(b.email || '—')} | Phone: ${escHtml(b.phone || '—')}</div>
-        <div class="text-sm text-muted">Amount: ${formatPesoHtml(b.amount)} | Status: ${escHtml(b.status)}</div>
-      </div>
-    `).join('');
-
-    const box = document.getElementById('calendar-booking-details');
-    if(box){
-      box.innerHTML = `<div class="card"><h3 style="margin-bottom:10px">Bookings for ${dateStr}</h3>${content}</div>`;
-      box.scrollIntoView({ behavior:'smooth', block:'nearest' });
-    }else{
-      showCustomAlert(`Bookings found for ${dateStr}. Add a details container below the calendar.`, 'Calendar');
-    }
-  }catch(error){
-    console.error(error);
-    showCustomAlert('Unable to connect to the server.','Error');
-  }
-}
-
-
-
-
-let adminInventoryState = {
-  items: [],
-  filtered: []
-};
-
-function adminInventory(){
-  return `
-    <div class="inventory-page">
-      <div class="page-header">
-        <div class="page-header-row">
-          <div>
-            <h1>Inventory</h1>
-            <p>Manage rental items and stock levels</p>
-          </div>
-          <button class="btn btn-primary" onclick="openModal('modal-add-item')">+ Add Item</button>
-        </div>
-      </div>
-
-      <div class="filter-bar">
-        <div class="search-wrap">
-          <span class="search-icon material-symbols-rounded">search</span>
-          <input
-            class="form-input"
-            placeholder="Search by name or category"
-            oninput="filterInventory(this.value)"
-            id="inv-search"
-          >
-        </div>
-
-        <select class="form-input" id="inv-status-f" onchange="filterInventory(document.getElementById('inv-search').value)">
-          <option value="">All Status</option>
-          <option value="available">Available</option>
-          <option value="low">Low Stock</option>
-          <option value="out">Out of Stock</option>
-        </select>
-
-        <select class="form-input" id="inv-cat-f" onchange="filterInventory(document.getElementById('inv-search').value)">
-          <option value="">All Categories</option>
-          <option value="Decoration">Decoration</option>
-          <option value="Furniture">Furniture</option>
-          <option value="Lighting">Lighting</option>
-          <option value="Catering">Catering</option>
-          <option value="Entertainment">Entertainment</option>
-        </select>
-
-        <span class="text-muted">
-          Total: <strong id="inv-total-count">0 items</strong>
-        </span>
-      </div>
-
-      <div id="inv-grid">
-        <div class="loading-state">
-          <div class="empty-icon">Generating</div>
-          <h3>Loading inventory...</h3>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-async function loadAdminInventory() {
-  try {
-    const response = await fetch("/api/inventory");
-    const data = await response.json();
-
-    if (!response.ok) {
-      showCustomAlert(data.message || data.error || "Failed to load inventory.", "Error");
-      return;
-    }
-
-    adminInventoryState.items = Array.isArray(data) ? data : [];
-    adminInventoryState.filtered = [...adminInventoryState.items];
-
-    renderInventoryCardsFromApi(adminInventoryState.filtered);
-    updateInventoryTotal(adminInventoryState.filtered.length);
-  } catch (error) {
-    console.error(error);
-    showCustomAlert("Unable to connect to the server.", "Error");
-  }
-}
-
-function updateInventoryTotal(count = adminInventoryState.filtered.length) {
-  const el = document.getElementById("inv-total-count");
-  if (el) el.textContent = `${count} items`;
-}
-
-function renderInventoryCards(data){
-  if(!data.length)return`<div class="empty-state" style="grid-column:1/-1"><div class="empty-icon"><span class="material-symbols-rounded">inventory_2</span></div><h3>No items found</h3><button class="btn btn-primary btn-sm" onclick="openModal('modal-add-item')">+ Add Item</button></div>`;
-  const sm={available:'status-available',low:'status-low',out:'status-out'};
-  const sl={available:'Available',low:'Low Stock',out:'Out of Stock'};
-  return data.map(item=>`<div class="inv-card">
-    <div class="inv-card-header">
-      <div><div class="inv-card-title">${escHtml(item.name)}</div><div class="inv-card-sku">${item.sku} · ${item.cat}</div></div>
-      <span class="badge ${sm[item.status]||'status-available'}">${sl[item.status]||item.status}</span>
-    </div>
-    <div><span class="inv-card-price">${formatPesoHtml(item.price)}</span> <span class="text-muted text-sm">/rental</span></div>
-    <div class="inv-card-footer">
-      <span class="text-sm">Stock: <strong>${item.qty}</strong></span>
-      <div style="display:flex;gap:5px">
-        <button class="btn btn-outline btn-sm" onclick="editInventoryItem(${item.id})">Edit</button>
-        <button class="btn btn-danger btn-sm" onclick="confirmDelete('inv',${item.id})" aria-label="Delete item"><span class="material-symbols-rounded">close</span></button>
-      </div>
-    </div>
-  </div>`).join('');
-}
-
-
-function filterInventory(q){
-  const search = (q || "").trim().toLowerCase();
-  const status = (document.getElementById("inv-status-f")?.value || "").toLowerCase();
-  const category = (document.getElementById("inv-cat-f")?.value || "").toLowerCase();
-
-  adminInventoryState.filtered = adminInventoryState.items.filter(i => {
-    const itemName = String(i.item_name || "").toLowerCase();
-    const itemCategory = String(i.category || "").toLowerCase();
-    const itemStatus = String(i.status || "").toLowerCase();
-    const priceUnit = String(i.price_unit || "").toLowerCase();
-
-    const matchesSearch =
-      !search ||
-      itemName.includes(search) ||
-      itemCategory.includes(search) ||
-      priceUnit.includes(search);
-
-    const matchesStatus = !status || itemStatus === status;
-    const matchesCategory = !category || itemCategory === category;
-
-    return matchesSearch && matchesStatus && matchesCategory;
-  });
-
-  renderInventoryCardsFromApi(adminInventoryState.filtered);
-  updateInventoryTotal(adminInventoryState.filtered.length);
-}
-
-const adminPackageState = {
-  items: []
-};
-
-async function loadAdminPackages() {
-  try {
-    const response = await fetch("/api/packages");
-    const data = await response.json();
-
-    if (!response.ok) {
-      showToast("error", data.message || data.error || "Failed to load packages.");
-      return;
-    }
-
-    adminPackageState.items = Array.isArray(data) ? data : [];
-
-    const wrap = document.getElementById("admin-package-grid");
-    if (!wrap) return;
-
-   wrap.innerHTML = adminPackageState.items.map(p => {
-  const imageHtml = p.image
-    ? `<img src="${p.image}" alt="${escHtml(p.name || '')}" class="package-media-el">`
-    : `
-      <div class="package-media-placeholder">
-        <div class="package-media-icon"></div>
-        <div class="package-media-text">No Image</div>
-      </div>
-    `;
-
-  return `
-    <div class="package-card">
-      <div class="package-media">
-        ${imageHtml}
-      </div>
-
-      <div style="padding:16px 16px 0;display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
-        <div class="pkg-name">${escHtml(p.name)}</div>
-        <div style="display:flex;gap:8px">
-          <button class="btn btn-outline btn-sm" onclick="editPkg(${p.id})">Edit</button>
-        </div>
-      </div>
-
-      <div class="pkg-price" style="padding:0 16px">${formatPesoHtml(p.price)}</div>
-      <div style="font-size:13px;color:var(--text-muted);margin-bottom:8px;padding:0 16px">${escHtml(p.desc || "")}</div>
-      <ul class="pkg-items" style="padding:0 16px">${(p.items || []).map(i => `<li>${escHtml(i)}</li>`).join("")}</ul>
-
-      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px;padding:0 16px 16px">
-        <span class="badge badge-pink">Available: ${p.avail}</span>
-        <span style="font-size:13px;color:var(--text-muted)">${(p.items || []).length} items</span>
-      </div>
-    </div>
-  `;
-}).join("");
-  } catch (error) {
-    console.error(error);
-    showToast("error", "Unable to connect to the server.");
-  }
-}
-
-let inventoryOptions = [];
-
-async function loadInventoryOptions() {
-  try {
-    const response = await fetch("/api/inventory");
-    const data = await response.json();
-
-    if (!response.ok) {
-      showToast("error", data.message || data.error || "Failed to load inventory items.");
-      return [];
-    }
-
-    inventoryOptions = Array.isArray(data) ? data : [];
-    renderInventoryDatalist();
-    return inventoryOptions;
-  } catch (error) {
-    console.error(error);
-    showToast("error", "Unable to connect to the server.");
-    return [];
-  }
-}
-
-function renderInventoryDatalist() {
-  let list = document.getElementById("inventory-options-list");
-  if (!list) return;
-
-  list.innerHTML = inventoryOptions.map(item => `
-    <option value="${escHtml(item.item_name)}" data-id="${Number(item.id)}">
-  `).join("");
-}
-
-function findInventoryByName(name) {
-  const clean = (name || "").trim().toLowerCase();
-  return inventoryOptions.find(item => (item.item_name || "").trim().toLowerCase() === clean) || null;
-}
-
-function adminPackagesPage(){
-  return `<div class="page-header">
-    <div class="page-header-row">
-      <div><h1>Party Packages</h1><p>Manage package offerings for customers</p></div>
-      <button class="btn btn-primary" onclick="openAddPackageModal()">+ Add Package</button>
-    </div>
-  </div>
-  <div class="product-grid" id="admin-package-grid"></div>`;
-}
-function adminPackageCard(p){
-  return `<div class="package-card">
-    <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:6px">
-      <div class="pkg-name">${escHtml(p.name)}</div>
-      <div style="display:flex;gap:5px;flex-shrink:0">
-        <button class="btn btn-outline btn-sm" onclick="editPkg(${p.id})">Edit</button>
-        <button class="btn btn-danger btn-sm" onclick="confirmDelete('pkg',${p.id})" aria-label="Delete package"><span class="material-symbols-rounded">close</span></button>
-      </div>
-    </div>
-    <div class="pkg-price">${formatPesoHtml(p.price)}</div>
-    <div style="font-size:13px;color:var(--text-muted);margin-bottom:8px">${escHtml(p.desc)}</div>
-    <ul class="pkg-items">${p.items.map(i=>`<li>${escHtml(i)}</li>`).join('')}</ul>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
-      <span class="badge badge-pink">Available: ${p.avail}</span>
-      <span class="text-sm text-muted">${p.items.length} items</span>
-    </div>
-  </div>`;
-}
-
-const adminCustomerState = {
-  items: [],
-  filtered: []
-};
-
-function adminCustomers(){
-  return `<div class="page-header">
-    <div class="page-header-row">
-      <div><h1>Customers</h1><p>Customer database and booking history</p></div>
-    </div>
-  </div>
-  <div class="filter-bar">
-    <div class="search-wrap">
-      <span class="search-icon material-symbols-rounded">search</span>
-<input class="form-input" placeholder="Search customers..." oninput="filterCustomers(this.value)" id="cust-search">    </div>
-  </div>
-  <div class="table-wrap"><table class="data-table">
-    <thead>
-      <tr>
-        <th>ID</th>
-        <th>Name</th>
-        <th>Email</th>
-        <th>Phone</th>
-        <th>Bookings</th>
-        <th>Total Spent</th>
-        <th>Joined</th>
-        <th>Actions</th>
-      </tr>
-    </thead>
-    <tbody id="customers-tbody">${renderCustomerRows([])}</tbody>
-  </table></div>`;
-}
-
-function renderCustomerRows(data){
-  if(!data.length){
-    return `<tr>
-      <td colspan="8">
-        <div class="empty-state">
-          <div class="empty-icon"><span class="material-symbols-rounded">groups</span></div>
-          <h3>No customers yet</h3>
-          <p class="text-muted">Customers will appear automatically when accounts are created.</p>
-        </div>
-      </td>
-    </tr>`;
-  }
-
-  return data.map(c => `<tr>
-    <td class="fw-600">${escHtml(c.customer_code || String(c.id || "—"))}</td>
-    <td>
-      <div style="display:flex;align-items:center;gap:8px">
-        <div class="avatar" style="width:28px;height:28px;font-size:11px">${escHtml((c.name || "?")[0])}</div>
-        ${escHtml(c.name || "—")}
-      </div>
-    </td>
-    <td class="text-muted">${escHtml(c.email || "—")}</td>
-    <td class="text-muted">${escHtml(c.phone || "—")}</td>
-    <td><span class="badge badge-pink">${Number(c.bookings || 0)}</span></td>
-    <td class="fw-600 text-pink">${formatPesoHtml(c.total_spent || 0)}</td>
-    <td class="text-muted">${escHtml(c.joined || "—")}</td>
-    <td>
-      <div style="display:flex;gap:5px">
-        <button class="btn btn-outline btn-sm" onclick="viewCustomer(${Number(c.id)})">View</button>
-      </div>
-    </td>
-  </tr>`).join("");
-}
-
-async function loadAdminCustomers() {
-  try {
-    const response = await fetch("/api/customers");
-    const data = await response.json();
-
-    if (!response.ok) {
-      showCustomAlert(data.message || data.error || "Failed to load customers.", "Error");
-      return;
-    }
-
-    adminCustomerState.items = Array.isArray(data) ? data : [];
-    adminCustomerState.filtered = [...adminCustomerState.items];
-    renderAdminCustomersTable(adminCustomerState.filtered);
-  } catch (error) {
-    console.error(error);
-    showCustomAlert("Unable to connect to the server.", "Error");
-  }
-}
-
-function filterCustomers(q) {
-  const search = (q || "").trim().toLowerCase();
-
-  adminCustomerState.filtered = adminCustomerState.items.filter(c => {
-    const code = String(c.customer_code || "").toLowerCase();
-    const name = String(c.name || "").toLowerCase();
-    const email = String(c.email || "").toLowerCase();
-    const phone = String(c.phone || "").toLowerCase();
-
-    return (
-      !search ||
-      code.includes(search) ||
-      name.includes(search) ||
-      email.includes(search) ||
-      phone.includes(search)
-    );
-  });
-
-  renderAdminCustomersTable(adminCustomerState.filtered);
-}
-
-function renderAdminCustomersTable(data) {
-  const tbody = document.getElementById("customers-tbody");
-  if (tbody) tbody.innerHTML = renderCustomerRows(data);
-}
-
-
-async function viewCustomer(id){
-  try {
-    const response = await fetch(`/api/customers/${id}/bookings`);
-    const bookings = await response.json();
-
-    if (!response.ok) {
-      showCustomAlert(bookings.message || bookings.error || "Failed to load customer bookings.", "Error");
-      return;
-    }
-
-    const customer = adminCustomerState.items.find(c => Number(c.id) === Number(id));
-
-    const bookingRows = bookings.length
-      ? bookings.map(b => `
-          <div style="padding:10px 0;border-bottom:1px solid var(--border)">
-            <div><strong>${escHtml(b.package_name || "—")}</strong></div>
-            <div class="text-sm text-muted">Date: ${escHtml((b.event_date || "").split("T")[0] || "—")}</div>
-            <div class="text-sm text-muted">Event: ${escHtml(b.event_type || "—")}</div>
-            <div class="text-sm text-muted">Booking Code: ${escHtml(b.booking_code || "—")}</div>
-            <div class="text-sm text-muted">Booking Status: ${escHtml(b.status || "—")}</div>
-            <div class="text-sm text-muted">Payment Status: ${escHtml(b.payment_status || "—")}</div>
-          </div>
-        `).join("")
-      : `<p class="text-muted">No bookings found for this customer.</p>`;
-
-    const content = `
-      <div style="display:grid;gap:12px;text-align:left">
-        <div><strong>Name:</strong> ${escHtml(customer?.name || "—")}</div>
-        <div><strong>Email:</strong> ${escHtml(customer?.email || "—")}</div>
-        <div><strong>Phone:</strong> ${escHtml(customer?.phone || "—")}</div>
-        <div><strong>Total Spent:</strong> ${formatPesoHtml(customer?.total_spent || 0)}</div>
-        <div><strong>Total Bookings:</strong> ${Number(customer?.bookings || 0)}</div>
-        <div>
-          <strong>Booking History:</strong>
-          <div style="margin-top:8px">${bookingRows}</div>
-        </div>
-      </div>
-    `;
-
-    showCustomAlert(content, "Customer Details", true);
-  } catch (error) {
-    console.error(error);
-    showCustomAlert("Unable to connect to the server.", "Error");
-  }
-}
-
-let adminSalesCache = {
-  transactions: [],
-  totalRevenue: 0,
-  paidRevenue: 0,
-  count: 0,
-  avgPerBooking: 0
-};
-
-async function loadAdminSales(){
-  try{
-    const res = await fetch('/api/admin-sales');
-    const data = await res.json();
-
-    if(!res.ok){
-      throw new Error(data.error || data.message || 'Failed to load sales data');
-    }
-
-    adminSalesCache = {
-      transactions: Array.isArray(data.transactions) ? data.transactions : [],
-      totalRevenue: Number(data.totalRevenue || 0),
-      paidRevenue: Number(data.paidRevenue || 0),
-      count: Number(data.count || 0),
-      avgPerBooking: Number(data.avgPerBooking || 0)
-    };
-
-    return adminSalesCache;
-  }catch(err){
-    console.error('loadAdminSales error:', err);
-    adminSalesCache = {
-      transactions: [],
-      totalRevenue: 0,
-      paidRevenue: 0,
-      count: 0,
-      avgPerBooking: 0
-    };
-    return adminSalesCache;
-  }
-}
-
-async function adminSales(){
-  await loadAdminSales();
-
-  const txns = adminSalesCache.transactions || [];
-  const totalRev = Number(adminSalesCache.totalRevenue || 0);
-  const paidRev = Number(adminSalesCache.paidRevenue || 0);
-  const count = Number(adminSalesCache.count || 0);
-  const avg = Number(adminSalesCache.avgPerBooking || 0);
-
- return `<div class="sales-page-compact">
-  <div class="page-header">
-    <div><h1>Sales / Transactions</h1><p>Revenue and transaction records</p></div>
-  </div>
-
-  <div class="filter-bar">
-    <input type="date" class="form-input" style="width:155px" id="sales-from">
-    <span style="color:var(--text-muted)">to</span>
-    <input type="date" class="form-input" style="width:155px" id="sales-to">
-    <button class="btn btn-outline btn-sm" onclick="filterSales()">Filter</button>
-    <button class="btn btn-ghost btn-sm" onclick="clearSalesFilter()">Clear</button>
-  </div>
-
-  <div class="sales-stats">
-    <div class="stat-card" style="cursor:default"><div class="stat-icon"><span class="material-symbols-rounded">payments</span></div><div class="stat-value" id="ss-total">&#8369;${shortNum(totalRev)}</div><div class="stat-label">Booked Revenue</div></div>
-    <div class="stat-card" style="cursor:default"><div class="stat-icon"><span class="material-symbols-rounded">task_alt</span></div><div class="stat-value" id="ss-paid">&#8369;${shortNum(paidRev)}</div><div class="stat-label">Collected Revenue</div></div>
-    <div class="stat-card" style="cursor:default"><div class="stat-icon"><span class="material-symbols-rounded">receipt_long</span></div><div class="stat-value" id="ss-count">${count}</div><div class="stat-label">Transactions</div></div>
-    <div class="stat-card" style="cursor:default"><div class="stat-icon"><span class="material-symbols-rounded">query_stats</span></div><div class="stat-value" id="ss-avg">&#8369;${shortNum(Math.round(avg || 0))}</div><div class="stat-label">Avg. per Booking</div></div>
-  </div>
-
-  <div class="charts-grid">
-    <div class="chart-card"><div class="chart-title">Revenue Trend</div><div class="chart-wrap"><canvas id="chart-sales-trend"></canvas></div></div>
-    <div class="chart-card"><div class="chart-title">Sales by Package</div><div class="chart-wrap"><canvas id="chart-sales-pkg"></canvas></div></div>
-  </div>
-
-  <div class="card">
-    <div class="chart-title" style="margin-bottom:14px">Transaction Records</div>
-    <div class="table-wrap"><table class="data-table">
-      <thead><tr>
-        <th>TXN ID</th>
-        <th>BOOKING ID</th>
-        <th>CUSTOMER</th>
-        <th>ITEM / PACKAGE</th>
-        <th>PAID AMOUNT</th>
-        <th>BOOKING TOTAL</th>
-        <th>DATE</th>
-        <th>STATUS</th>
-      </tr></thead>
-      <tbody id="txn-tbody">${renderTxnRows(txns)}</tbody>
-    </table></div>
-  </div>
-</div>`;
-}
-
-function renderTxnRows(data) {
-  if (!data || !data.length) {
-    return `
-      <tr>
-        <td colspan="8">
-          <div class="empty-state">
-            <div class="empty-icon"><span class="material-symbols-rounded">payments</span></div>
-            <h3>No transactions yet</h3>
-            <p style="color:var(--text-muted)">Transactions will appear here after successful paid bookings.</p>
-          </div>
-        </td>
-      </tr>
-    `;
-  }
-
-  return data.map(t => {
-    const paidAmount = Number(t.paid_amount ?? t.amount_paid ?? t.amount ?? 0);
-    const bookingTotal = Number(t.booking_total ?? t.total_amount ?? t.total ?? 0);
-
-    const rawStatus = String(t.status || "").toLowerCase();
-    const badgeClass =
-      rawStatus === "paid" ? "confirmed" :
-      rawStatus === "partial" ? "pending" :
-      rawStatus === "cancelled" ? "cancelled" :
-      "pending";
-
-    return `
-      <tr onclick="openTxnDetails(${Number(t.id)})" style="cursor:pointer" title="View transaction details">
-        <td class="fw-600">${escHtml(String(t.id ?? "-"))}</td>
-        <td>${escHtml(String(t.booking_id ?? "-"))}</td>
-        <td>${escHtml(String(t.customer_name ?? t.customer ?? "-"))}</td>
-        <td>${escHtml(String(t.package_name ?? t.pkg ?? "-"))}</td>
-        <td class="fw-600 text-pink">${formatPesoHtml(paidAmount)}</td>
-        <td class="fw-600">${formatPesoHtml(bookingTotal)}</td>
-        <td>${escHtml(String(t.date || t.created_at || "-").slice(0, 10))}</td>
-        <td>
-          <span class="badge badge-${badgeClass}">
-            ${escHtml(String(t.status || "-"))}
-          </span>
-        </td>
-      </tr>
-    `;
-  }).join("");
-}
-
-function openTxnDetails(txnId) {
-  const txns = adminSalesCache.transactions || [];
-  const t = txns.find(x => Number(x.id) === Number(txnId));
-
-  if (!t) {
-    showToast("error", "Transaction not found.");
-    return;
-  }
-
-  const paidAmount = Number(t.paid_amount ?? t.amount_paid ?? t.amount ?? 0);
-  const bookingTotal = Number(t.booking_total ?? t.total_amount ?? t.total ?? 0);
-  const balance = Math.max(0, bookingTotal - paidAmount);
-
-  const rawStatus = String(t.status || "").toLowerCase();
-  const badgeClass =
-    rawStatus === "paid" ? "confirmed" :
-    rawStatus === "partial" ? "pending" :
-    rawStatus === "cancelled" ? "cancelled" :
-    "pending";
-
-  const row = (label, value) => `
-    <div style="display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid var(--border)">
-      <div style="font-size:13px;color:var(--text-muted);min-width:140px">${label}</div>
-      <div style="font-weight:600;text-align:right;flex:1">${value}</div>
-    </div>
-  `;
-
-  const content = `
-    <div style="display:flex;flex-direction:column;gap:16px;max-width:100%">
-      <div class="card card-sm" style="padding:18px">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-          <div>
-            <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">Transaction ID</div>
-            <div style="font-size:22px;font-weight:700">#${escHtml(String(t.id ?? "-"))}</div>
-          </div>
-          <span class="badge badge-${badgeClass}" style="font-size:12px;padding:6px 12px">
-            ${escHtml(String(t.status || "-"))}
-          </span>
-        </div>
-      </div>
-
-      <div class="card card-sm" style="padding:18px">
-        <div style="font-size:15px;font-weight:700;margin-bottom:10px">Transaction Summary</div>
-        ${row("Booking ID", escHtml(String(t.booking_id ?? "-")))}
-        ${row("Customer", escHtml(String(t.customer_name ?? t.customer ?? "-")))}
-        ${row("Item / Package", escHtml(String(t.package_name ?? t.pkg ?? "-")))}
-        ${row("Paid Amount", `${formatPesoHtml(paidAmount)}`)}
-        ${row("Booking Total", `${formatPesoHtml(bookingTotal)}`)}
-        ${row("Remaining Balance", `${formatPesoHtml(balance)}`)}
-        ${row("Date", escHtml(String(t.date || t.created_at || "-").slice(0, 10)))}
-      </div>
-
-
-    </div>
-  `;
-
-  showCustomAlert(content, "Transaction Details", true);
-}
-
-function filterSales() {
-  const from = document.getElementById('sales-from')?.value || '';
-  const to = document.getElementById('sales-to')?.value || '';
-
-  let data = [...(adminSalesCache.transactions || [])];
-
-  if (from) data = data.filter(t => (t.date || '') >= from);
-  if (to) data = data.filter(t => (t.date || '') <= to);
-
-  const bookingMap = new Map();
-  data.forEach(t => {
-    const bookingId = Number(t.booking_id || 0);
-    const bookingTotal = Number(t.booking_total || t.booking_amount || 0);
-    const bookingStatus = String(t.booking_status || '').toLowerCase();
-
-    if (
-      bookingId &&
-      bookingTotal > 0 &&
-      (bookingStatus === 'confirmed' || bookingStatus === 'completed')
-    ) {
-      bookingMap.set(bookingId, bookingTotal);
-    }
-  });
-
-  const totalRev = [...bookingMap.values()].reduce((a, v) => a + v, 0);
-  const paidRev = data.reduce((a, t) => a + Number(t.paid_amount || t.amount || 0), 0);
-
-  const tbody = document.getElementById('txn-tbody');
-  if (tbody) tbody.innerHTML = renderTxnRows(data);
-
-  const totalEl = document.getElementById('ss-total');
-  const paidEl = document.getElementById('ss-paid');
-  const countEl = document.getElementById('ss-count');
-  const avgEl = document.getElementById('ss-avg');
-
-  if (totalEl) totalEl.textContent = `\u20B1${shortNum(totalRev)}`;
-  if (paidEl) paidEl.textContent = `\u20B1${shortNum(paidRev)}`;
-  if (countEl) countEl.textContent = data.length;
-  if (avgEl) avgEl.textContent = `\u20B1${shortNum(bookingMap.size ? Math.round(totalRev / bookingMap.size) : 0)}`;
-}
-
-function clearSalesFilter(){
-  const from = document.getElementById('sales-from');
-  const to = document.getElementById('sales-to');
-
-  if(from) from.value = '';
-  if(to) to.value = '';
-
-  filterSales();
-}
-function adminAI(){
-  const bks=DB.bookings();const rev=DB.transactions().filter(t=>t.status==='paid').reduce((a,t)=>a+t.amount,0);
-  const topEvent=mostCommon(bks.map(b=>b.event))||'Birthday';
-  const score=Math.min(99,75+Math.floor(bks.length*1.5));
-  return `<div class="page-header">
-    <div class="page-header-row">
-      <div><h1>AI Insights</h1><p>Smart analytics powered by data analysis</p></div>
-    </div>
-  </div>
-  <div class="card" style="margin-bottom:20px;border-left:4px solid var(--pink-400)">
-    <div class="flex-between" style="margin-bottom:12px">
-      <div style="display:flex;align-items:center;gap:10px"><span style="font-size:22px"><span class="material-symbols-rounded">smart_toy</span></span><h3 style="font-size:17px">AI Analysis Summary</h3></div>
-      <span class="badge badge-pink">Updated just now</span>
-    </div>
-    <p style="font-size:14px;color:var(--text-muted);line-height:1.7">Based on current booking data, <strong style="color:var(--text)">${topEvent} events</strong> lead with ${bks.filter(b=>b.event===topEvent).length} bookings. Total paid revenue is <strong style="color:var(--text)">${formatPesoHtml(rev)}</strong>. ${DB.inventory().filter(i=>i.status==='out').length} inventory item(s) need restocking. Business health score: <strong style="color:var(--pink-600)">${score}/100 — ${score>=85?'Excellent':score>=70?'Good':'Fair'}</strong>.</p>
-  </div>
-  <div class="insights-grid">
-    <div class="insight-card"><div class="insight-header"><span class="insight-icon"><span class="material-symbols-rounded">query_stats</span></span><div class="insight-title">Rental Analytics</div></div><div class="insight-body">${topEvent} packages lead demand. Wedding packages generate the highest revenue per event. Consider seasonal bundling to increase conversion rates.</div></div>
-    <div class="insight-card" style="border-left-color:var(--gold)"><div class="insight-header"><span class="insight-icon"><span class="material-symbols-rounded">trending_up</span></span><div class="insight-title">Demand Prediction</div></div><div class="insight-body">Expect 35–45% increase in bookings during March–May. Debut Royale availability should increase. Valentine's and graduation season spikes detected in the data.</div></div>
-    <div class="insight-card" style="border-left-color:#22c55e"><div class="insight-header"><span class="insight-icon"><span class="material-symbols-rounded">inventory_2</span></span><div class="insight-title">Inventory Optimization</div></div><div class="insight-body">${DB.inventory().filter(i=>i.status==='out').length>0?DB.inventory().filter(i=>i.status==='out').map(i=>i.name).join(', ')+' need restocking.':'All inventory adequately stocked.'} Low-stock: ${DB.inventory().filter(i=>i.status==='low').map(i=>i.name).join(', ')||'None'}.</div></div>
-    <div class="insight-card" style="border-left-color:#3b82f6"><div class="insight-header"><span class="insight-icon"><span class="material-symbols-rounded">payments</span></span><div class="insight-title">Revenue Trends</div></div><div class="insight-body">Revenue grew 8% MoM. Confirmed bookings represent ${formatPesoHtml(rev)} paid. Consider dynamic pricing for peak weekends to maximize yield.</div></div>
-  </div>
-  <div class="charts-grid">
-    <div class="chart-card"><div class="chart-title">Booking Forecast (Next 6 Months)</div><div class="chart-wrap"><canvas id="chart-forecast"></canvas></div></div>
-    <div class="chart-card"><div class="chart-title">Top Rented Items</div><div class="chart-wrap"><canvas id="chart-top-rent"></canvas></div></div>
-  </div>`;
-}
-
-function adminInsightsRedirect(){
-  return adminNav('ai');
-}
-function generateReport(name,format){showToast('success',`Generating ${name} as ${format}...`);setTimeout(()=>showToast('success',`${name} (${format}) ready for download!`),1500);addActivity('description',`${name} exported as ${format}`);}
-
-function adminSettings(){
-  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-
-  return `<div class="page-header">
-    <h1>Settings</h1>
-    <p>System configuration and preferences</p>
-  </div>
-
-  <div class="settings-section">
-    <h3><span class="material-symbols-rounded">storefront</span> Shop Information</h3>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
-      <div class="form-group">
-        <label class="form-label">Shop Name</label>
-        <input class="form-input" id="as-name" type="text" placeholder="Name">
-      </div>
-
-      <div class="form-group">
-        <label class="form-label">Contact Email</label>
-        <input class="form-input" id="as-email" type="email" placeholder="Contact email">
-      </div>
-
-      <div class="form-group">
-        <label class="form-label">Phone</label>
-        <input
-          class="form-input"
-          id="as-phone"
-          type="text"
-          placeholder="09"
-          inputmode="numeric"
-          maxlength="11"
-          oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,11)"
-        >
-      </div>
-
-      <div class="form-group">
-        <label class="form-label">Address</label>
-        <input class="form-input" placeholder="Shop address" id="as-address">
-      </div>
-    </div>
-
-    <button class="btn btn-primary btn-sm" onclick="saveAdminShopSettings()">Save Changes</button>
-  </div>
-
-  <div class="settings-section">
-    <h3>Appearance / Theme</h3>
-    <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">Choose your preferred display mode</p>
-    <div style="display:flex;gap:14px;max-width:340px">
-      <div class="theme-option ${!isDark ? 'active' : ''}" data-theme-option="light" onclick="setTheme('light')">
-        <div class="theme-preview theme-preview-light"></div>
-        <span style="font-size:13px;font-weight:500">Light Mode</span>
-      </div>
-
-      <div class="theme-option ${isDark ? 'active' : ''}" data-theme-option="dark" onclick="setTheme('dark')">
-        <div class="theme-preview theme-preview-dark"></div>
-        <span style="font-size:13px;font-weight:500">Dark Mode</span>
-      </div>
-    </div>
-  </div>
-
-  <div class="settings-section">
-    <h3><span class="material-symbols-rounded">shield_lock</span> Security</h3>
-    <div style="max-width:100%">
-      <div style="max-width:360px">
-        <div class="form-group">
-          <label class="form-label">Current Password</label>
-          <div class="password-wrap">
-            <input class="form-input" type="password" id="as-oldpw" placeholder="••••••••">
-            <button type="button" class="eye-btn" onclick="togglePassword('as-oldpw', this)" aria-label="Show password"><span class="material-symbols-rounded eye-icon">visibility</span></button>
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label">New Password</label>
-          <div class="password-wrap">
-            <input class="form-input" type="password" id="as-newpw" placeholder="••••••••">
-            <button type="button" class="eye-btn" onclick="togglePassword('as-newpw', this)" aria-label="Show password"><span class="material-symbols-rounded eye-icon">visibility</span></button>
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label">Confirm New Password</label>
-          <div class="password-wrap">
-            <input class="form-input" type="password" id="as-conpw" placeholder="••••••••">
-            <button type="button" class="eye-btn" onclick="togglePassword('as-conpw', this)" aria-label="Show password"><span class="material-symbols-rounded eye-icon">visibility</span></button>
-          </div>
-        </div>
-
-        <button class="btn btn-primary btn-sm" onclick="changeAdminPassword()">Update Password</button>
-      </div>
-
-      <div class="card" style="margin-top:20px;">
-        <div class="section-header">
-          <h3>Activity Log</h3>
-          <button class="btn btn-outline btn-sm" onclick="loadAdminLogs()">Refresh</button>
-        </div>
-
-        <div style="overflow:auto">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Admin</th>
-                <th>Module</th>
-                <th>Action</th>
-                <th>Target</th>
-                <th>Details</th>
-              </tr>
-            </thead>
-            <tbody id="admin-logs-tbody">
-              <tr><td colspan="6">Loading activity logs...</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  </div>`;
-}
-
-
-  
-          
 // -- UI HELPERS ------------------------------------------------
 const customerDialogFocusReturn = new WeakMap();
 const customerDialogStack = [];
@@ -3105,13 +1914,12 @@ function showToast(type, msg){
     clearTimeout(timer);
     timer = null;
     remaining = Math.max(0, remaining - (Date.now() - startedAt));
-    progress.style.animationPlayState = "paused";
+    progress.classList.add("is-paused");
   };
   const resume = () => {
     if (dismissed || timer) return;
     startedAt = Date.now();
-    progress.style.animationDuration = `${remaining}ms`;
-    progress.style.animationPlayState = "running";
+    progress.classList.remove("is-paused");
     timer = setTimeout(dismiss, remaining);
   };
   close.addEventListener("click", dismiss);
@@ -3119,15 +1927,14 @@ function showToast(type, msg){
   el.addEventListener("mouseleave", resume);
   el.addEventListener("focusin", pause);
   el.addEventListener("focusout", event => { if (!el.contains(event.relatedTarget)) resume(); });
-  progress.style.animationDuration = `${duration}ms`;
   resume();
 }
 function showFieldError(id,msg){
   const el=document.getElementById(id);
   if(!el){showToast('error',msg);return;}
-  el.style.borderColor='#ef4444';el.style.boxShadow='0 0 0 3px rgba(239,68,68,.12)';
+  el.classList.add('field-attention');
   showToast('error',msg);el.focus();
-  setTimeout(()=>{el.style.borderColor='';el.style.boxShadow='';},2000);
+  setTimeout(()=>el.classList.remove('field-attention'),2000);
 }
 let topbarPopoverSequence = 0;
 
@@ -3417,7 +2224,7 @@ document.addEventListener("click", (event) => {
   const id = Number(addInventoryBtn.dataset.inventoryId || 0);
   const cardEl = addInventoryBtn.closest("[data-inventory-card]");
 
-  if (currentUser === "customer") {
+  if (getLoggedInCustomer()) {
     addInventoryItemToCart(id, cardEl);
   } else {
     addGuestInventoryToCart(id, cardEl);
@@ -3495,7 +2302,7 @@ document.addEventListener("click", (event) => {
   }
 
   if (event.target.closest(".js-checkout-continue")) {
-    continueCheckoutWizard();
+    void continueCheckoutWizard();
     return;
   }
 
@@ -3505,9 +2312,59 @@ document.addEventListener("click", (event) => {
   }
 
   if (event.target.closest(".js-checkout-edit-profile")) {
-    custNav("settings");
+    custNav("profile");
     return;
   }
+
+  if (event.target.closest(".js-edit-custom-package")) {
+    const configuration = window.customPackageBuilderConfiguration;
+    window.customPackageCheckoutResumeDetails = {
+      endDate: document.getElementById("cco-end-date")?.value || "",
+      time: document.getElementById("cco-start-time")?.value || "",
+      address: document.getElementById("cco-venue-address")?.value || ""
+    };
+    window.aiCheckoutDraft = null;
+    custNav("budget");
+    switchCustomerAiTab("builder");
+    if (configuration && typeof window.renderCustomPackageConfigurationWorkspace === "function") {
+      window.renderCustomPackageConfigurationWorkspace(configuration);
+    }
+    return;
+  }
+
+  if (event.target.closest(".js-change-shop-fulfillment")) {
+    setCombinedShopFulfillmentLinked(false);
+    document.getElementById("sale-independent-fulfillment")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return;
+  }
+
+  if (event.target.closest(".js-use-event-date")) {
+    useEventDateForShopFulfillment();
+    return;
+  }
+
+  const checkoutDateTrigger = event.target.closest(".js-checkout-date-trigger");
+  if (checkoutDateTrigger) {
+    openCheckoutDatePopover(checkoutDateTrigger.dataset.dateInput || "");
+    return;
+  }
+
+  if (event.target.closest(".js-checkout-calendar-prev")) { changeCheckoutDatePopoverMonth(-1); return; }
+  if (event.target.closest(".js-checkout-calendar-next")) { changeCheckoutDatePopoverMonth(1); return; }
+  if (event.target.closest(".js-checkout-calendar-today")) {
+    selectCheckoutDatePopoverValue(typeof getTodayLocalDateString === "function" ? getTodayLocalDateString() : "");
+    return;
+  }
+  if (event.target.closest(".js-checkout-calendar-clear")) { selectCheckoutDatePopoverValue(""); return; }
+  const checkoutCalendarDay = event.target.closest(".checkout-calendar-day[data-date-value]");
+  if (checkoutCalendarDay) { selectCheckoutDatePopoverValue(checkoutCalendarDay.dataset.dateValue || ""); return; }
+  if (event.target.id === "checkout-date-popover-layer") { closeCheckoutDatePopover(); return; }
+
+  const customerTimeTrigger = event.target.closest(".js-customer-time-trigger");
+  if (customerTimeTrigger) { openCustomerTimePopover(customerTimeTrigger); return; }
+  const customerTimeOption = event.target.closest(".customer-time-option[data-time-value]");
+  if (customerTimeOption) { selectCustomerTimeValue(customerTimeOption.dataset.timeValue || ""); return; }
+  if (event.target.id === "customer-time-popover-layer") { closeCustomerTimePopover(); return; }
 
   const prevBtn = event.target.closest(".js-customer-calendar-prev");
   if (prevBtn) {
@@ -3685,10 +2542,37 @@ document.addEventListener("click", (event) => {
   }
 });
 
+document.addEventListener("keydown", event => {
+  const calendarLayer = document.getElementById("checkout-date-popover-layer");
+  const timeLayer = document.getElementById("customer-time-popover-layer");
+  if (event.key === "Escape" && calendarLayer) {
+    closeCheckoutDatePopover();
+    return;
+  }
+  if (event.key === "Escape" && timeLayer) { closeCustomerTimePopover(); return; }
+  const activeDay = event.target.closest?.(".checkout-calendar-day");
+  const dayOffset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+  if (calendarLayer && activeDay && dayOffset) {
+    const days = Array.from(calendarLayer.querySelectorAll(".checkout-calendar-day"));
+    let nextIndex = days.indexOf(activeDay) + dayOffset;
+    while (days[nextIndex]?.disabled) nextIndex += Math.sign(dayOffset);
+    const next = days[nextIndex];
+    if (next) { event.preventDefault(); next.focus(); }
+  }
+  const activeTime = event.target.closest?.(".customer-time-option");
+  if (timeLayer && activeTime && ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+    const options = Array.from(timeLayer.querySelectorAll(".customer-time-option"));
+    const index = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1 : options.indexOf(activeTime) + (event.key === "ArrowUp" ? -1 : 1);
+    const next = options[index]; if (next) { event.preventDefault(); next.focus(); next.scrollIntoView({ block: "nearest" }); }
+  }
+});
+
 const CHECKOUT_ATTEMPT_FIELD_SELECTOR = [
   "#cco-date",
   "#cco-end-date",
   "#cco-start-time",
+  "#cco-start-time-slot",
+  "#cco-start-time-custom",
   "#cco-event-type",
   "#cco-venue-address",
   "#cco-catering-guests",
@@ -3696,7 +2580,13 @@ const CHECKOUT_ATTEMPT_FIELD_SELECTOR = [
   "#sale-fulfillment",
   "#sale-pickup-date",
   "#sale-pickup-time",
+  "#sale-pickup-time-slot",
+  "#sale-pickup-time-custom",
+  "#sale-link-event-fulfillment",
+  'input[name="sale-fulfillment-method"]',
   "#sale-contact-phone",
+  "#cco-phone",
+  "#cco-alternate-contact-phone",
   "#sale-address",
   "#sale-notes",
   "#cco-agree-terms",
@@ -3721,6 +2611,8 @@ document.addEventListener("input", (event) => {
   }
 
   if (event.target.closest(".party-checkout-page")) {
+    captureCheckoutEventTimeInput(event.target);
+    captureCheckoutShopFulfillmentInput(event.target);
     clearCheckoutFieldError(event.target);
     if (event.target.id === "cco-event-type") checkoutWizardState.eventType = event.target.value;
     if (event.target.matches(CHECKOUT_ATTEMPT_FIELD_SELECTOR)) markCheckoutAttemptForReview();
@@ -3729,10 +2621,30 @@ document.addEventListener("input", (event) => {
 });
 
 document.addEventListener("change", (event) => {
+  if (event.target.matches("#cco-date, #cco-start-time, #cco-start-time-slot, #cco-start-time-custom, #cco-venue-address")) {
+    captureCheckoutEventTimeInput(event.target);
+    captureCheckoutShopFulfillmentInput(event.target);
+  }
+
   if (event.target.matches('input[name="checkout-booking-payment-plan"]')) {
     setSelectedBookingPaymentPlan(event.target.value);
     syncCustomerCheckoutPaymentState();
     return;
+  }
+
+  if (event.target.matches('input[name="sale-fulfillment-method"]')) {
+    const state = getCheckoutShopFulfillmentState();
+    state.method = event.target.value === "delivery" ? "delivery" : "pickup";
+    state.addressTouched = false;
+    updateSaleFulfillmentFields();
+  }
+
+  if (event.target.id === "sale-link-event-fulfillment") {
+    setCombinedShopFulfillmentLinked(event.target.checked);
+  }
+
+  if (event.target.matches("#sale-pickup-date, #sale-pickup-time-slot, #sale-pickup-time-custom, #sale-contact-phone, #sale-address, #sale-notes")) {
+    captureCheckoutShopFulfillmentInput(event.target);
   }
 
   if (event.target.closest("#sale-fulfillment")) {
@@ -3787,7 +2699,9 @@ function getCustomAlertType(title = "") {
   return "info";
 }
 
-function showCustomAlert(message, title = "Notice", allowHtml = false, extraClass = "") {
+let customAlertAfterClose = null;
+
+function showCustomAlert(message, title = "Notice", allowHtml = false, extraClass = "", onClose = null) {
   const alertEl = document.getElementById("custom-alert");
   const titleEl = document.getElementById("custom-alert-title");
   const msgEl = document.getElementById("custom-alert-message");
@@ -3796,6 +2710,7 @@ function showCustomAlert(message, title = "Notice", allowHtml = false, extraClas
   const iconEl = document.getElementById("custom-alert-icon");
 
   if (!alertEl || !titleEl || !msgEl) return;
+  customAlertAfterClose = typeof onClose === "function" ? onClose : null;
 
   alertEl.classList.remove(
     "customer-receipt-alert",
@@ -3859,6 +2774,9 @@ function closeCustomAlert() {
 
   delete alertEl.dataset.alertType;
   syncTransactionalChatbotVisibility();
+  const afterClose = customAlertAfterClose;
+  customAlertAfterClose = null;
+  if (afterClose) requestAnimationFrame(afterClose);
 }
 
 document.addEventListener("keydown", event => {
@@ -3922,577 +2840,215 @@ document.addEventListener("keydown", event => {
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
 });
 
-async function loadAdminShopSettings() {
-  try {
-    const response = await fetch("/api/shop-settings");
-    const data = await response.json();
-
-    if (!response.ok) {
-      showCustomAlert(data.message || "Failed to load shop settings.", "Error");
-      return;
-    }
-
-    document.getElementById("as-name").value = data.shop_name || "";
-    document.getElementById("as-email").value = data.contact_email || "";
-    document.getElementById("as-phone").value = data.phone || "";
-    document.getElementById("as-address").value = data.address || "";
-  } catch (error) {
-    console.error("Load admin settings error:", error);
-    showCustomAlert("Something went wrong while loading shop settings.", "Error");
-  }
-}
-
-async function saveAdminShopSettings() {
-  const shop_name = document.getElementById("as-name")?.value.trim();
-  const contact_email = document.getElementById("as-email")?.value.trim();
-  const phone = document.getElementById("as-phone")?.value.trim();
-  const address = document.getElementById("as-address")?.value.trim();
-
-  if (!shop_name || !contact_email) {
-    showCustomAlert("Shop name and contact email are required.", "Missing Fields");
-    return;
-  }
-
-  try {
-    const response = await fetch("/api/shop-settings", {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        shop_name,
-        contact_email,
-        phone,
-        address
-      })
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      showCustomAlert(data.message || "Failed to update shop settings.", "Error");
-      return;
-    }
-
-    showCustomAlert("Shop settings updated successfully.", "Success");
-    loadAdminShopSettings();
-  } catch (error) {
-    console.error("Admin settings error:", error);
-    showCustomAlert("Something went wrong while updating shop settings.", "Error");
-  }
-}
-
-let dashboardRevenueChartInstance = null;
-
-function renderDashboardRevenueChart(monthlyRevenue){
-  const ctx = document.getElementById("chart-dashboard-revenue");
-  if (!ctx) return;
-
-  if (dashboardRevenueChartInstance) {
-    dashboardRevenueChartInstance.destroy();
-    dashboardRevenueChartInstance = null;
-  }
-
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth(); // 0-based
-
-  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-  const monthlyMap = {};
-  (Array.isArray(monthlyRevenue) ? monthlyRevenue : []).forEach(row => {
-    const label = String(row.month_label || '').trim();
-    monthlyMap[label] = Number(row.revenue || 0);
-  });
-
-  const labels = [];
-  const values = [];
-
-  for (let m = 0; m <= currentMonth; m++) {
-    const label = `${monthNames[m]} ${currentYear}`;
-    labels.push(label);
-    values.push(monthlyMap[label] || 0);
-  }
-
-  dashboardRevenueChartInstance = new Chart(ctx, {
-    type: "line",
-    data: {
-      labels,
-      datasets: [{
-        label: "Revenue (\u20B1)",
-        data: values,
-        borderColor: PINK,
-        backgroundColor: PINK_A,
-        tension: 0.4,
-        fill: true,
-        pointBackgroundColor: PINK,
-        pointRadius: 5,
-        pointHoverRadius: 6
-      }]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {
-        legend: { display: false }
-      },
-      scales: {
-        y: {
-          beginAtZero: true,
-          ticks: {
-            callback: v => "\u20B1" + Number(v).toLocaleString()
-          },
-          grid: { color: "rgba(0,0,0,.04)" }
-        },
-        x: {
-          grid: { display: false }
-        }
-      }
-    }
-  });
-}
-
-let bookingStatusChartInstance = null;
-
-async function loadAdminDashboard() {
-  try {
-    const [dashboardRes, bookingsRes, inventoryRes] = await Promise.all([
-      fetch("/api/admin-dashboard"),
-      fetch("/api/bookings"),
-      fetch("/api/inventory")
-    ]);
-
-    const dashboardData = await dashboardRes.json();
-    const bookingsData = await bookingsRes.json();
-    const inventoryData = await inventoryRes.json();
-
-    if (!dashboardRes.ok) {
-      showCustomAlert(dashboardData.message || dashboardData.error || "Failed to load dashboard.", "Error");
-      return;
-    }
-
-    if (!bookingsRes.ok) {
-      showCustomAlert(bookingsData.message || bookingsData.error || "Failed to load bookings.", "Error");
-      return;
-    }
-
-    if (!inventoryRes.ok) {
-      showCustomAlert(inventoryData.message || inventoryData.error || "Failed to load inventory.", "Error");
-      return;
-    }
-
-    const bookings = Array.isArray(bookingsData) ? bookingsData : [];
-    const inventory = Array.isArray(inventoryData) ? inventoryData : [];
-
-    const lowStockCount = inventory.filter(item => {
-      const qty = Number(item.quantity ?? item.qty ?? 0);
-      return qty > 0 && qty < 10;
-    }).length;
-
-   const dsBookings = document.getElementById("ds-bookings");
-const dsRevenue = document.getElementById("ds-revenue");
-const dsBookingsMonth = document.getElementById("ds-month-bookings");
-const dsInventory = document.getElementById("ds-inventory");
-const dsCompleted = document.getElementById("ds-completed");
-const dsInventoryNote = document.getElementById("ds-inventory-note");
-
-const now = new Date();
-
-const bookingsThisMonth = bookings.filter(b => {
-  const d = new Date(b.event_date || b.date || b.created_at);
-  return !isNaN(d) &&
-    d.getMonth() === now.getMonth() &&
-    d.getFullYear() === now.getFullYear();
-}).length;
-
-const completedCount = bookings.filter(
-  b => String(b.status || "").toLowerCase() === "completed"
-).length;
-
-if (dsBookings) dsBookings.textContent = dashboardData.totalBookings ?? 0;
-if (dsRevenue) dsRevenue.textContent = formatPesoText(Number(dashboardData.totalRevenue || 0));
-if (dsBookingsMonth) dsBookingsMonth.textContent = bookingsThisMonth;
-if (dsInventory) dsInventory.textContent = dashboardData.totalInventory ?? 0;
-if (dsCompleted) dsCompleted.textContent = completedCount;
-
-       if (dsInventoryNote) {
-      dsInventoryNote.textContent = lowStockCount > 0 ? `${lowStockCount} low stock` : `No low stock`;
-      dsInventoryNote.style.color = lowStockCount > 0 ? "#dc2626" : "#16a34a";
-    }
-
-    const recentBody = document.getElementById("ds-recent-bookings");
-    if (recentBody) {
-      const recentBookings = (dashboardData.recentBookings || []).slice(0, 5);
-
-      if (!recentBookings.length) {
-        recentBody.innerHTML = `
-          <tr>
-            <td colspan="6" style="text-align:center;color:var(--muted);padding:24px">
-              No bookings yet
-            </td>
-          </tr>
-        `;
-      } else {
-        recentBody.innerHTML = recentBookings.map(b => {
-          const rawStatus = String(b.status || "").toLowerCase();
-          const statusClass =
-            rawStatus === "confirmed" ? "success" :
-            rawStatus === "pending" ? "warning" :
-            rawStatus === "completed" ? "info" :
-            rawStatus === "cancelled" ? "danger" : "";
-
-         const bookingId = b.booking_code || `BK-${b.id}`;
-
-return `
-  <tr class="dashboard-row-clickable" onclick="openBookingFromDashboard('${bookingId}')" title="Open booking">
-    <td>${bookingId}</td>
-              <td>${bookingId}</td>
-              <td>${escHtml(b.customer_name || "-")}</td>
-              <td><span class="status-pill" style="background:#fce7f3;color:#db2777">${escHtml(b.event_type || "-")}</span></td>
-              <td>${formatDashboardDate(b.event_date)}</td>
-              <td style="font-weight:700;color:#db2777">${formatPesoHtml(Number(b.amount || 0))}</td>
-              <td><span class="status ${statusClass}">${escHtml(rawStatus || "-")}</span></td>
-            </tr>
-          `;
-        }).join("");
-      }
-    }
-
-    renderDashboardRevenueChart(dashboardData.monthlyRevenue || []);
-    renderBookingStatusChart(bookings);
-
-  } catch (error) {
-    console.error("Admin dashboard load error:", error);
-    showCustomAlert("Something went wrong while loading the dashboard.", "Error");
-  }
-}
-
-function resetBookingFilters() {
-  adminBookingState.selectedDate = "";
-  adminBookingState.selectedMonth = "";
-
-  const searchInput = document.getElementById("bk-search");
-  const statusFilter = document.getElementById("bk-status-filter");
-  const eventFilter = document.getElementById("bk-event-filter");
-
-  if (searchInput) searchInput.value = "";
-  if (statusFilter) statusFilter.value = "";
-  if (eventFilter) eventFilter.value = "";
-
-  filterBookings("");
-
-  const wrap = document.getElementById("calendar-booking-details");
-  const content = document.getElementById("selected-date-content");
-  if (wrap) wrap.style.display = "none";
-  if (content) content.innerHTML = "";
-
-  renderBookingCalendar();
-}
-
-function formatDashboardDate(dateStr) {
-  if (!dateStr) return "-";
-  const d = parseLocalDate(dateStr);
-  if (!(d instanceof Date) || isNaN(d)) return dateStr;
-  return d.toLocaleDateString("en-CA");
-}
-
-function openBookingFromDashboard(bookingId) {
-  adminNav('bookings');
-  setTimeout(() => {
-    const searchInput = document.getElementById('bk-search');
-    if (searchInput) {
-      searchInput.value = bookingId;
-      if (typeof filterBookings === 'function') {
-        filterBookings(String(bookingId));
-      }
-    }
-  }, 100);
-}
-
-function renderBookingStatusChart(bookings) {
-  const canvas = document.getElementById("bookingStatusChart");
-  if (!canvas || typeof Chart === "undefined") return;
-
-  const counts = {
-    confirmed: 0,
-    pending: 0,
-    completed: 0,
-    cancelled: 0
-  };
-
-  bookings.forEach(b => {
-    const s = String(b.status || "").toLowerCase();
-    if (counts[s] !== undefined) counts[s]++;
-  });
-
-  if (bookingStatusChartInstance) {
-    bookingStatusChartInstance.destroy();
-  }
-
-  bookingStatusChartInstance = new Chart(canvas, {
-    type: "doughnut",
-    data: {
-      labels: ["Confirmed", "Pending", "Completed", "Cancelled"],
-      datasets: [{
-        data: [
-          counts.confirmed,
-          counts.pending,
-          counts.completed,
-          counts.cancelled
-        ],
-        backgroundColor: [
-          "#22c55e",
-          "#f59e0b",
-          "#3b82f6",
-          "#ef4444"
-        ],
-        borderWidth: 0
-      }]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      cutout: "58%",
-      onClick: function(evt, elements) {
-        if (!elements.length) return;
-
-        const index = elements[0].index;
-        const label = this.data.labels[index]?.toLowerCase();
-
-        adminNav('bookings');
-
-        setTimeout(() => {
-          const statusFilter = document.getElementById('bk-status-filter');
-          if (statusFilter) {
-            statusFilter.value = label;
-            if (typeof filterBookings === 'function') {
-              const searchInput = document.getElementById('bk-search');
-              filterBookings(searchInput ? searchInput.value : '');
-            }
-          }
-        }, 100);
-      },
-      plugins: {
-        legend: {
-          position: "bottom",
-          labels: {
-            boxWidth: 18,
-            padding: 16
-          }
-        }
-      }
-    }
-  });
-}
-
-
-let currentEditInventoryId = null;
-
-function editInventoryItem(id) {
-  const item = adminInventoryState.items.find(i => Number(i.id) === Number(id));
-  if (!item) return;
-
-  currentEditInventoryId = Number(id);
-
-  document.getElementById("es-item-name").value = item.item_name || "";
-  document.getElementById("es-qty").value = Number(item.quantity || 0);
-  document.getElementById("es-price").value = Number(item.price || 0);
-  document.getElementById("es-price-unit").value = item.price_unit || "per rental";
-  if (document.getElementById("es-category")) {
-    document.getElementById("es-category").value = item.category || "Decoration";
-  }
-  if (document.getElementById("es-image")) {
-    document.getElementById("es-image").value = "";
-  }
-
-  const previewWrap = document.getElementById("es-image-preview-wrap");
-  const previewImg = document.getElementById("es-image-preview");
-  if (previewWrap) previewWrap.style.display = "none";
-  if (previewImg) previewImg.src = "";
-
-  setImageBox({
-    currentWrapId: "es-current-image-wrap",
-    currentImgId: "es-current-image",
-    removeCheckId: "es-remove-image",
-    imageUrl: item.image || ""
-  });
-
-  openModal("modal-edit-stock");
-}
-
-async function saveInventoryStock() {
-  if (currentEditInventoryId === null) return;
-
-  const item_name = document.getElementById("es-item-name")?.value.trim();
-  const quantity = parseInt(document.getElementById("es-qty")?.value, 10);
-  const price = parseFloat(document.getElementById("es-price")?.value);
-  const price_unit = document.getElementById("es-price-unit")?.value || "per rental";
-  const category = document.getElementById("es-category")?.value || "Decoration";
-  const imageFile = document.getElementById("es-image")?.files?.[0];
-  const removeImage = document.getElementById("es-remove-image")?.checked ? "1" : "0";
-
-  if (!item_name) {
-    showToast("error", "Item name is required.");
-    return;
-  }
-
-  if (Number.isNaN(quantity) || quantity < 0) {
-    showToast("error", "Enter a valid quantity.");
-    return;
-  }
-
-  if (Number.isNaN(price) || price < 0) {
-    showToast("error", "Enter a valid price.");
-    return;
-  }
-
-  try {
-    const loggedInUser = getLoggedInUser();
-
-    const formData = new FormData();
-    formData.append("item_name", item_name);
-    formData.append("category", category);
-    formData.append("quantity", quantity);
-    formData.append("price", price);
-    formData.append("price_unit", price_unit);
-    formData.append("remove_image", removeImage);
-    formData.append("admin_id", loggedInUser?.id || "");
-    formData.append("admin_name", loggedInUser?.full_name || "Admin");
-
-    if (imageFile) {
-      formData.append("image", imageFile);
-    }
-
-    const response = await fetch(`/api/inventory/${currentEditInventoryId}`, {
-      method: "PUT",
-      body: formData
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      showToast("error", data.message || data.error || "Failed to update item.");
-      return;
-    }
-
-    closeModal("modal-edit-stock");
-    currentEditInventoryId = null;
-    await loadAdminInventory();
-    showToast("success", `${item_name} updated successfully.`);
-  } catch (error) {
-    console.error("Edit inventory error:", error);
-    showToast("error", "Unable to connect to the server.");
-  }
-}
-
-function changeEditQty(change) {
-  const input = document.getElementById("es-qty");
-  if (!input) return;
-
-  const current = parseInt(input.value, 10) || 0;
-  const next = Math.max(0, current + change);
-  input.value = next;
-}
-
-let currentDeleteInventoryId = null;
-
-function deleteInventoryItem(id) {
-  const item = adminInventoryState.items.find(i => Number(i.id) === Number(id));
-  if (!item) return;
-
-  currentDeleteInventoryId = Number(id);
-
-  const text = document.getElementById("delete-inv-text");
-  if (text) {
-    text.textContent = `Are you sure you want to delete "${item.item_name}"?`;
-  }
-
-  openModal("modal-delete-inventory");
-}
-
-async function confirmDeleteInventory() {
-  if (currentDeleteInventoryId === null) return;
-
-  try {
-    const loggedInUser = getLoggedInUser();
-
-    const response = await fetch(`/api/inventory/${currentDeleteInventoryId}`, {
-      method: "DELETE",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        admin_id: loggedInUser?.id || "",
-        admin_name: loggedInUser?.full_name || "Admin"
-      })
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      showToast("error", data.message || data.error || "Failed to delete item.");
-      return;
-    }
-
-    closeModal("modal-delete-inventory");
-    closeModal("modal-edit-stock");
-    currentDeleteInventoryId = null;
-    currentEditInventoryId = null;
-
-    await loadAdminInventory();
-    showToast("success", "Item deleted successfully.");
-  } catch (error) {
-    console.error("Delete inventory error:", error);
-    showToast("error", "Unable to connect to the server.");
-  }
-}
-
 let customMessageState = {
-  admin: [],
   customer: [],
   activeRequest: null,
-  activeRole: ""
+  activeRole: "customer"
 };
+
+let customerCustomRequestTargetId = 0;
+let customRequestMessageSendPromise = null;
+let customerCustomRequestPreviewUrl = "";
+
+const CUSTOMER_CUSTOM_REQUEST_IMAGE_ACCEPT = "image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif";
 
 function getRequestStatusClass(status = "") {
   const s = String(status || "pending").toLowerCase();
   if (s === "approved") return "approved";
   if (s === "declined") return "declined";
-  if (s === "completed") return "completed";
   if (s === "reviewed") return "reviewed";
   return "pending";
 }
 
-function formatRequestTime(value) {
-  if (!value) return "";
-  const d = new Date(String(value).replace(" ", "T"));
-  if (Number.isNaN(d.getTime())) return value;
-  return d.toLocaleString();
+function parseCustomRequestDate(value) {
+  return PartyShopBusinessTime.parseInstant(value);
 }
 
-async function fetchCustomRequests(role) {
+function customRequestDateKey(value) {
+  return PartyShopBusinessTime.dateKey(value);
+}
+
+function formatCustomRequestShortTime(value) {
+  return PartyShopBusinessTime.formatShortTime(value);
+}
+
+function formatCustomRequestDateSeparator(value) {
+  return PartyShopBusinessTime.formatDateSeparator(value);
+}
+
+function safeCustomerUploadUrl(value) {
   try {
-    let url = "";
+    const url = new URL(String(value || ""), window.location.origin);
+    if (url.origin !== window.location.origin || !url.pathname.startsWith("/uploads/")) return "";
+    return `${url.pathname}${url.search}`;
+  } catch (error) {
+    return "";
+  }
+}
 
-    if (role === "admin") {
-      url = "/api/admin/custom-item-requests";
-    } else {
-      const user = getLoggedInUser();
-      if (!user?.id) return [];
-      url = `/api/custom-item-requests?customer_id=${encodeURIComponent(user.id)}`;
+function customerPartyShopSenderLabel(value) {
+  const name = String(value || "").trim();
+  const unusable = !name || name.includes("@") || /^(admin(istrator)?( user)?|owner|staff|system administrator|user|partyshop team)$/i.test(name);
+  return unusable ? "PartyShop Team" : `${name} — PartyShop Team`;
+}
+
+function cleanupCustomerCustomRequestAttachment() {
+  if (customerCustomRequestPreviewUrl) URL.revokeObjectURL(customerCustomRequestPreviewUrl);
+  customerCustomRequestPreviewUrl = "";
+  const input = document.getElementById("custom-chat-image");
+  if (input) input.value = "";
+  const preview = document.getElementById("customer-custom-request-attachment-preview");
+  if (preview) {
+    preview.hidden = true;
+    preview.innerHTML = "";
+  }
+}
+
+function previewCustomerCustomRequestAttachment(input) {
+  const file = input?.files?.[0];
+  if (customerCustomRequestPreviewUrl) URL.revokeObjectURL(customerCustomRequestPreviewUrl);
+  customerCustomRequestPreviewUrl = "";
+  if (!file) {
+    const emptyPreview = document.getElementById("customer-custom-request-attachment-preview");
+    if (emptyPreview) {
+      emptyPreview.hidden = true;
+      emptyPreview.innerHTML = "";
     }
+    return;
+  }
+  customerCustomRequestPreviewUrl = URL.createObjectURL(file);
+  const preview = document.getElementById("customer-custom-request-attachment-preview");
+  if (!preview) return;
+  preview.hidden = false;
+  preview.innerHTML = `<img src="${escHtml(customerCustomRequestPreviewUrl)}" alt="Selected image preview"><span><strong>${escHtml(file.name || "Selected image")}</strong><small>Ready to send</small></span><button type="button" class="customer-custom-request-preview-remove" data-csp-click="removeCustomerCustomRequestAttachment" aria-label="Remove selected image"><span class="material-symbols-rounded">close</span></button>`;
+}
 
-    const res = await fetch(url);
+function removeCustomerCustomRequestAttachment() {
+  cleanupCustomerCustomRequestAttachment();
+}
+
+function customerCustomRequestCode(request = {}) {
+  return `CR-${Number(request.id || 0)}`;
+}
+
+function custRequests() {
+  cleanupCustomerCustomRequestAttachment();
+  return `
+    <div class="customer-custom-requests-page" id="customer-custom-requests-page">
+      <div class="page-header customer-custom-requests-header">
+        <h1>My Custom Requests</h1>
+        <p>Review request details and continue your conversation with the PartyShop team.</p>
+      </div>
+      <div class="customer-custom-requests-layout">
+        <section class="customer-custom-request-list-card">
+          <div class="customer-section-heading"><div><h3>Requests</h3><p>Your latest activity appears first.</p></div></div>
+          <div id="customer-custom-request-list"><div class="custom-message-note">Loading requests...</div></div>
+        </section>
+        <section class="customer-custom-request-workspace" id="customer-custom-request-workspace">
+          <div class="customer-custom-request-placeholder"><span class="material-symbols-rounded">forum</span><strong>Select a Custom Request</strong><p>Open a request to review details and messages.</p></div>
+        </section>
+      </div>
+    </div>`;
+}
+
+function renderCustomerCustomRequestList() {
+  const list = document.getElementById("customer-custom-request-list");
+  if (!list) return;
+  const requests = customMessageState.customer || [];
+  if (!requests.length) {
+    list.innerHTML = `<div class="customer-custom-request-placeholder"><span class="material-symbols-rounded">inbox</span><strong>No Custom Requests yet</strong><p>Requests you send from the catalog will appear here.</p></div>`;
+    return;
+  }
+  list.innerHTML = requests.map(request => {
+    const id = Number(request.id || 0);
+    const active = id === Number(customerCustomRequestTargetId || 0);
+    return `<button type="button" class="customer-custom-request-list-item${active ? " is-active" : ""}" data-csp-click="openCustomRequestPanel" data-csp-arg-0="${id}" data-csp-arg-0-kind="number">
+      <span><strong>${escHtml(customerCustomRequestCode(request))}</strong><small>${escHtml(formatCustomRequestShortTime(request.last_message_at || request.created_at))}</small></span>
+      <b>${escHtml(request.item_name || request.request_type || "Custom Request")}</b>
+      <span><small>${escHtml(request.last_message || request.message || (request.reference_image ? "Sent an image" : "Open request"))}</small><em class="request-status request-status-${getRequestStatusClass(request.status)}">${escHtml(String(request.status || "pending").toLowerCase() === "reviewed" ? "In Review" : request.status || "pending")}</em></span>
+    </button>`;
+  }).join("");
+}
+
+function customerCustomRequestDetailItems(request = {}) {
+  return [
+    ["Request ID", customerCustomRequestCode(request)],
+    ["Requested Item / Service", request.item_name],
+    ["Description", request.message],
+    ["Request Type", request.request_type],
+    ["Event Type", request.event_type],
+    ["Event Date", request.event_date ? formatCustomerDate(request.event_date, { month: "long", day: "numeric", year: "numeric" }) : ""],
+    ["Status", String(request.status || "pending").toLowerCase() === "reviewed" ? "In Review" : request.status || "Pending"],
+    ["Created", request.created_at ? `${PartyShopBusinessTime.formatDate(request.created_at)} ${formatCustomRequestShortTime(request.created_at)}` : ""]
+  ].filter(([, value]) => String(value || "").trim());
+}
+
+function renderCustomerCustomRequestWorkspace(request = {}) {
+  const workspace = document.getElementById("customer-custom-request-workspace");
+  if (!workspace) return;
+  const details = customerCustomRequestDetailItems(request);
+  const item = request.item_name || request.request_type || request.event_type || "Custom Request";
+  const referenceImage = safeCustomerUploadUrl(request.reference_image);
+  workspace.innerHTML = `
+    <header class="customer-custom-request-workspace__header">
+      <div class="customer-custom-request-identity"><h2>PartyShop Team</h2><p>${escHtml(item)} · Custom Request ${escHtml(customerCustomRequestCode(request))}</p></div>
+      <div class="customer-custom-request-header-actions"><span class="request-status request-status-${getRequestStatusClass(request.status)}">${escHtml(String(request.status || "pending").toLowerCase() === "reviewed" ? "In Review" : request.status || "pending")}</span><button type="button" class="customer-custom-request-info-button" data-csp-click="openCustomerCustomRequestInfo" aria-controls="customer-custom-request-info" aria-expanded="false" aria-label="View request details"><span class="material-symbols-rounded">info</span></button></div>
+    </header>
+    <section class="customer-custom-request-section customer-custom-request-conversation">
+      <div class="custom-message-body" id="custom-message-body"><div class="custom-message-note">Loading conversation...</div></div>
+      <div id="customer-custom-request-attachment-preview" class="customer-custom-request-attachment-preview" hidden></div>
+      <div class="custom-message-actions customer-custom-request-composer"><label class="chat-image-btn" title="Attach image"><span class="material-symbols-rounded">image</span><span class="sr-only">Attach image</span><input type="file" id="custom-chat-image" accept="${CUSTOMER_CUSTOM_REQUEST_IMAGE_ACCEPT}" data-csp-change="previewCustomerCustomRequestAttachment" data-csp-arg-0="" data-csp-arg-0-kind="element" hidden></label><textarea id="custom-chat-input" class="form-input" rows="1" maxlength="2000" placeholder="Message PartyShop..." aria-label="Message PartyShop"></textarea><button type="button" class="custom-send-btn" id="customer-custom-request-send" data-csp-click="sendCustomChatMessage" aria-label="Send message"><span class="material-symbols-rounded">send</span></button></div>
+    </section>
+    <aside class="customer-custom-request-info" id="customer-custom-request-info" aria-hidden="true" aria-label="Request information"><div class="customer-custom-request-info__head"><div><span>Request Information</span><h3>${escHtml(customerCustomRequestCode(request))}</h3></div><button type="button" data-csp-click="closeCustomerCustomRequestInfo" aria-label="Close request information"><span class="material-symbols-rounded">close</span></button></div><div class="customer-custom-request-info__body">${details.map(([label, value]) => `<div><small>${escHtml(label)}</small><strong>${escHtml(value)}</strong></div>`).join("")}${referenceImage ? `<section><small>Reference Image</small><button type="button" class="customer-custom-request-info-image" data-csp-click="openReferenceImageViewer" data-csp-arg-0="${escHtml(referenceImage)}" data-csp-arg-0-kind="string"><img src="${escHtml(referenceImage)}" alt="Request reference image" loading="lazy"></button></section>` : ""}</div></aside>`;
+}
+
+function setCustomerCustomRequestInfo(open) {
+  const drawer = document.getElementById("customer-custom-request-info");
+  const trigger = document.querySelector(".customer-custom-request-info-button");
+  if (!drawer) return;
+  drawer.classList.toggle("is-open", open);
+  drawer.setAttribute("aria-hidden", String(!open));
+  trigger?.setAttribute("aria-expanded", String(open));
+  if (open) drawer.querySelector("button")?.focus();
+  else trigger?.focus();
+}
+
+function openCustomerCustomRequestInfo() {
+  setCustomerCustomRequestInfo(true);
+}
+
+function closeCustomerCustomRequestInfo() {
+  setCustomerCustomRequestInfo(false);
+}
+
+async function loadCustomerRequestsPage() {
+  await fetchCustomRequests();
+  renderCustomerCustomRequestList();
+  updateCustomerMessageBadge();
+  if (customerCustomRequestTargetId) {
+    await openCustomRequestPanel(customerCustomRequestTargetId);
+  }
+}
+
+async function fetchCustomRequests() {
+  try {
+    if (!getLoggedInCustomer()) return [];
+
+    const res = await fetch("/api/custom-item-requests/mine", {
+      credentials: "same-origin"
+    });
     const data = await res.json();
 
     if (!res.ok) {
-      if (role === "customer" && handleCustomerUnauthorizedResponse(res)) return [];
+      if (handleCustomerUnauthorizedResponse(res)) return [];
       console.error("Custom request fetch failed:", data);
       return [];
     }
 
-    customMessageState[role] = Array.isArray(data) ? data : [];
-    return customMessageState[role];
+    customMessageState.customer =
+      Array.isArray(data) ? data : [];
+
+    return customMessageState.customer;
   } catch (error) {
     console.error("Custom request fetch error:", error);
     return [];
@@ -4500,35 +3056,32 @@ async function fetchCustomRequests(role) {
 }
 
 async function updateMessageBadges() {
-  const role = currentUser === "admin" ? "admin" : currentUser === "customer" ? "customer" : "";
-  if (!role) return;
+  if (!getLoggedInCustomer()) return;
 
-  const key = role === "admin" ? "a" : "c";
-  const requests = await fetchCustomRequests(role);
+  const requests = await fetchCustomRequests();
 
-  const count = requests.filter(req => {
-    const lastSender = String(req.last_sender_role || "").toLowerCase();
+  updateCustomerMessageBadge(requests);
+}
 
-    if (role === "admin") {
-      return lastSender === "customer";
-    }
+function updateCustomerMessageBadge(requests = customMessageState.customer || []) {
+  const count = requests.filter(req =>
+    Number(req.is_customer_unread || 0) === 1
+  ).length;
 
-    return lastSender === "staff";
-  }).length;
+  const badge = document.getElementById("message-badge-c");
 
-  const badge = document.getElementById(`message-badge-${key}`);
   if (badge) {
-    badge.textContent = count;
-    badge.style.display = count ? "block" : "none";
+    badge.textContent = count ? String(count) : "";
+    badge.hidden = !count;
   }
 }
 
-async function renderMessageDropdown(role) {
-  const key = role === "admin" ? "a" : "c";
-  const el = document.getElementById(`message-${key}`);
+async function renderMessageDropdown() {
+  const el = document.getElementById("message-c");
   if (!el) return;
 
-  const requests = await fetchCustomRequests(role);
+  const requests = await fetchCustomRequests();
+  updateCustomerMessageBadge(requests);
 
   if (!requests.length) {
     el.innerHTML = `
@@ -4547,21 +3100,17 @@ async function renderMessageDropdown(role) {
   el.innerHTML = `
     <div class="message-drop-head">
       <strong>Messages</strong>
-      <button type="button" class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); renderMessageDropdown('${role}')">Refresh</button>
     </div>
 
     <div class="message-drop-list customer-inner-scroll">
       ${requests.map(req => {
-        const lastSender = String(req.last_sender_role || "").toLowerCase();
-        const hasNew =
-          (role === "admin" && lastSender === "customer") ||
-          (role === "customer" && lastSender === "staff");
+        const hasNew = Number(req.is_customer_unread || 0) === 1;
 
         return `
           <button
             type="button"
             class="message-drop-item ${hasNew ? "has-new" : ""}"
-            onclick="openCustomRequestPanel('${role}', ${Number(req.id)})">
+            data-csp-click="openCustomRequestPanel" data-csp-arg-0="${Number(req.id)}" data-csp-arg-0-kind="string">
 
             <div class="message-drop-top">
               <strong>${escHtml(req.item_name || "Custom Request")}</strong>
@@ -4569,10 +3118,14 @@ async function renderMessageDropdown(role) {
             </div>
 
             <div class="message-drop-sub">
-              ${role === "admin" ? escHtml(req.customer_name || "Customer") : "Staff conversation"}
+              Staff conversation
             </div>
 
-            <p>${escHtml(req.last_message || req.message || "Open conversation")}</p>
+            <p>${escHtml(
+              req.last_message ||
+              req.message ||
+              "Open conversation"
+            )}</p>
           </button>
         `;
       }).join("")}
@@ -4581,32 +3134,50 @@ async function renderMessageDropdown(role) {
 }
 
 async function toggleMessageDrop(key) {
-  const el = document.getElementById(`message-${key}`);
+  if (key !== "c") return;
+
+  const el = document.getElementById("message-c");
   if (!el) return;
+
   const shouldOpen = !el.classList.contains("open");
+
   closeAllDrops();
   if (!shouldOpen) return;
+
   if (chatOpen) minimizeChatbot();
 
-  if (key === "c" && document.getElementById("cart-sidebar")?.classList.contains("open")) {
+  if (
+    document
+      .getElementById("cart-sidebar")
+      ?.classList.contains("open")
+  ) {
     closeCartPanel();
   }
+
   const requestSequence = topbarPopoverSequence;
 
-  const role = key === "a" ? "admin" : "customer";
-  await renderMessageDropdown(role);
+  await renderMessageDropdown();
 
-  if (requestSequence === topbarPopoverSequence) setTopbarPopoverState(el, true);
+  if (requestSequence === topbarPopoverSequence) {
+    setTopbarPopoverState(el, true);
+  }
 }
 
 function openReferenceImageViewer(imageUrl) {
-  if (!imageUrl) return;
+  const safeImageUrl = safeCustomerUploadUrl(imageUrl);
+  if (!safeImageUrl) {
+    showToast("error", "This image is unavailable.");
+    return;
+  }
 
   document.getElementById("reference-image-viewer")?.remove();
 
   const viewer = document.createElement("div");
   viewer.id = "reference-image-viewer";
   viewer.className = "reference-image-viewer";
+  viewer.setAttribute("role", "dialog");
+  viewer.setAttribute("aria-modal", "true");
+  viewer.setAttribute("aria-label", "Image attachment preview");
 
   viewer.innerHTML = `
     <div class="reference-image-box">
@@ -4614,145 +3185,110 @@ function openReferenceImageViewer(imageUrl) {
         <strong>Reference Image</strong>
 
         <div class="reference-image-actions">
-          <a href="${escHtml(imageUrl)}" download class="btn btn-outline btn-sm">
+          <a href="${escHtml(safeImageUrl)}" download class="btn btn-outline btn-sm">
             Download
           </a>
 
-          <button type="button" class="btn btn-ghost btn-sm" onclick="closeReferenceImageViewer()">
+          <button type="button" class="btn btn-ghost btn-sm" data-csp-click="closeReferenceImageViewer">
             <span class="material-symbols-rounded">close</span>
           </button>
         </div>
       </div>
 
-      <img src="${escHtml(imageUrl)}" alt="Reference image">
+      <img src="${escHtml(safeImageUrl)}" alt="Custom request image attachment">
     </div>
   `;
 
   document.body.appendChild(viewer);
+  viewer.querySelector("button")?.focus();
 }
 
 function closeReferenceImageViewer() {
   document.getElementById("reference-image-viewer")?.remove();
 }
 
-async function openCustomRequestPanel(role, requestId) {
-  const requests = customMessageState[role] || [];
-  const req = requests.find(r => Number(r.id) === Number(requestId));
-  if (!req) return;
+document.addEventListener("keydown", (event) => {
+  if (
+    event.target?.id === "custom-chat-input" &&
+    PartyShopMessageComposer.shouldSendOnEnter(event)
+  ) {
+    event.preventDefault();
+    void sendCustomChatMessage();
+    return;
+  }
+  if (event.key !== "Escape") return;
+  if (document.getElementById("reference-image-viewer")) {
+    event.preventDefault();
+    closeReferenceImageViewer();
+  } else if (document.getElementById("customer-custom-request-info")?.classList.contains("is-open")) {
+    event.preventDefault();
+    closeCustomerCustomRequestInfo();
+  }
+});
 
+async function openCustomRequestPanel(requestId) {
+  const numericId = Number(requestId || 0);
+  if (!numericId) return;
+  cleanupCustomerCustomRequestAttachment();
+  customerCustomRequestTargetId = numericId;
   closeAllDrops();
-
+  if (!document.getElementById("customer-custom-requests-page")) {
+    custNav("requests");
+    return;
+  }
+  let req = (customMessageState.customer || []).find(request => Number(request.id) === numericId);
+  if (!req) {
+    await fetchCustomRequests();
+    req = (customMessageState.customer || []).find(request => Number(request.id) === numericId);
+  }
+  if (!req) {
+    showToast("error", "Custom Request not found or unavailable.");
+    return;
+  }
   customMessageState.activeRequest = req;
-  customMessageState.activeRole = role;
-
-  document.querySelectorAll(".custom-message-panel").forEach(el => el.remove());
-
-  const panel = document.createElement("div");
-  panel.className = "custom-message-panel";
-  panel.id = "custom-message-panel";
-
-  panel.innerHTML = `
-    <div class="custom-message-head">
-      <div>
-        <strong>${escHtml(req.item_name || "Custom Request")}</strong>
-        <small>${role === "admin" ? escHtml(req.customer_name || "Customer") : "Staff conversation"}</small>
-      </div>
-
-      <button
-        type="button"
-        class="custom-message-close"
-        onclick="minimizeCustomRequestPanel()"
-        aria-label="Minimize conversation">
-        <span class="material-symbols-rounded">remove</span>
-      </button>
-
-      <button
-        type="button"
-        class="custom-message-close"
-        onclick="closeCustomRequestPanel()"
-        aria-label="Close conversation">
-        <span class="material-symbols-rounded">close</span>
-      </button>
-    </div>
-
-    <div class="custom-message-body" id="custom-message-body">
-      <div class="custom-message-note">Loading conversation...</div>
-    </div>
-
-    <div class="custom-message-actions chat-compose-row">
-      <label class="chat-image-btn" title="Attach image">
-        <span class="material-symbols-rounded">image</span>
-        <input type="file" id="custom-chat-image" accept="image/*" hidden>
-      </label>
-
-      <textarea
-        id="custom-chat-input"
-        class="form-input"
-        rows="2"
-        placeholder="Type a message..."></textarea>
-
-      <button type="button" class="btn btn-primary custom-send-btn" onclick="sendCustomChatMessage()">
-        Send
-      </button>
-    </div>
-  `;
-
-  document.body.appendChild(panel);
+  customMessageState.activeRole = "customer";
+  const markedViewed = await markCustomerCustomRequestViewed(req.id);
+  if (markedViewed) req.is_customer_unread = 0;
+  renderCustomerCustomRequestList();
+  updateCustomerMessageBadge();
+  renderCustomerCustomRequestWorkspace(req);
   await loadCustomChatMessages();
 }
 
+async function markCustomerCustomRequestViewed(requestId) {
+  try {
+    const response = await fetch(
+      `/api/custom-item-requests/${encodeURIComponent(requestId)}/viewed`,
+      {
+        method: "PATCH",
+        credentials: "same-origin"
+      }
+    );
+
+    if (!response.ok) {
+      if (handleCustomerUnauthorizedResponse(response)) return false;
+      console.error("Custom Request could not be marked as viewed.");
+      return false;
+    }
+
+    return true;
+  } catch (error) {
+    console.error("Custom Request viewed update failed:", error);
+    return false;
+  }
+}
+
 function closeCustomRequestPanel() {
-  document.getElementById("custom-message-panel")?.remove();
+  cleanupCustomerCustomRequestAttachment();
+  customerCustomRequestTargetId = 0;
+  customMessageState.activeRequest = null;
 }
 
 function minimizeCustomRequestPanel() {
-  document.getElementById("custom-message-panel")?.classList.toggle("is-minimized");
+  document.getElementById("customer-custom-request-workspace")?.scrollIntoView({ behavior: "smooth" });
 }
 
-async function sendCustomRequestReply() {
-  const req = customMessageState.activeRequest;
-  if (!req) return;
 
-  const status = document.getElementById("custom-message-status")?.value || "reviewed";
-  const staffReply = document.getElementById("custom-message-reply")?.value.trim() || "";
-
-  if (!staffReply) {
-    showToast("error", "Please type a reply first.");
-    return;
-  }
-
-  const admin = getLoggedInUser();
-
-  try {
-    const res = await fetch(`/api/custom-item-requests/${encodeURIComponent(req.id)}/reply`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        status,
-        staff_reply: staffReply,
-        reviewed_by: admin?.full_name || "Admin"
-      })
-    });
-
-    const data = await res.json();
-
-    if (!res.ok) {
-      showToast("error", data.message || data.error || "Failed to send reply.");
-      return;
-    }
-
-    showToast("success", "Reply sent to customer.");
-    closeCustomRequestPanel();
-
-    await renderMessageDropdown("admin");
-    await updateMessageBadges();
-  } catch (error) {
-    console.error("Reply error:", error);
-    showToast("error", "Unable to connect to the server.");
-  }
-}
 
 async function loadCustomChatMessages() {
   const req = customMessageState.activeRequest;
@@ -4793,49 +3329,65 @@ async function loadCustomChatMessages() {
       return;
     }
 
+    let previousDateKey = "";
     body.innerHTML = messages.map(msg => {
-      const mine =
-        (role === "admin" && msg.sender_role === "staff") ||
-        (role === "customer" && msg.sender_role === "customer");
-
-      return `
+      const mine = String(msg.sender_role || "").toLowerCase() === "customer";
+      const senderLabel = mine ? "" : customerPartyShopSenderLabel(msg.sender_name);
+      const imageUrl = safeCustomerUploadUrl(msg.image);
+      const messageDateKey = customRequestDateKey(msg.created_at);
+      const separator = messageDateKey && messageDateKey !== previousDateKey
+        ? `<div class="custom-message-date-separator"><span>${escHtml(formatCustomRequestDateSeparator(msg.created_at))}</span></div>`
+        : "";
+      previousDateKey = messageDateKey || previousDateKey;
+      return `${separator}
         <div class="custom-message-row ${mine ? "mine" : "theirs"}">
-          <div class="custom-message-bubble ${mine ? "staff" : "customer"}">
-            <strong>${mine ? "You" : escHtml(msg.sender_name || msg.sender_role)}</strong>
+          <div class="custom-message-bubble ${mine ? "customer" : "staff"}">
+            ${senderLabel ? `<strong>${escHtml(senderLabel)}</strong>` : ""}
 
             ${msg.message ? `<p>${escHtml(msg.message)}</p>` : ""}
 
             ${
-              msg.image
+              imageUrl
                 ? `
                   <button
                     type="button"
                     class="custom-message-image-link"
-                    onclick="openReferenceImageViewer('${escHtml(msg.image)}')">
-                    View reference image
+                    data-csp-click="openReferenceImageViewer" data-csp-arg-0="${escHtml(imageUrl)}" data-csp-arg-0-kind="string">
+                    <img src="${escHtml(imageUrl)}" alt="${mine ? "Your image attachment" : "PartyShop image attachment"}" loading="lazy">
                   </button>
                 `
                 : ""
             }
 
-            <small>${formatRequestTime(msg.created_at)}</small>
+            <small>${escHtml(formatCustomRequestShortTime(msg.created_at))}</small>
           </div>
         </div>
       `;
     }).join("");
 
-    body.scrollTop = body.scrollHeight;
+    scrollCustomerCustomRequestHistoryToBottom(body);
   } catch (error) {
     console.error("Load custom messages error:", error);
     body.innerHTML = `<div class="custom-message-note">Unable to connect to server.</div>`;
   }
 }
 
-async function sendCustomChatMessage() {
-  const req = customMessageState.activeRequest;
-  const role = customMessageState.activeRole;
+function scrollCustomerCustomRequestHistoryToBottom(history) {
+  if (!history) return;
+  const scrollHistory = () => {
+    history.scrollTop = history.scrollHeight;
+  };
+  requestAnimationFrame(scrollHistory);
+  history.querySelectorAll("img").forEach((image) => {
+    if (!image.complete) image.addEventListener("load", scrollHistory, { once: true });
+  });
+}
 
-  if (!req || !role) return;
+async function sendCustomChatMessage() {
+  if (customRequestMessageSendPromise) return customRequestMessageSendPromise;
+  const req = customMessageState.activeRequest;
+
+  if (!req) return;
 
   const input = document.getElementById("custom-chat-input");
   const imageInput = document.getElementById("custom-chat-image");
@@ -4848,41 +3400,69 @@ async function sendCustomChatMessage() {
     return;
   }
 
-  const user = getLoggedInUser();
+  if (!getLoggedInCustomer()) {
+    showToast("error", "Please log in first.");
+    return;
+  }
 
   const formData = new FormData();
-  formData.append("sender_role", role === "admin" ? "staff" : "customer");
-  formData.append("sender_id", user?.id || "");
-  formData.append("sender_name", user?.full_name || (role === "admin" ? "Staff" : "Customer"));
+
   formData.append("message", message);
 
   if (imageFile) {
     formData.append("image", imageFile);
   }
 
-  try {
-    const res = await fetch(`/api/custom-item-requests/${encodeURIComponent(req.id)}/messages`, {
-      method: "POST",
-      body: formData
-    });
+  const sendButton = document.getElementById("customer-custom-request-send");
+  if (sendButton) sendButton.disabled = true;
 
-    const data = await res.json();
+  customRequestMessageSendPromise = (async () => {
+    try {
+      const res = await fetch(
+        `/api/custom-item-requests/${encodeURIComponent(req.id)}/messages`,
+        {
+          method: "POST",
+          body: formData
+        }
+      );
 
-    if (!res.ok) {
-      if (role === "customer" && handleCustomerUnauthorizedResponse(res)) return;
-      showToast("error", data.message || data.error || "Failed to send message.");
-      return;
+      const data = await res.json();
+
+      if (!res.ok) {
+        if (handleCustomerUnauthorizedResponse(res)) {
+          return;
+        }
+
+        showToast(
+          "error",
+          data.message ||
+            data.error ||
+            "Failed to send message."
+        );
+        return;
+      }
+
+      if (input) input.value = "";
+      cleanupCustomerCustomRequestAttachment();
+
+      await loadCustomChatMessages();
+      await fetchCustomRequests();
+      renderCustomerCustomRequestList();
+      updateCustomerMessageBadge();
+    } catch (error) {
+      console.error("Send custom chat error:", error);
+
+      showToast(
+        "error",
+        "Unable to connect to server."
+      );
+    } finally {
+      customRequestMessageSendPromise = null;
+      if (sendButton) sendButton.disabled = false;
     }
+  })();
 
-    if (input) input.value = "";
-    if (imageInput) imageInput.value = "";
-
-    await loadCustomChatMessages();
-    await updateMessageBadges();
-  } catch (error) {
-    console.error("Send custom chat error:", error);
-    showToast("error", "Unable to connect to server.");
-  }
+  return customRequestMessageSendPromise;
 }
 
 function normalizeTimeValue(value = "") {
@@ -5050,10 +3630,16 @@ function toggleOtherEventInput(selectOrPrefix) {
   const otherId = select.dataset.otherInput || `${select.id}-other`;
   const otherInput = document.getElementById(otherId);
   const wrap = document.getElementById(`${otherId}-wrap`) || otherInput?.closest(".ai-other-event-field");
+  const label = document.querySelector(`label[for="${CSS.escape(otherId)}"]`);
   const show = select.value === "Others";
 
   if (wrap) wrap.classList.toggle("is-hidden", !show);
-  if (otherInput && !show) otherInput.value = "";
+  label?.classList.toggle("is-required", show);
+  if (otherInput) {
+    otherInput.setAttribute("aria-required", String(show));
+    if (!show) otherInput.value = "";
+  }
+  syncCustomerRequiredFields(wrap || label?.parentElement || document);
 }
 
 function setCustomerAiActionBusy(buttonId, isBusy, busyLabel = "Working...") {
@@ -5094,10 +3680,10 @@ function setImageBox({ currentWrapId, currentImgId, removeCheckId, imageUrl }) {
   if (wrap && img) {
     if (imageUrl) {
       img.src = imageUrl;
-      wrap.style.display = "block";
+      wrap.hidden = false;
     } else {
       img.src = "";
-      wrap.style.display = "none";
+      wrap.hidden = true;
     }
   }
 }
@@ -5113,15 +3699,15 @@ function previewSelectedImage(input, previewWrapId, previewImgId, removeCheckId,
 
   if (!file) {
     img.src = "";
-    wrap.style.display = "none";
+    wrap.hidden = true;
     return;
   }
 
   img.src = URL.createObjectURL(file);
-  wrap.style.display = "block";
+  wrap.hidden = false;
 
   if (removeCheck) removeCheck.checked = false;
-  if (currentWrap) currentWrap.style.display = "none";
+  if (currentWrap) currentWrap.hidden = true;
 }
 
 function clearSelectedImage(inputId, previewWrapId, previewImgId, currentWrapId, currentImgId, removeCheckId) {
@@ -5134,10 +3720,10 @@ function clearSelectedImage(inputId, previewWrapId, previewImgId, currentWrapId,
 
   if (input) input.value = "";
   if (previewImg) previewImg.src = "";
-  if (previewWrap) previewWrap.style.display = "none";
+  if (previewWrap) previewWrap.hidden = true;
 
   if (currentWrap && currentImg && currentImg.src) {
-    currentWrap.style.display = "block";
+    currentWrap.hidden = false;
   }
 
   if (removeCheck) removeCheck.checked = false;
@@ -5177,15 +3763,16 @@ function clearAddInventoryImageSelection() {
 
 
 function syncCustomerRequiredFields(root = document) {
-  root.querySelectorAll(".form-label.is-required").forEach(label => {
+  root.querySelectorAll("label.is-required, legend.is-required").forEach(label => {
     const field = label.htmlFor
       ? document.getElementById(label.htmlFor)
       : label.parentElement?.querySelector("input, select, textarea");
-    if (!field) return;
-    field.required = true;
-    field.setAttribute("aria-required", "true");
+    if (field && label.tagName === "LABEL") {
+      field.required = true;
+      field.setAttribute("aria-required", "true");
+    }
     if (!label.querySelector(".required-marker")) {
-      const markerHtml = `<span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span>`;
+      const markerHtml = `<span class="required-marker" data-auto-required-marker aria-hidden="true">*</span><span class="sr-only" data-auto-required-marker> required</span>`;
       let labelText = label.querySelector(".field-label-text, .field-label");
       if (labelText) {
         labelText.classList.add("field-label-text");
@@ -5204,6 +3791,7 @@ function syncCustomerRequiredFields(root = document) {
       }
     }
   });
+  root.querySelectorAll("label:not(.is-required) [data-auto-required-marker], legend:not(.is-required) [data-auto-required-marker]").forEach(marker => marker.remove());
 }
 
 // -- INIT ------------------------------------------------------

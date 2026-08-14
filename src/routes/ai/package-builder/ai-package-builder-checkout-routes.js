@@ -5,6 +5,7 @@ const {
   requireCustomer,
   saveCurrentSession
 } = require("../../../middleware/auth");
+const { normalizeServiceCategory } = require("../../../utils/shared/service-category");
 
 function createAiPackageBuilderCheckoutRoutes({
   aiPackageConfigurationLimiter,
@@ -28,12 +29,25 @@ function createAiPackageBuilderCheckoutRoutes({
     if (Number(req.body.configuration_version) !== Number(state.configurationVersion)) throw Object.assign(new Error("This configuration version is stale."), { statusCode: 409 });
     if (!state.completionStatus?.is_complete) throw Object.assign(new Error("Complete all required plan configuration before checkout."), { statusCode: 422 });
     const plan = purgeAiBuilderSessionPlans(req)[state.planId];
-    if (!plan || Number(plan.version) !== Number(state.planVersion)) throw Object.assign(new Error("The source AI plan is no longer current."), { statusCode: 409 });
+    if (!plan || Number(plan.version) !== Number(state.planVersion)) throw Object.assign(new Error("The source Custom Package is no longer current."), { statusCode: 409 });
+    const requestHasCatering = (plan.request.physicalRequirements || []).some(requirement => requirement.kind === "service" && requirement.key === "catering");
+    if (requestHasCatering && (!Number.isInteger(plan.request.cateringPax) || plan.request.cateringPax < 1)) throw Object.assign(new Error("Catering guest count is missing from this Custom Package. Review the Catering details in the Custom Package Builder before checkout."), { statusCode: 422 });
     const manifest = await loadAiBuilderConfigurationManifest(plan, state.planType);
     const freshValidation = validateTrustedAiConfiguration({ manifest, storedComponents: state.components, mode: "prepare" });
     if (!freshValidation.completionStatus.is_complete) throw Object.assign(new Error("The saved configuration changed. Review the affected components again."), { statusCode: 409 });
     if (Math.abs(Number(freshValidation.configuredTotal) - Number(state.completionStatus.configured_total || 0)) > 0.001) throw Object.assign(new Error("The configuration price changed. Review the updated total before continuing."), { statusCode: 409 });
-    const components = manifest.components.filter(component => !component.optional || freshValidation.components?.[component.key]?.selected === true).map(component => ({ key: component.key, kind: component.kind, id: component.id, package_id: component.package_id || null, name: component.name, quantity: Number(freshValidation.components?.[component.key]?.quantity || component.quantity || 1), included: Boolean(component.included), unit_price: Number(component.unit_price || 0), item_type: component.configuration?.item_type || "", configuration: freshValidation.components?.[component.key] || {} }));
+    const selectedManifestComponents = manifest.components.filter(component => !component.optional || freshValidation.components?.[component.key]?.selected === true);
+    const selectedCatering = selectedManifestComponents.filter(component => ["service", "package_service", "package_service_addon"].includes(component.kind) && normalizeServiceCategory(component.configuration?.category) === "Catering");
+    if (selectedCatering.length) {
+      const pax = Number(plan.request.cateringPax);
+      if (!Number.isInteger(pax) || pax < 1) throw Object.assign(new Error("Catering guest count is missing from this Custom Package. Review the Catering details in the Custom Package Builder before checkout."), { statusCode: 422 });
+      for (const component of selectedCatering) {
+        const min = Number(component.configuration?.min_pax || 0);
+        const max = Number(component.configuration?.max_pax || 0);
+        if ((min > 0 && pax < min) || (max > 0 && pax > max)) throw Object.assign(new Error(`${component.name} no longer supports the planned Catering guest count. Review Catering in the Custom Package Builder.`), { statusCode: 409 });
+      }
+    }
+    const components = selectedManifestComponents.map(component => ({ key: component.key, kind: component.kind, id: component.id, package_id: component.package_id || null, name: component.name, category: component.configuration?.category || "", quantity: Number(freshValidation.components?.[component.key]?.quantity || component.quantity || 1), included: Boolean(component.included), unit_price: Number(component.unit_price || 0), item_type: component.configuration?.item_type || "", configuration: freshValidation.components?.[component.key] || {} }));
     if (components.some(component => component.kind === "shop_item" && /decorations/i.test(component.name) && component.quantity !== 1)) throw Object.assign(new Error("Decorations must use the fixed quantity 1."), { statusCode: 409 });
     const booking = components.filter(component => ["package", "package_service", "package_service_addon", "package_item", "service", "rental"].includes(component.kind) || component.kind === "package_item_addon" && component.item_type !== "for_sale");
     const sales = components.filter(component => component.kind === "shop_item" || component.kind === "package_item_addon" && component.item_type === "for_sale");

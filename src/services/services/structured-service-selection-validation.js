@@ -1,4 +1,5 @@
 const path = require("path");
+const { evaluateServiceEventCompatibility } = require("./service-event-compatibility");
 
 function createStructuredServiceSelectionValidator({
   dbQuery,
@@ -31,6 +32,19 @@ function createStructuredServiceSelectionValidator({
     if (requiredIds.some(serviceId => !submittedIds.has(serviceId))) throw Object.assign(new Error("Complete the required package service configuration before continuing."), { statusCode: 400 });
   }
   if (!services.length) return { services: [], total: 0 };
+  const eventTypeRows = await dbQuery(
+    `SELECT service_id, event_type
+     FROM service_event_types
+     WHERE service_id IN (?)
+     ORDER BY service_id, event_type`,
+    [submittedServiceIds]
+  );
+  const eventTypesByService = new Map();
+  for (const row of eventTypeRows || []) {
+    const serviceId = Number(row.service_id);
+    if (!eventTypesByService.has(serviceId)) eventTypesByService.set(serviceId, []);
+    eventTypesByService.get(serviceId).push(String(row.event_type || "").trim());
+  }
   const trusted = [];
   let total = 0;
   for (const submitted of services) {
@@ -56,11 +70,9 @@ function createStructuredServiceSelectionValidator({
     const groupRows = !supportsOptionGroups ? [] : (await dbQuery("SELECT * FROM service_option_groups WHERE service_id = ? AND status = 'active' ORDER BY sort_order, id", [service.id]))
       .filter(group => String(group.group_name || "").trim().toLowerCase() !== "special program requests");
     const optionRows = !supportsOptionGroups ? [] : await dbQuery("SELECT * FROM service_options WHERE service_id = ? AND status = 'active' ORDER BY group_id, sort_order, id", [service.id]);
-    const supportedGroup = groupRows.find(group => String(group.group_name || "").trim().toLowerCase() === "supported event types");
-    const supportedEventTypes = supportedGroup ? optionRows.filter(option => Number(option.group_id) === Number(supportedGroup.id) && String(option.option_name || "").trim()).map(option => option.option_name) : [];
-    if (isHost && (!supportedGroup || !supportedEventTypes.length)) throw Object.assign(new Error("This Host / Emcee service needs supported event types configured by staff."), { statusCode: 400 });
-    if (isHost && !supportedEventTypes.some(value => normalizeCheckoutEventTypeKey(value) === normalizeCheckoutEventTypeKey(eventType))) throw Object.assign(new Error("This Host / Emcee service does not support the selected event type."), { statusCode: 400 });
-    if (isClown && normalizeCheckoutEventTypeKey(eventType) !== "birthday") throw Object.assign(new Error("This Clown / Magician service is available only for children’s birthday events."), { statusCode: 400 });
+    const supportedEventTypes = eventTypesByService.get(Number(service.id)) || [];
+    const eventCompatibility = evaluateServiceEventCompatibility({ ...service, event_types: supportedEventTypes }, eventType);
+    if (!eventCompatibility.supported) throw Object.assign(new Error(eventCompatibility.message), { statusCode: 400 });
     let addons = 0;
     let cateringSelection = null;
     if (isCatering) {

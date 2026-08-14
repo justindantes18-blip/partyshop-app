@@ -18,6 +18,24 @@ const {
   "../../utils/shared/logger"
 );
 
+const {
+  createBookingAvailabilitySnapshotLoader
+} = require(
+  "../../services/booking/booking-availability"
+);
+
+const {
+  expireStaleRentalCheckoutHolds
+} = require(
+  "../../services/booking/rental-checkout-holds"
+);
+
+const loadPublicAvailabilitySnapshot =
+  createBookingAvailabilitySnapshotLoader({
+    query: (_connection, sql, params) => dbQuery(sql, params),
+    lockRows: false
+  });
+
 const checkoutAvailabilityRoutes =
   express.Router();
 
@@ -135,68 +153,19 @@ checkoutAvailabilityRoutes.post(
         });
       }
 
-      const stockRows =
-        await dbQuery(
-          "SELECT id, item_name, quantity, item_type FROM inventory WHERE id IN (?)",
-          [inventoryIds]
+      await expireStaleRentalCheckoutHolds({
+        inventoryIds,
+        startDate,
+        endDate
+      });
+
+      const availability =
+        await loadPublicAvailabilitySnapshot(
+          null,
+          inventoryIds,
+          startDate,
+          endDate
         );
-
-      const stockMap = {};
-
-      for (
-        const row
-        of stockRows || []
-      ) {
-        stockMap[
-          Number(row.id)
-        ] = {
-          item_name:
-            row.item_name,
-          quantity:
-            Number(
-              row.quantity || 0
-            ),
-          item_type:
-            row.item_type || ""
-        };
-      }
-
-      const reservedRows =
-        await dbQuery(
-          `SELECT bi.inventory_id, SUM(bi.qty) AS reserved_qty
-           FROM booking_items bi
-           JOIN bookings b ON bi.booking_id = b.id
-           WHERE b.status NOT IN ('awaiting_payment', 'cancelled')
-             AND bi.inventory_id IN (?)
-             AND (
-               DATE(b.event_date) <= ?
-               AND DATE(COALESCE(b.event_end_date, b.event_date)) >= ?
-             )
-           GROUP BY bi.inventory_id`,
-          [
-            inventoryIds,
-            endDate,
-            startDate
-          ]
-        );
-
-      const pendingReservedMap =
-        {};
-
-      for (
-        const row
-        of reservedRows || []
-      ) {
-        pendingReservedMap[
-          Number(
-            row.inventory_id
-          )
-        ] =
-          Number(
-            row.reserved_qty ||
-            0
-          );
-      }
 
       const blockedItems = [];
 
@@ -218,7 +187,7 @@ checkoutAvailabilityRoutes.post(
           );
 
         const stock =
-          stockMap[inventoryId];
+          availability.get(inventoryId);
 
         if (!stock) {
           blockedItems.push({
@@ -234,17 +203,10 @@ checkoutAvailabilityRoutes.post(
           continue;
         }
 
-        const pendingReserved =
-          stock.item_type ===
-            "for_sale"
-            ? 0
-            : pendingReservedMap[
-                inventoryId
-              ] || 0;
-
         const effectiveAvailable =
-          stock.quantity -
-          pendingReserved;
+          String(stock.item_type || "").toLowerCase() === "for_sale"
+            ? Number(stock.physical_quantity || 0)
+            : Number(stock.available_quantity || 0);
 
         if (
           effectiveAvailable <

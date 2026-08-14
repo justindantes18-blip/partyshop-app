@@ -32,12 +32,18 @@ adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, 
 
     addAdminDateFilter(whereParts, params, `COALESCE(so.paid_at, so.created_at)`, dateRange);
 
-    if (paymentType && paymentType !== "sales_order") {
+    if (paymentType && !["sales_order", "combined_checkout"].includes(paymentType)) {
       whereParts.push(`1 = 0`);
     }
+    if (paymentType === "combined_checkout") {
+      whereParts.push(`cg.id IS NOT NULL AND cg.booking_id IS NOT NULL`);
+    }
 
-    if (source && source !== "Sales Orders") {
+    if (source && !["Sales Orders", "Combined Checkout"].includes(source)) {
       whereParts.push(`1 = 0`);
+    }
+    if (source === "Combined Checkout") {
+      whereParts.push(`cg.id IS NOT NULL AND cg.booking_id IS NOT NULL`);
     }
 
     if (status) {
@@ -50,7 +56,10 @@ adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, 
         LOWER(CONCAT_WS(' ',
           so.order_code,
           so.receipt_code,
+          cg.checkout_code,
+          b.booking_code,
           so.customer_name,
+          u.full_name,
           so.fulfillment_method,
           so.payment_status,
           so.status,
@@ -64,23 +73,49 @@ adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, 
       SELECT
         so.id,
         so.order_code,
+        so.checkout_group_id,
+        cg.checkout_code,
+        cg.booking_id AS linked_booking_id,
+        b.booking_code AS linked_booking_code,
         so.customer_id,
-        so.customer_name,
+        COALESCE(NULLIF(TRIM(so.customer_name), ''), NULLIF(TRIM(u.full_name), ''), 'Customer') AS customer_name,
+        COALESCE(NULLIF(TRIM(so.contact_phone), ''), NULLIF(TRIM(u.phone), ''), '') AS contact_phone,
         so.fulfillment_method,
         so.delivery_address,
         DATE_FORMAT(so.pickup_date, '%Y-%m-%d') AS pickup_date,
         DATE_FORMAT(so.pickup_time, '%H:%i') AS pickup_time,
         so.notes,
         so.total_amount,
+        so.amount_paid,
         so.payment_status,
         so.status,
         DATE_FORMAT(COALESCE(so.paid_at, so.created_at), '%Y-%m-%d') AS date,
         DATE_FORMAT(so.created_at, '%Y-%m-%d %h:%i %p') AS created_at,
         DATE_FORMAT(so.paid_at, '%Y-%m-%d %h:%i %p') AS paid_at,
         so.receipt_code,
+        COALESCE(
+          (
+            SELECT COALESCE(NULLIF(TRIM(t.payment_method), ''), NULLIF(TRIM(t.method), ''))
+            FROM transactions t
+            WHERE t.sales_order_id = so.id
+              AND (
+                LOWER(COALESCE(t.payment_status, '')) IN ('paid', 'partial', 'partially_paid', 'completed', 'success', 'succeeded')
+                OR LOWER(COALESCE(t.status, '')) IN ('paid', 'partial', 'partially_paid', 'completed', 'success', 'succeeded')
+              )
+              AND COALESCE(NULLIF(TRIM(t.payment_method), ''), NULLIF(TRIM(t.method), '')) IS NOT NULL
+            ORDER BY COALESCE(t.paid_at, t.transaction_date, t.created_at) DESC, t.id DESC
+            LIMIT 1
+          ),
+          'Not recorded'
+        ) AS payment_method,
         COALESCE(item_summary.item_count, 0) AS item_count,
         COALESCE(item_summary.items_text, '') AS items_text
       FROM sales_orders so
+      LEFT JOIN users u ON u.id = so.customer_id
+      LEFT JOIN checkout_groups cg
+        ON cg.id = so.checkout_group_id
+       AND cg.sales_order_id = so.id
+      LEFT JOIN bookings b ON b.id = cg.booking_id
       LEFT JOIN (
         SELECT
           order_id,
@@ -119,6 +154,7 @@ adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, 
 
     const normalizedOrders = (orders || []).map(order => ({
       ...order,
+      is_combined_checkout: Boolean(Number(order.checkout_group_id || 0) && Number(order.linked_booking_id || 0)),
       total_amount: Number(order.total_amount || 0),
       item_count: Number(order.item_count || 0)
     }));
@@ -158,21 +194,49 @@ adminSalesOrderRoutes.get("/admin-sales-orders/:id", requireBackOffice, async (r
     const orders = await dbQuery(
       `
       SELECT
-        id,
-        order_code,
-        customer_id,
-        customer_name,
-        fulfillment_method,
-        delivery_address,
-        DATE_FORMAT(pickup_date, '%Y-%m-%d') AS pickup_date,
-        DATE_FORMAT(pickup_time, '%H:%i') AS pickup_time,
-        notes,
-        total_amount,
-        payment_status,
-        status,
-        DATE_FORMAT(created_at, '%Y-%m-%d %h:%i %p') AS created_at
-      FROM sales_orders
-      WHERE id = ?
+        so.id,
+        so.order_code,
+        so.receipt_code,
+        so.checkout_group_id,
+        cg.checkout_code,
+        cg.booking_id AS linked_booking_id,
+        b.booking_code AS linked_booking_code,
+        so.customer_id,
+        COALESCE(NULLIF(TRIM(so.customer_name), ''), NULLIF(TRIM(u.full_name), ''), 'Customer') AS customer_name,
+        COALESCE(NULLIF(TRIM(so.contact_phone), ''), NULLIF(TRIM(u.phone), ''), '') AS contact_phone,
+        so.fulfillment_method,
+        so.delivery_address,
+        DATE_FORMAT(so.pickup_date, '%Y-%m-%d') AS pickup_date,
+        DATE_FORMAT(so.pickup_time, '%H:%i') AS pickup_time,
+        so.notes,
+        so.total_amount,
+        so.amount_paid,
+        so.payment_status,
+        so.status,
+        DATE_FORMAT(so.created_at, '%Y-%m-%d %h:%i %p') AS created_at,
+        DATE_FORMAT(so.paid_at, '%Y-%m-%d %h:%i %p') AS paid_at,
+        COALESCE(
+          (
+            SELECT COALESCE(NULLIF(TRIM(t.payment_method), ''), NULLIF(TRIM(t.method), ''))
+            FROM transactions t
+            WHERE t.sales_order_id = so.id
+              AND (
+                LOWER(COALESCE(t.payment_status, '')) IN ('paid', 'partial', 'partially_paid', 'completed', 'success', 'succeeded')
+                OR LOWER(COALESCE(t.status, '')) IN ('paid', 'partial', 'partially_paid', 'completed', 'success', 'succeeded')
+              )
+              AND COALESCE(NULLIF(TRIM(t.payment_method), ''), NULLIF(TRIM(t.method), '')) IS NOT NULL
+            ORDER BY COALESCE(t.paid_at, t.transaction_date, t.created_at) DESC, t.id DESC
+            LIMIT 1
+          ),
+          'Not recorded'
+        ) AS payment_method
+      FROM sales_orders so
+      LEFT JOIN users u ON u.id = so.customer_id
+      LEFT JOIN checkout_groups cg
+        ON cg.id = so.checkout_group_id
+       AND cg.sales_order_id = so.id
+      LEFT JOIN bookings b ON b.id = cg.booking_id
+      WHERE so.id = ?
       LIMIT 1
       `,
       [id]
@@ -206,6 +270,7 @@ adminSalesOrderRoutes.get("/admin-sales-orders/:id", requireBackOffice, async (r
     res.json({
       order: {
         ...orders[0],
+        is_combined_checkout: Boolean(Number(orders[0].checkout_group_id || 0) && Number(orders[0].linked_booking_id || 0)),
         total_amount: Number(orders[0].total_amount || 0)
       },
       items: (items || []).map(item => ({

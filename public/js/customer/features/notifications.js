@@ -1,12 +1,4 @@
-function addActivity(icon,text){
-  const acts=DB.activity();
-  acts.unshift({icon,text,time:'Just now'});
-  if(acts.length>20)acts.pop();
-  DB.set('activity',acts);
-}
-
 let notificationCache = {
-  admin: [],
   customer: []
 };
 
@@ -19,6 +11,10 @@ let customerNotificationMutationPromise = null;
 let customerNotificationMutationKey = "";
 const CUSTOMER_NOTIFICATION_CACHE_MAX_AGE_MS = 15 * 1000;
 
+function isGeneralCustomerNotification(notification = {}) {
+  return String(notification.type || "").trim().toLowerCase() !== "custom_request";
+}
+
 function invalidateCustomerNotificationState() {
   customerNotificationLoadVersion += 1;
   customerNotificationLoadPromise = null;
@@ -30,117 +26,131 @@ function invalidateCustomerNotificationState() {
   if (typeof notificationCache !== "undefined") notificationCache.customer = [];
 }
 
-async function fetchNotifications(role, { forceRefresh = false } = {}){
-  if (role === "customer") {
-    const customer = getLoggedInCustomer();
-    const ownerId = Number(customer?.id || 0);
-    if (!ownerId || !customerProtectedRequestsEnabled || customerUnauthorizedHandled) {
-      notificationCache.customer = [];
-      return notificationCache.customer;
-    }
+async function fetchNotifications({ forceRefresh = false } = {}) {
+  const customer = getLoggedInCustomer();
+  const ownerId = Number(customer?.id || 0);
 
-    const cacheIsFresh = customerNotificationCacheOwnerId === ownerId
-      && customerNotificationsLoadedAt > 0
-      && Date.now() - customerNotificationsLoadedAt < CUSTOMER_NOTIFICATION_CACHE_MAX_AGE_MS;
-    if (!forceRefresh && cacheIsFresh) return notificationCache.customer;
+  if (
+    !ownerId ||
+    !customerProtectedRequestsEnabled ||
+    customerUnauthorizedHandled
+  ) {
+    notificationCache.customer = [];
+    return notificationCache.customer;
+  }
 
-    if (customerNotificationLoadPromise && customerNotificationLoadOwnerId === ownerId) {
-      return customerNotificationLoadPromise;
-    }
+  const cacheIsFresh =
+    customerNotificationCacheOwnerId === ownerId &&
+    customerNotificationsLoadedAt > 0 &&
+    Date.now() - customerNotificationsLoadedAt <
+      CUSTOMER_NOTIFICATION_CACHE_MAX_AGE_MS;
 
-    if (customerNotificationLoadPromise && customerNotificationLoadOwnerId !== ownerId) {
-      customerNotificationLoadVersion += 1;
-      customerNotificationLoadPromise = null;
-      customerNotificationLoadOwnerId = 0;
-    }
+  if (!forceRefresh && cacheIsFresh) {
+    return notificationCache.customer;
+  }
 
-    const requestVersion = customerNotificationLoadVersion;
-    const requestPromise = (async () => {
-      try {
-        const response = await fetch("/api/notifications", { credentials: "same-origin" });
-        const data = await response.json().catch(() => []);
+  if (
+    customerNotificationLoadPromise &&
+    customerNotificationLoadOwnerId === ownerId
+  ) {
+    return customerNotificationLoadPromise;
+  }
 
-        if (!response.ok) {
-          if (handleCustomerUnauthorizedResponse(response)) return [];
-          console.error("Customer notifications could not be loaded.");
-          return customerNotificationCacheOwnerId === ownerId ? notificationCache.customer : [];
-        }
+  if (
+    customerNotificationLoadPromise &&
+    customerNotificationLoadOwnerId !== ownerId
+  ) {
+    customerNotificationLoadVersion += 1;
+    customerNotificationLoadPromise = null;
+    customerNotificationLoadOwnerId = 0;
+  }
 
-        const activeOwnerId = Number(getLoggedInCustomer()?.id || 0);
-        if (
-          activeOwnerId !== ownerId
-          || requestVersion !== customerNotificationLoadVersion
-          || customerUnauthorizedHandled
-        ) {
+  const requestVersion = customerNotificationLoadVersion;
+
+  const requestPromise = (async () => {
+    try {
+      const response = await fetch(
+        "/api/notifications",
+        { credentials: "same-origin" }
+      );
+
+      const data = await response.json().catch(() => []);
+
+      if (!response.ok) {
+        if (handleCustomerUnauthorizedResponse(response)) {
           return [];
         }
 
-        notificationCache.customer = Array.isArray(data) ? data : [];
-        customerNotificationCacheOwnerId = ownerId;
-        customerNotificationsLoadedAt = Date.now();
-        return notificationCache.customer;
-      } catch (error) {
-        console.error("Customer notification fetch error:", error);
-        return customerNotificationCacheOwnerId === ownerId ? notificationCache.customer : [];
-      } finally {
-        if (customerNotificationLoadPromise === requestPromise) {
-          customerNotificationLoadPromise = null;
-          customerNotificationLoadOwnerId = 0;
-        }
+        console.error(
+          "Customer notifications could not be loaded."
+        );
+
+        return customerNotificationCacheOwnerId === ownerId
+          ? notificationCache.customer
+          : [];
       }
-    })();
 
-    customerNotificationLoadPromise = requestPromise;
-    customerNotificationLoadOwnerId = ownerId;
-    return requestPromise;
-  }
+      const activeOwnerId =
+        Number(getLoggedInCustomer()?.id || 0);
 
-  if (role === "admin" && currentUser !== "admin") return notificationCache.admin;
-  try {
-    const url = "/api/notifications";
-    const res = await fetch(url);
-    const data = await res.json();
+      if (
+        activeOwnerId !== ownerId ||
+        requestVersion !== customerNotificationLoadVersion ||
+        customerUnauthorizedHandled
+      ) {
+        return [];
+      }
 
-    if (!res.ok) {
-      if (role === "customer" && handleCustomerUnauthorizedResponse(res)) return [];
-      console.error("Failed to load notifications:", data);
-      return [];
+      notificationCache.customer = Array.isArray(data)
+        ? data.filter(isGeneralCustomerNotification)
+        : [];
+
+      customerNotificationCacheOwnerId = ownerId;
+      customerNotificationsLoadedAt = Date.now();
+
+      return notificationCache.customer;
+    } catch (error) {
+      console.error(
+        "Customer notification fetch error:",
+        error
+      );
+
+      return customerNotificationCacheOwnerId === ownerId
+        ? notificationCache.customer
+        : [];
+    } finally {
+      if (
+        customerNotificationLoadPromise === requestPromise
+      ) {
+        customerNotificationLoadPromise = null;
+        customerNotificationLoadOwnerId = 0;
+      }
     }
+  })();
 
-    notificationCache[role] = data;
-    return data;
-  } catch (err) {
-    console.error("Notification fetch error:", err);
-    return [];
-  }
-}
+  customerNotificationLoadPromise = requestPromise;
+  customerNotificationLoadOwnerId = ownerId;
 
-function formatNotifTime(createdAt){
-  if (!createdAt) return "Just now";
-  const d = new Date(String(createdAt).replace(" ", "T"));
-  if (Number.isNaN(d.getTime())) return "Recently";
-  return new Intl.DateTimeFormat("en-PH", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit"
-  }).format(d);
+  return requestPromise;
 }
 
 
-function updateNotificationBadge(role, notifications = []) {
-  const key = role === "admin" ? "a" : "c";
-  const badge = document.getElementById(`notif-badge-${key}`);
+function updateNotificationBadge(notifications = []) {
+  const badge =
+    document.getElementById("notif-badge-c");
+
   if (!badge) return;
-  const unread = notifications.filter(notification => !notification.is_read).length;
-  badge.style.display = unread ? "block" : "none";
+
+  const unread = notifications.filter(
+    notification => !notification.is_read
+  ).length;
+
+  badge.hidden = !unread;
   badge.textContent = unread;
 }
 
-function renderNotificationDropdown(role, notifications = []) {
-  const key = role === "admin" ? "a" : "c";
-  const el = document.getElementById(`notif-${key}`);
+function renderNotificationDropdown(notifications = []) {
+  const el = document.getElementById("notif-c");
   if (!el) return;
 
   const unread = notifications.filter(notification => !notification.is_read).length;
@@ -151,13 +161,13 @@ function renderNotificationDropdown(role, notifications = []) {
       <button
         type="button"
         class="notif-item${n.is_read ? "" : " notif-unread"}"
-        onclick='openNotification(${Number(n.id)}, "${role}", ${Number(n.ref_id || 0)}, ${JSON.stringify(String(n.type || ""))})'
+        data-csp-click="openNotification" data-csp-arg-0="${Number(n.id)}" data-csp-arg-0-kind="string" data-csp-arg-1="${Number(n.ref_id || 0)}" data-csp-arg-1-kind="string" data-csp-arg-2="${escHtml(String(n.type || ''))}" data-csp-arg-2-kind="string"
       >
         ${n.is_read ? "" : `<span class="notif-item-dot" aria-hidden="true"></span>`}
         <span class="notif-item-main">
           <strong class="notif-item-title">${escHtml(title)}</strong>
           ${message && message !== title ? `<span class="notif-item-message">${escHtml(message)}</span>` : ""}
-          <span class="notif-item-time">${escHtml(formatNotifTime(n.created_at))}</span>
+          <span class="notif-item-time">${escHtml(CustomerUiUtils.formatTimestamp(n.created_at))}</span>
         </span>
       </button>
     `;
@@ -172,7 +182,7 @@ function renderNotificationDropdown(role, notifications = []) {
       ${unread ? `<button
         type="button"
         class="btn btn-ghost btn-sm"
-        onclick="event.stopPropagation(); markAllNotifRead('${role}')"
+        data-csp-click="markAllNotifRead" data-csp-stop-propagation="true"
       >
         Mark all as read
       </button>` : ""}
@@ -190,11 +200,12 @@ function renderNotificationDropdown(role, notifications = []) {
 }
 
 function renderCustomerNotificationDropdown(notifications = []) {
-  renderNotificationDropdown("customer", notifications);
+  renderNotificationDropdown(notifications);
 }
 
+
 function updateCustomerNotificationBadge(notifications = []) {
-  updateNotificationBadge("customer", notifications);
+  updateNotificationBadge(notifications);
 }
 
 async function refreshCustomerNotificationUI({ forceRefresh = false } = {}) {
@@ -202,7 +213,8 @@ async function refreshCustomerNotificationUI({ forceRefresh = false } = {}) {
   const ownerVersion = customerNotificationLoadVersion;
   if (!ownerId) return [];
 
-  const notifications = await fetchNotifications("customer", { forceRefresh });
+  const notifications =
+  await fetchNotifications({ forceRefresh });
   if (
     Number(getLoggedInCustomer()?.id || 0) !== ownerId
     || customerNotificationLoadVersion !== ownerVersion
@@ -215,18 +227,26 @@ async function refreshCustomerNotificationUI({ forceRefresh = false } = {}) {
   return notifications;
 }
 
-async function updateNotifBadges(){
-  const adminNotifs = currentUser === "admin" ? await fetchNotifications("admin") : notificationCache.admin;
-  const customerNotifs = currentUser === "customer" ? await fetchNotifications("customer") : notificationCache.customer;
-  updateNotificationBadge("admin", adminNotifs || []);
-  updateCustomerNotificationBadge(customerNotifs || []);
+async function updateNotifBadges() {
+  if (!getLoggedInCustomer()) return;
+
+  const customerNotifs =
+    await fetchNotifications();
+
+  updateCustomerNotificationBadge(
+    customerNotifs || []
+  );
 }
 
 async function renderNotifDropdowns() {
-  for (const role of ["admin", "customer"]) {
-    const notifications = await fetchNotifications(role);
-    renderNotificationDropdown(role, notifications || []);
-  }
+  if (!getLoggedInCustomer()) return;
+
+  const notifications =
+    await fetchNotifications();
+
+  renderCustomerNotificationDropdown(
+    notifications || []
+  );
 }
 
 function runCustomerNotificationMutation(actionKey, action) {
@@ -252,180 +272,136 @@ function runCustomerNotificationMutation(actionKey, action) {
   return mutationPromise;
 }
 
-async function markNotifRead(id, role){
-  if (role === "customer" && (!customerProtectedRequestsEnabled || customerUnauthorizedHandled)) return false;
-
-  if (role === "customer") {
-    return runCustomerNotificationMutation(`read:${Number(id)}`, async () => {
-      try {
-        const res = await fetch(`/api/notifications/${encodeURIComponent(id)}/read`, {
-          method: "POST"
-        });
-
-        if (!res.ok) {
-          if (handleCustomerUnauthorizedResponse(res)) return false;
-          console.error("Customer notification could not be marked as read.");
-          return false;
-        }
-
-        customerNotificationsLoadedAt = 0;
-        return refreshCustomerNotificationUI({ forceRefresh: true });
-      } catch (err) {
-        console.error("Customer notification read error:", err);
-        return false;
-      }
-    });
-  }
-
-  try {
-    const res = await fetch(`/api/notifications/${id}/read`, {
-      method: "POST"
-    });
-
-    if (!res.ok) {
-      if (role === "customer" && handleCustomerUnauthorizedResponse(res)) return false;
-      const data = await res.json();
-      console.error("Failed to mark notification read:", data);
-      return false;
-    }
-
-    await renderNotifDropdowns();
-    await updateNotifBadges();
-    return true;
-  } catch (err) {
-    console.error("markNotifRead error:", err);
+async function markNotifRead(id) {
+  if (
+    !customerProtectedRequestsEnabled ||
+    customerUnauthorizedHandled
+  ) {
     return false;
   }
-}
 
-async function markAllNotifRead(role) {
-  if (role === "customer" && (!customerProtectedRequestsEnabled || customerUnauthorizedHandled)) return;
-
-  if (role === "customer") {
-    return runCustomerNotificationMutation("read-all", async () => {
+  return runCustomerNotificationMutation(
+    `read:${Number(id)}`,
+    async () => {
       try {
-        const res = await fetch("/api/notifications/read-all", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ role })
-        });
+        const res = await fetch(
+          `/api/notifications/${encodeURIComponent(id)}/read`,
+          {
+            method: "POST"
+          }
+        );
 
         if (!res.ok) {
-          if (handleCustomerUnauthorizedResponse(res)) return false;
-          console.error("Customer notifications could not be marked as read.");
+          if (handleCustomerUnauthorizedResponse(res)) {
+            return false;
+          }
+
+          console.error(
+            "Customer notification could not be marked as read."
+          );
+
           return false;
         }
 
         customerNotificationsLoadedAt = 0;
-        return refreshCustomerNotificationUI({ forceRefresh: true });
+
+        return refreshCustomerNotificationUI({
+          forceRefresh: true
+        });
       } catch (err) {
-        console.error("Customer notification read-all error:", err);
-        return false;
-      }
-    });
-  }
-
-  try {
-    const payload = { role };
-
-    const res = await fetch("/api/notifications/read-all", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-
-    if (!res.ok) {
-      if (role === "customer" && handleCustomerUnauthorizedResponse(res)) return;
-      const data = await res.json();
-      console.error("Failed to mark all notifications read:", data);
-      return;
-    }
-
-    await renderNotifDropdowns();
-    await updateNotifBadges();
-  } catch (err) {
-    console.error("markAllNotifRead error:", err);
-  }
-}
-
-async function openNotification(id, role, refId, notifType = "") {
-  await markNotifRead(id, role);
-  if (role === "customer" && (!getLoggedInCustomer() || customerUnauthorizedHandled)) return;
-  closeAllDrops();
-
-  const type = String(notifType || "").toLowerCase();
-
-  if (role === "admin") {
-    if (type === "sales_order") {
-      adminNav("sales");
-
-      setTimeout(() => {
-        if (refId && typeof openSalesOrderReceipt === "function") {
-          openSalesOrderReceipt(refId);
-        }
-      }, 500);
-
-      return;
-    }
-
-    adminNav("bookings");
-
-    setTimeout(async () => {
-      if (!adminBookingState.bookings?.length) {
-        await loadAdminBookings();
-      }
-
-      const notifs = await fetchNotifications(role);
-      const notif = notifs.find(n => Number(n.id) === Number(id));
-
-      let bookingSearch = "";
-
-      const bookingCodeFromTitle =
-        String(notif?.title || "").match(/BK-\d{4}-\d+/i)?.[0] || "";
-
-      if (bookingCodeFromTitle) {
-        bookingSearch = bookingCodeFromTitle;
-      } else if (refId) {
-        const matchedBooking = (adminBookingState.bookings || []).find(
-          b =>
-            Number(b.id) === Number(refId) ||
-            Number(b.booking_id) === Number(refId)
+        console.error(
+          "Customer notification read error:",
+          err
         );
 
-        bookingSearch = matchedBooking?.booking_code || String(refId);
+        return false;
       }
+    }
+  );
+}
 
-      const search = document.getElementById("bk-search");
-      if (search) search.value = bookingSearch;
+async function markAllNotifRead() {
+  if (
+    !customerProtectedRequestsEnabled ||
+    customerUnauthorizedHandled
+  ) {
+    return false;
+  }
 
-      adminBookingState.selectedDate = "";
-      adminBookingState.selectedMonth = "";
+  return runCustomerNotificationMutation(
+    "read-all",
+    async () => {
+      try {
+        const res = await fetch(
+          "/api/notifications/read-all",
+          {
+            method: "POST",
+            credentials: "same-origin"
+          }
+        );
 
-      filterBookings(bookingSearch);
-    }, 120);
+        if (!res.ok) {
+          if (handleCustomerUnauthorizedResponse(res)) {
+            return false;
+          }
 
+          console.error(
+            "Customer notifications could not be marked as read."
+          );
+
+          return false;
+        }
+
+        customerNotificationsLoadedAt = 0;
+
+        return refreshCustomerNotificationUI({
+          forceRefresh: true
+        });
+      } catch (err) {
+        console.error(
+          "Customer notification read-all error:",
+          err
+        );
+
+        return false;
+      }
+    }
+  );
+}
+
+async function openNotification(
+  id,
+  refId,
+  notifType = ""
+) {
+  await markNotifRead(id);
+
+  if (
+    !getLoggedInCustomer() ||
+    customerUnauthorizedHandled
+  ) {
     return;
   }
 
-  if (role === "customer") {
-    if (type === "sales_order") {
-      custNav("orders");
+  closeAllDrops();
 
-      setTimeout(() => {
-        if (refId && typeof openCustomerSalesReceipt === "function") {
-          openCustomerSalesReceipt(refId);
-        }
-      }, 500);
+  const type =
+    String(notifType || "").toLowerCase();
 
-      return;
-    }
-
-    custNav("bookings");
-
-    setTimeout(() => {
-      if (typeof loadCustomerBookingsPage === "function") {
-        loadCustomerBookingsPage();
-      }
-    }, 100);
+  if (type === "custom_request") {
+    openCustomRequestPanel(refId);
+    return;
   }
+
+  if (type === "sales_order") {
+    openCustomerSalesOrderNotification(refId);
+    return;
+  }
+
+  if (type === "booking") {
+    openCustomerBookingNotification(refId);
+    return;
+  }
+
+  custNav("bookings");
 }

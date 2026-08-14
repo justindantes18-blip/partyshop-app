@@ -67,6 +67,11 @@ const {
 } = require("../../services/services/service-catalog-enrichment");
 
 const {
+  normalizeServiceEventSelection,
+  attachServiceEventTypes
+} = require("../../services/services/service-event-compatibility");
+
+const {
   logAdminActivity
 } = require("../../services/admin/admin-activity");
 
@@ -134,6 +139,7 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
   let structuredDetails = {};
   let customerOptionsSchema = null;
   let cateringInclusions = { value: null, isLegacy: false };
+  let eventSelection;
   try {
     servingStyles = cleanServingStyles(req.body.serving_styles);
     dishCategoryRules = cleanDishCategoryRules(req.body.dish_category_rules);
@@ -144,6 +150,10 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
     structuredDetails = cleanStructuredDetails(req.body.structured_details, category);
     customerOptionsSchema = cleanCustomerOptionsSchema(req.body.customer_options_schema, category);
     cateringInclusions = cleanCateringInclusions(included_staff_materials, category);
+    eventSelection = normalizeServiceEventSelection({
+      appliesToAllEvents: req.body.applies_to_all_events,
+      eventTypes: req.body.event_types
+    });
     if (cateringInclusions.isLegacy) throw new Error("Choose structured Catering staff and material inclusions before saving a new service.");
   } catch (parseErr) {
     cleanupFailedUploads();
@@ -197,12 +207,12 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
       const result = await transactionQuery(
       connection,
       `INSERT INTO services
-       (service_name, category, description, price, price_unit, status, is_customizable, ai_builder_enabled, image,
+       (service_name, category, description, price, price_unit, status, is_customizable, ai_builder_enabled, applies_to_all_events, image,
         min_pax, max_pax, dishes_included, menu_inclusions, serving_style, included_staff_materials,
         min_coverage_hours, max_coverage_hours, photographer_count, videographer_count, edited_photos_min, edited_photos_max,
         highlight_video_minutes_min, highlight_video_minutes_max, turnaround_days_min, turnaround_days_max, overtime_rate, location_limit, transportation_policy,
         customer_options_schema)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         service_name,
         normalizeServiceCategory(category),
@@ -212,6 +222,7 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
         status || "active",
         String(is_customizable || "0") === "1" ? 1 : 0,
         normalizeStrictDatabaseFlag(ai_builder_enabled),
+        eventSelection.appliesToAllEvents ? 1 : 0,
         image,
         minPax,
         maxPax,
@@ -236,6 +247,13 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
       ]
     );
       const serviceId = result.insertId;
+      if (eventSelection.eventTypes.length) {
+        await transactionQuery(
+          connection,
+          "INSERT INTO service_event_types (service_id, event_type) VALUES ?",
+          [eventSelection.eventTypes.map(eventType => [serviceId, eventType])]
+        );
+      }
       const oldDishImagesToDelete = isCateringCategory(category)
         ? await syncServiceCateringChildren(connection, serviceId, servingStyles, dishCategoryRules, dishRows, dishFiles)
         : [];
@@ -260,7 +278,7 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
     let savedService = null;
     try {
       const savedRows = await dbQuery("SELECT * FROM services WHERE id = ? LIMIT 1", [serviceId]);
-      savedService = (await attachServiceChildren(savedRows))[0] || null;
+      savedService = (await attachServiceChildren(await attachServiceEventTypes(savedRows, dbQuery)))[0] || null;
     } catch (readError) {
       if (DEBUG) console.warn("Saved service reload failed:", readError.message);
     }
@@ -337,6 +355,7 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
   let structuredDetails = {};
   let customerOptionsSchema = null;
   let cateringInclusions = { value: null, isLegacy: false };
+  let eventSelection;
   try {
     servingStyles = cleanServingStyles(req.body.serving_styles);
     dishCategoryRules = cleanDishCategoryRules(req.body.dish_category_rules);
@@ -347,6 +366,10 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
     structuredDetails = cleanStructuredDetails(req.body.structured_details, category);
     customerOptionsSchema = cleanCustomerOptionsSchema(req.body.customer_options_schema, category);
     cateringInclusions = cleanCateringInclusions(included_staff_materials, category);
+    eventSelection = normalizeServiceEventSelection({
+      appliesToAllEvents: req.body.applies_to_all_events,
+      eventTypes: req.body.event_types
+    });
   } catch (parseErr) {
     cleanupFailedUploads();
     return res.status(400).json({ message: parseErr.message });
@@ -414,7 +437,7 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
       connection,
       `UPDATE services
        SET service_name = ?, category = ?, description = ?, price = ?, price_unit = ?,
-           status = ?, is_customizable = ?, ai_builder_enabled = ?, image = ?, min_pax = ?, max_pax = ?,
+           status = ?, is_customizable = ?, ai_builder_enabled = ?, applies_to_all_events = ?, image = ?, min_pax = ?, max_pax = ?,
            dishes_included = ?, menu_inclusions = ?, serving_style = ?, included_staff_materials = ?,
            min_coverage_hours = ?, max_coverage_hours = ?, photographer_count = ?, videographer_count = ?,
            edited_photos_min = ?, edited_photos_max = ?, highlight_video_minutes_min = ?, highlight_video_minutes_max = ?,
@@ -430,6 +453,7 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
         status || "active",
         String(is_customizable || "0") === "1" ? 1 : 0,
         normalizeStrictDatabaseFlag(ai_builder_enabled),
+        eventSelection.appliesToAllEvents ? 1 : 0,
         image,
         minPax,
         maxPax,
@@ -454,6 +478,14 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
         id
       ]
     );
+      await transactionQuery(connection, "DELETE FROM service_event_types WHERE service_id = ?", [id]);
+      if (eventSelection.eventTypes.length) {
+        await transactionQuery(
+          connection,
+          "INSERT INTO service_event_types (service_id, event_type) VALUES ?",
+          [eventSelection.eventTypes.map(eventType => [Number(id), eventType])]
+        );
+      }
       let oldDishImagesToDelete = [];
       if (isCateringCategory(category)) {
         oldDishImagesToDelete = await syncServiceCateringChildren(connection, Number(id), servingStyles, dishCategoryRules, dishRows, dishFiles);
@@ -497,7 +529,7 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
     let savedService = null;
     try {
       const savedRows = await dbQuery("SELECT * FROM services WHERE id = ? LIMIT 1", [id]);
-      savedService = (await attachServiceChildren(savedRows))[0] || null;
+      savedService = (await attachServiceChildren(await attachServiceEventTypes(savedRows, dbQuery)))[0] || null;
     } catch (readError) {
       if (DEBUG) console.warn("Saved service reload failed:", readError.message);
     }

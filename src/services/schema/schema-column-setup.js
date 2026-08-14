@@ -1,124 +1,115 @@
 function createSchemaColumnSetup({
   runPackageSetupQuery
 }) {
-  async function ensureUserProfileImageColumn() {
+  async function requireColumn(
+    table,
+    column,
+    {
+      nullable = null
+    } = {}
+  ) {
     const rows =
       await runPackageSetupQuery(
-        "SHOW COLUMNS FROM users LIKE ?",
-        ["profile_image"]
+        `SHOW COLUMNS
+         FROM \`${table}\`
+         LIKE ?`,
+        [
+          column
+        ]
       );
 
-    if (rows.length) {
-      return;
+    if (!rows.length) {
+      throw Object.assign(
+        new Error(
+          `${table}.${column} is missing. Run the required database migration before starting the server.`
+        ),
+        {
+          code:
+            "SCHEMA_NOT_READY"
+        }
+      );
     }
 
-    await runPackageSetupQuery(
-      "ALTER TABLE users ADD COLUMN profile_image VARCHAR(255) NULL"
+    if (
+      nullable !== null
+    ) {
+      const isNullable =
+        String(
+          rows[0].Null || ""
+        ).toUpperCase() ===
+        "YES";
+
+      if (
+        isNullable !==
+        Boolean(nullable)
+      ) {
+        throw Object.assign(
+          new Error(
+            `${table}.${column} has the wrong NULL configuration. Run the required database migration before starting the server.`
+          ),
+          {
+            code:
+              "SCHEMA_NOT_READY"
+          }
+        );
+      }
+    }
+
+    return rows[0];
+  }
+
+  async function ensureUserProfileImageColumn() {
+    await requireColumn(
+      "users",
+      "profile_image"
     );
   }
 
   async function ensureBookingSelectionColumns() {
     const columns = [
-      [
-        "customer_selections",
-        "LONGTEXT NULL"
-      ],
-      [
-        "selected_addons",
-        "LONGTEXT NULL"
-      ],
-      [
-        "selected_variants",
-        "LONGTEXT NULL"
-      ],
-      [
-        "selected_catering_dishes",
-        "LONGTEXT NULL"
-      ],
-      [
-        "reference_images",
-        "LONGTEXT NULL"
-      ],
-      [
-        "service_options",
-        "LONGTEXT NULL"
-      ]
+      "customer_selections",
+      "selected_addons",
+      "selected_variants",
+      "selected_catering_dishes",
+      "reference_images",
+      "service_options"
     ];
 
     await Promise.all(
       columns.map(
-        async (
-          [
-            column,
-            definition
-          ]
-        ) => {
-          const rows =
-            await runPackageSetupQuery(
-              "SHOW COLUMNS FROM bookings LIKE ?",
-              [column]
-            );
-
-          if (rows.length) {
-            return;
-          }
-
-          await runPackageSetupQuery(
-            `ALTER TABLE bookings ADD COLUMN ${column} ${definition}`
-          );
-        }
+        column =>
+          requireColumn(
+            "bookings",
+            column
+          )
       )
     );
   }
 
   async function ensureHostRequestColumns() {
-    await runPackageSetupQuery(
-      "ALTER TABLE custom_item_requests MODIFY inventory_id INT NULL"
+    await requireColumn(
+      "custom_item_requests",
+      "inventory_id",
+      {
+        nullable: true
+      }
     );
 
     const columns = [
-      [
-        "request_type",
-        "VARCHAR(100) NULL"
-      ],
-      [
-        "booking_id",
-        "INT NULL"
-      ],
-      [
-        "service_id",
-        "INT NULL"
-      ],
-      [
-        "event_date",
-        "DATE NULL"
-      ],
-      [
-        "event_type",
-        "VARCHAR(100) NULL"
-      ]
+      "request_type",
+      "booking_id",
+      "service_id",
+      "event_date",
+      "event_type"
     ];
 
     await Promise.all(
       columns.map(
-        async (
-          [
-            column,
-            definition
-          ]
-        ) => {
-          const rows =
-            await runPackageSetupQuery(
-              "SHOW COLUMNS FROM custom_item_requests LIKE ?",
-              [column]
-            );
-
-          if (!rows.length) {
-            await runPackageSetupQuery(
-              `ALTER TABLE custom_item_requests ADD COLUMN ${column} ${definition}`
-            );
-          }
-        }
+        column =>
+          requireColumn(
+            "custom_item_requests",
+            column
+          )
       )
     );
   }

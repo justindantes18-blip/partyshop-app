@@ -15,6 +15,12 @@ const {
 } = require("../notifications/notifications");
 
 const {
+  updateBookingEventDateReservationStatusInTransaction
+} = require(
+  "./event-date-reservations"
+);
+
+const {
   DEBUG
 } = require("../../utils/shared/logger");
 
@@ -106,7 +112,7 @@ async function deductBookingSaleProductsInTransaction(
       inventory_id:
         item.inventory_id,
 
-      movement_type: "sold",
+      movement_type: "stock_out",
       quantity: qty,
 
       stock_before: before,
@@ -217,23 +223,51 @@ async function finalizeBookingPaymentInTransaction(
       ]
     );
 
-  if (duplicateRows.length) {
-    await transactionQuery(
-      connection,
-      `UPDATE checkout_attempts
-       SET
-         status = 'paid',
-         updated_at = NOW()
-       WHERE booking_id = ?
-         AND status <> 'paid'`,
-      [booking.id]
-    );
+if (duplicateRows.length) {
+  await transactionQuery(
+    connection,
+    `UPDATE checkout_attempts
+     SET
+       status = 'paid',
+       updated_at = NOW()
+     WHERE booking_id = ?
+       AND status <> 'paid'`,
+    [booking.id]
+  );
 
-    return {
-      booking,
-      alreadyFinalized: true
-    };
+  const existingBookingStatus =
+    String(
+      booking.status || ""
+    ).toLowerCase();
+
+  if (
+    [
+      "confirmed",
+      "completed"
+    ].includes(
+      existingBookingStatus
+    )
+  ) {
+    await updateBookingEventDateReservationStatusInTransaction(
+      connection,
+      {
+        bookingId:
+          booking.id,
+
+        reservationStatus:
+          "booked",
+
+        holdExpiresAt:
+          null
+      }
+    );
   }
+
+  return {
+    booking,
+    alreadyFinalized: true
+  };
+}
 
   const subtotal = Number(
     booking.subtotal ||
@@ -330,6 +364,29 @@ async function finalizeBookingPaymentInTransaction(
       booking.id
     ]
   );
+
+  if (
+  [
+    "confirmed",
+    "completed"
+  ].includes(
+    newStatus
+  )
+) {
+  await updateBookingEventDateReservationStatusInTransaction(
+    connection,
+    {
+      bookingId:
+        booking.id,
+
+      reservationStatus:
+        "booked",
+
+      holdExpiresAt:
+        null
+    }
+  );
+}
 
   const countRows =
     await transactionQuery(
@@ -463,7 +520,8 @@ async function finalizeBookingPaymentInTransaction(
 
 async function createBookingPaymentNotifications(
   result,
-  connection = null
+  connection = null,
+  { customPackage = false } = {}
 ) {
   const {
     booking,
@@ -474,72 +532,59 @@ async function createBookingPaymentNotifications(
     paymentType ===
     "remaining_balance";
 
+  const customerTitle =
+    customPackage
+      ? isBalancePayment
+        ? `Remaining balance paid for Custom Package ${booking.booking_code}`
+        : `Custom Package ${booking.booking_code} confirmed`
+      : isBalancePayment
+        ? `Remaining balance paid for ${booking.booking_code}`
+        : `Booking ${booking.booking_code} confirmed`;
+
+  const customerMessage =
+    customPackage
+      ? isBalancePayment
+        ? `Your remaining balance payment for Custom Package ${booking.booking_code} was successful.`
+        : "Your Custom Package payment was successful and your booking is now confirmed."
+      : isBalancePayment
+        ? `Your remaining balance payment for booking ${booking.booking_code} was successful.`
+        : "Your payment was successful and your booking is now confirmed.";
+
   await createNotification(
     {
       user_role: "customer",
-
-      user_id:
-        booking.customer_id,
-
-      title:
-        isBalancePayment
-          ? (
-              `Remaining balance paid for ` +
-              `${booking.booking_code}`
-            )
-          : (
-              `Booking ` +
-              `${booking.booking_code} ` +
-              `confirmed`
-            ),
-
-      message:
-        isBalancePayment
-          ? (
-              `Your remaining balance payment ` +
-              `for booking ` +
-              `${booking.booking_code} ` +
-              `was successful.`
-            )
-          : (
-              "Your payment was successful and " +
-              "your booking is now confirmed."
-            ),
-
+      user_id: booking.customer_id,
+      title: customerTitle,
+      message: customerMessage,
       type: "booking",
       ref_id: booking.id
     },
     connection
   );
 
+  const adminTitle =
+    customPackage
+      ? isBalancePayment
+        ? `Custom Package balance paid: ${booking.booking_code}`
+        : `Paid Custom Package ${booking.booking_code}`
+      : isBalancePayment
+        ? `Remaining balance paid: ${booking.booking_code}`
+        : `New paid booking ${booking.booking_code}`;
+
+  const adminMessage =
+    customPackage
+      ? isBalancePayment
+        ? `${booking.customer_name} paid the remaining balance for Custom Package ${booking.booking_code}.`
+        : `${booking.customer_name} successfully paid for Custom Package ${booking.booking_code}.`
+      : isBalancePayment
+        ? `${booking.customer_name} paid the remaining balance for booking ${booking.booking_code}.`
+        : `${booking.customer_name} successfully paid for a ${booking.event_type} booking.`;
+
   await createNotification(
     {
       user_role: "admin",
-
-      title:
-        isBalancePayment
-          ? (
-              `Remaining balance paid: ` +
-              `${booking.booking_code}`
-            )
-          : (
-              `New paid booking ` +
-              `${booking.booking_code}`
-            ),
-
-      message:
-        isBalancePayment
-          ? (
-              `${booking.customer_name} paid ` +
-              `the remaining balance for booking ` +
-              `${booking.booking_code}.`
-            )
-          : (
-              `${booking.customer_name} ` +
-              `successfully paid for a ` +
-              `${booking.event_type} booking.`
-            ),
-
+      title: adminTitle,
+      message: adminMessage,
       type: "booking",
       ref_id: booking.id
     },

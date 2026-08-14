@@ -3,16 +3,18 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Yus Party Shop Admin</title>
+  <title>Yus Party Shop Management Console</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0,0" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" defer></script>
+  <script src="js/shared/custom-request-helpers.js" defer></script>
   <script src="js/admin/core/ops-formatters.js" defer></script>
   <script src="js/admin/core/ops-client.js" defer></script>
   <script src="js/admin/core/ops-interface.js" defer></script>
   <script src="js/admin/features/ops-session.js" defer></script>
+  <script src="js/admin/features/ops-account.js" defer></script>
   <script src="js/admin/features/ops-routing.js" defer></script>
   <script src="js/admin/features/ops-notices.js" defer></script>
   <script src="js/admin/features/ops-config.js" defer></script>
@@ -25,9 +27,11 @@
   <script src="js/admin/features/ops-service-manager.js" defer></script>
   <script src="js/admin/features/ops-package-manager.js" defer></script>
   <script src="js/admin/features/ops-request-desk.js" defer></script>
+  <script src="js/admin/features/ops-ai-workspace.js" defer></script>
   <script src="js/admin/features/ops-intelligence.js" defer></script>
   <script src="js/admin/ops-app.js" defer></script>
   <link rel="stylesheet" href="./css/admin.css">
+  <link rel="stylesheet" href="./css/booking-fulfillment.css">
 </head>
 <body class="auth-pending">
   <section class="admin-auth-screen is-hidden" id="adminAuthScreen" aria-labelledby="adminAuthTitle">
@@ -38,14 +42,14 @@
             <span class="brand-mark"><span class="material-symbols-rounded">celebration</span></span>
             <div class="brand-copy">
               <strong>Yus Party Shop</strong>
-              <small>Admin Console</small>
+              <small>Management Console</small>
             </div>
           </div>
         </div>
 
         <div class="admin-auth-hero-body">
-          <span class="admin-auth-badge">Admin Access</span>
-          <h1 id="adminAuthTitle">Admin Login</h1>
+          <span class="admin-auth-badge">Management Access</span>
+          <h1 id="adminAuthTitle">Management Login</h1>
           <p>Sign in to manage bookings, rentals, products, and transactions.</p>
           <div class="admin-auth-highlights">
             <article>
@@ -78,7 +82,7 @@
           <div>
             <p class="admin-auth-kicker">Restricted Console</p>
             <h3>Welcome back</h3>
-            <p>Use an authorised admin, owner, or staff account to open the management console.</p>
+            <p>Use an authorised owner, staff, or system-administrator account to open the management console.</p>
           </div>
         </div>
 
@@ -119,11 +123,11 @@
         <span class="brand-mark"><span class="material-symbols-rounded">celebration</span></span>
         <span class="brand-copy">
           <strong>Yus Party Shop</strong>
-          <small>Admin Console</small>
+          <small>Management Console</small>
         </span>
       </button>
 
-      <nav class="sidebar-nav" aria-label="Admin navigation">
+      <nav class="sidebar-nav" aria-label="Management navigation">
         <button type="button" class="nav-item is-active" data-page-target="dashboard"><span class="material-symbols-rounded">dashboard</span><span>Dashboard</span></button>
         <button type="button" class="nav-item" data-page-target="bookings"><span class="material-symbols-rounded">event_note</span><span>Bookings & Rentals</span></button>
         <button type="button" class="nav-item" data-page-target="packages"><span class="material-symbols-rounded">inventory_2</span><span>Packages</span></button>
@@ -133,9 +137,10 @@
         <button type="button" class="nav-item" data-page-target="transactions"><span class="material-symbols-rounded">receipt_long</span><span>Transactions</span></button>
         <button type="button" class="nav-item" data-page-target="customers"><span class="material-symbols-rounded">groups</span><span>Customers</span></button>
         <button type="button" class="nav-item" data-page-target="requests"><span class="material-symbols-rounded">assignment_add</span><span>Custom Requests</span></button>
+        <button type="button" class="nav-item" data-page-target="ai-workspace"><span class="material-symbols-rounded">smart_toy</span><span>AI Workspace</span></button>
         <button type="button" class="nav-item" data-page-target="ai"><span class="material-symbols-rounded">query_stats</span><span>AI Business Insights</span></button>
         <button type="button" class="nav-item" data-page-target="activity"><span class="material-symbols-rounded">history</span><span>Activity Logs</span></button>
-        <button type="button" class="nav-item" data-page-target="settings"><span class="material-symbols-rounded">settings</span><span>Settings</span></button>
+        <button type="button" class="nav-item" data-page-target="settings"><span class="material-symbols-rounded">store</span><span>Shop Settings</span></button>
       </nav>
 
       <div class="sidebar-alerts" id="sidebarAlerts"></div>
@@ -150,7 +155,7 @@
           <div class="topbar-copy">
             <h1 id="topbarTitle">Dashboard</h1>
         <p class="topbar-breadcrumb">
-          <span>Admin Console</span>
+          <span>Management Console</span>
           <span class="crumb-separator">›</span>
           <span id="topbarCrumb">Dashboard</span>
         </p>
@@ -167,15 +172,22 @@
             <div class="notif-dropdown request-shortcut-dropdown" id="requestShortcutDropdown"></div>
           </div>
           <div class="profile-wrap">
-            <button type="button" class="profile-btn" id="profileBtn">
+            <button type="button" class="profile-btn" id="profileBtn" aria-label="Open account menu" aria-haspopup="true" aria-expanded="false" aria-controls="profileMenu">
               <span class="avatar" id="adminAvatarInitial">A</span>
               <span class="profile-copy">
-                <strong id="adminProfileName">Admin User</strong>
-                <small id="adminProfileRole">Administrator</small>
+                <strong id="adminProfileName">Management User</strong>
+                <small id="adminProfileRole">System Administrator</small>
               </span>              <span class="material-symbols-rounded">expand_more</span>
             </button>
             <div class="profile-menu" id="profileMenu">
-              <button type="button" data-page-target="settings"><span class="material-symbols-rounded">settings</span>Settings</button>
+              <div class="admin-profile-menu-summary">
+                <span class="avatar" id="adminMenuAvatar">A</span>
+                <span><strong id="adminMenuName">Management User</strong><small id="adminMenuRole">Admin</small></span>
+              </div>
+              <button type="button" data-page-target="account-profile"><span class="material-symbols-rounded">person</span>My Profile</button>
+              <button type="button" data-page-target="account-settings"><span class="material-symbols-rounded">manage_accounts</span>Account Settings</button>
+              <label class="switch-field admin-profile-theme-toggle" for="adminAccountThemeToggle"><span id="adminAccountThemeLabel">Dark Mode</span><input type="checkbox" id="adminAccountThemeToggle" role="switch" aria-label="Dark Mode"><span class="switch-control" aria-hidden="true"></span></label>
+              <div class="admin-profile-menu-divider" aria-hidden="true"></div>
               <button type="button" id="logoutBtn"><span class="material-symbols-rounded">logout</span>Logout</button>
             </div>
           </div>
@@ -200,7 +212,19 @@
 
           <div class="dashboard-grid">
             <article class="glass-card chart-card">
-              <div class="card-head"><div><h3>Daily Sales Overview</h3><p>Paid and partial collections from backend transactions.</p></div><span class="chip" id="dashSalesRange">Loading range</span></div>
+              <div class="card-head dashboard-sales-card-head">
+                <div><h3 id="dashSalesTitle">Monthly Sales Overview</h3><p>Partial and full payments collected during the selected period.</p></div>
+                <div class="dashboard-sales-period-control" role="group" aria-label="Sales chart period">
+                  <button type="button" class="dashboard-sales-period-button" data-dashboard-sales-period="week" aria-pressed="false">Week</button>
+                  <button type="button" class="dashboard-sales-period-button is-active" data-dashboard-sales-period="month" aria-pressed="true">Month</button>
+                  <button type="button" class="dashboard-sales-period-button" data-dashboard-sales-period="year" aria-pressed="false">Year</button>
+                </div>
+              </div>
+              <div class="dashboard-sales-range-nav">
+                <button type="button" class="icon-btn small" id="dashSalesPrev" aria-label="Previous sales period"><span class="material-symbols-rounded">chevron_left</span></button>
+                <strong id="dashSalesRange">Loading range</strong>
+                <button type="button" class="icon-btn small" id="dashSalesNext" aria-label="Next sales period"><span class="material-symbols-rounded">chevron_right</span></button>
+              </div>
               <div class="chart-box"><canvas id="dashboardSalesChart"></canvas></div>
             </article>
             <article class="glass-card chart-card">
@@ -256,13 +280,13 @@
           <article class="glass-card table-card">
             <div class="tabs"><button class="tab is-active" type="button">All Packages</button></div>
             <div class="filters-grid"><label>Event Type<select id="packageEventFilter"><option value="">All Event Types</option></select></label><label>Status<select id="packageStatusFilter"><option value="">All Statuses</option></select></label><label>Guest Range<select id="packageGuestFilter"><option value="">All Guest Ranges</option></select></label><label class="wide">Search<input type="search" id="packageSearch" placeholder="Search packages..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="packageApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="packageResetFilter">Reset</button></div></div>
-            <div class="table-wrap"><table><thead><tr><th>Package</th><th>Event Type</th><th>Guest Range</th><th>Base Price</th><th>Included Items / Services</th><th>Customizable</th><th>Status</th><th>Actions</th></tr></thead><tbody id="packagesBody"><tr><td colspan="8" class="table-empty">Loading packages...</td></tr></tbody></table></div>
+            <div class="table-wrap"><table><thead><tr><th>Package</th><th>Suitable Events</th><th>Guest Range</th><th>Base Price</th><th>Included Items / Services</th><th>Customizable</th><th>Status</th><th>Actions</th></tr></thead><tbody id="packagesBody"><tr><td colspan="8" class="table-empty">Loading packages...</td></tr></tbody></table></div>
           </article>
         </section>
 
         <section class="page-panel page" id="page-services" data-title="Services" data-crumb="Services">
           <div class="page-heading"><div><h2>Services</h2><p>Manage event services, rates, inclusions, and service availability.</p></div><button class="btn-primary" type="button" id="addServiceBtn"><span class="material-symbols-rounded">add</span>Add Service</button></div>
-          <div class="kpi-grid four"><article class="kpi-card glow-pink"><span class="kpi-icon material-symbols-rounded">design_services</span><div><small>Total Services</small><strong id="serviceTotal">—</strong><span>All services</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">check_circle</span><div><small>Active Services</small><strong id="serviceActive">—</strong><span>Available services</span></div></article><article class="kpi-card glow-blue"><span class="kpi-icon material-symbols-rounded">star</span><div><small>Most Requested Service</small><strong id="serviceMostRequested">—</strong><span id="serviceMostRequestedSub">From backend data</span></div></article><article class="kpi-card glow-blue"><span class="kpi-icon material-symbols-rounded">build</span><div><small>Customizable Services</small><strong id="serviceCustomizable">—</strong><span>Allow requests</span></div></article></div>
+          <div class="kpi-grid four"><article class="kpi-card glow-pink"><span class="kpi-icon material-symbols-rounded">design_services</span><div><small>Total Services</small><strong id="serviceTotal">—</strong><span>All services</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">check_circle</span><div><small>Active Services</small><strong id="serviceActive">—</strong><span>Available services</span></div></article><article class="kpi-card glow-blue"><span class="kpi-icon material-symbols-rounded">star</span><div><small>Most Requested Service</small><strong id="serviceMostRequested">—</strong><span id="serviceMostRequestedSub">Based on current activity</span></div></article><article class="kpi-card glow-blue"><span class="kpi-icon material-symbols-rounded">build</span><div><small>Customizable Services</small><strong id="serviceCustomizable">—</strong><span>Allow requests</span></div></article></div>
           <article class="glass-card table-card"><div class="filters-grid"><label>Service Category<select id="serviceCategoryFilter"><option value="">All Categories</option></select></label><label>Status<select id="serviceStatusFilter"><option value="">All Statuses</option></select></label><label>Pricing Type<select id="servicePricingFilter"><option value="">All Pricing</option></select></label><label>Customizable<select id="serviceCustomFilter"><option value="">All</option><option value="yes">Yes</option><option value="no">No</option></select></label><label class="wide">Search<input type="search" id="serviceSearch" placeholder="Search services..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="serviceApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="serviceResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Service</th><th>Category</th><th>Pricing</th><th>Inclusions / Details</th><th>Customizable</th><th>Status</th><th>Actions</th></tr></thead><tbody id="servicesBody"><tr><td colspan="7" class="table-empty">Loading services...</td></tr></tbody></table></div></article>
         </section>
 
@@ -321,7 +345,7 @@
 
 <div class="dashboard-grid"><article class="glass-card chart-card">
   <div class="card-head"><h3 id="transactionsMonthlyTitle">Collections by Month</h3><span class="chip" id="transactionsMonthlyRange">Loading range</span></div><div class="chart-box"><canvas id="transactionsMonthlyChart"></canvas></div></article><article class="glass-card chart-card"><div class="card-head"><div><h3>Collections by Source / Category</h3><p>Shows where collected payments came from.</p></div></div><div class="donut-layout"><div class="chart-box donut-box"><canvas id="transactionsMethodChart"></canvas></div><div class="legend-list" id="transactionsMethodLegend"></div></div></article></div>
-          <article class="glass-card table-card" id="transactionsReceiptsCard"><div class="tabs"><button class="tab is-active" type="button" data-transaction-tab="all">All Receipts</button><button class="tab" type="button" data-transaction-tab="booking">Booking / Rental Payments</button><button class="tab" type="button" data-transaction-tab="sales">Sales Orders / Shop Item Orders</button><button class="tab" type="button" data-transaction-tab="balances">Partial / Unpaid Balances</button></div><div class="filters-grid"><label>Date Range<input type="text" id="txnDateFilter" placeholder="YYYY, YYYY-MM, YYYY-MM-DD, or date range"></label><label>Payment Type<select id="txnTypeFilter"><option value="">All Types</option></select></label><label>Source / Category<select id="txnSourceFilter"><option value="">All Sources / Categories</option></select></label><label>Status<select id="txnStatusFilter"><option value="">All Statuses</option></select></label><label class="wide">Search<input type="search" id="txnSearch" placeholder="Search transactions..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="txnApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="txnResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Receipt No.</th><th>Booking Code</th><th>Customer</th><th>Payment Type</th><th>Amount Paid</th><th>Balance After</th><th>Payment Method</th><th>Source / Category</th><th>Status</th><th>Actions</th></tr></thead><tbody id="transactionsBody"><tr><td colspan="10" class="table-empty">Loading transactions...</td></tr></tbody></table></div></article>
+          <article class="glass-card table-card" id="transactionsReceiptsCard"><div class="tabs"><button class="tab is-active" type="button" data-transaction-tab="all">All Receipts</button><button class="tab" type="button" data-transaction-tab="booking">Booking / Rental Payments</button><button class="tab" type="button" data-transaction-tab="sales">Sales Orders / Shop Item Orders</button><button class="tab" type="button" data-transaction-tab="balances">Partial / Unpaid Balances</button></div><div class="filters-grid"><label>Date Range<input type="text" id="txnDateFilter" placeholder="YYYY, YYYY-MM, YYYY-MM-DD, or date range"></label><label>Payment Stage<select id="txnTypeFilter"><option value="">All Stages</option></select></label><label>Source / Category<select id="txnSourceFilter"><option value="">All Sources / Categories</option></select></label><label>Status<select id="txnStatusFilter"><option value="">All Statuses</option></select></label><label class="wide">Search<input type="search" id="txnSearch" placeholder="Search transactions..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="txnApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="txnResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Reference Code</th><th>Customer</th><th>Amount Paid</th><th>Balance After</th><th>Payment Method</th><th>Source / Category</th><th>Status</th><th>Actions</th></tr></thead><tbody id="transactionsBody"><tr><td colspan="8" class="table-empty">Loading transactions...</td></tr></tbody></table></div></article>
           <article class="glass-card table-card" id="transactionsSalesCard"><div class="card-head"><h3>Sales Orders / Shop Item Orders</h3><p id="salesOrdersCardNote">Sold shop item records remain under Transactions.</p></div><div class="table-wrap"><table><thead><tr><th>Order No.</th><th>Customer</th><th>Items Bought</th><th>Quantity</th><th>Total</th><th>Payment Method</th><th>Status</th><th>Actions</th></tr></thead><tbody id="salesOrdersBody"><tr><td colspan="8" class="table-empty">Loading sales orders...</td></tr></tbody></table></div></article>
         </section>
 
@@ -333,8 +357,74 @@
 
         <section class="page-panel page" id="page-requests" data-title="Custom Requests" data-crumb="Custom Requests">
           <div class="page-heading"><div><h2>Custom Requests</h2><p>Review customer custom event requests, requirements, and quotation progress.</p></div></div>
-          <div class="kpi-grid four"><article class="kpi-card glow-pink"><span class="kpi-icon material-symbols-rounded">assignment_add</span><div><small>Total Requests</small><strong id="requestTotal">—</strong><span>All-time requests</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">schedule</span><div><small>Pending Review</small><strong id="requestPending">—</strong><span>Awaiting admin action</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">request_quote</span><div><small>Quoted Requests</small><strong id="requestQuoted">—</strong><span>Quotes sent</span></div></article><article class="kpi-card glow-blue"><span class="kpi-icon material-symbols-rounded">approval</span><div><small>Approved Requests</small><strong id="requestApproved">—</strong><span>Confirmed requests</span></div></article></div>
-          <article class="glass-card table-card"><div class="filters-grid"><label>Request Status<select id="requestStatusFilter"><option value="">All Statuses</option></select></label><label>Event Type<select id="requestEventFilter"><option value="">All Event Types</option><option value="Host / Emcee Request">Host / Emcee Request</option></select></label><label>Budget Range<select id="requestBudgetFilter"><option value="">All Budgets</option></select></label><label>Requested Date<input type="text" id="requestDateFilter" placeholder="YYYY-MM-DD or date range"></label><label class="wide">Search<input type="search" id="requestSearch" placeholder="Search request code, customer, or event..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="requestApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="requestResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Request ID</th><th>Customer</th><th>Event Type</th><th>Requested Services / Requirements</th><th>Event Date</th><th>Budget</th><th>Status</th><th>Priority</th><th>Actions</th></tr></thead><tbody id="requestsBody"><tr><td colspan="9" class="table-empty">Loading custom requests...</td></tr></tbody></table></div></article>
+          <div class="kpi-grid four"><article class="kpi-card glow-pink"><span class="kpi-icon material-symbols-rounded">assignment_add</span><div><small>Total Requests</small><strong id="requestTotal">—</strong><span>All-time requests</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">schedule</span><div><small>Pending Review</small><strong id="requestPending">—</strong><span>Awaiting management review</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">rate_review</span><div><small>In Review</small><strong id="requestQuoted">—</strong><span>Requests being reviewed</span></div></article><article class="kpi-card glow-blue"><span class="kpi-icon material-symbols-rounded">approval</span><div><small>Approved Requests</small><strong id="requestApproved">—</strong><span>Confirmed requests</span></div></article></div>
+          <article class="glass-card custom-request-desk-card">
+            <div class="filters-grid custom-request-desk-filters"><label>Request Status<select id="requestStatusFilter"><option value="">All Statuses</option></select></label><label>Event Type<select id="requestEventFilter"><option value="">All Event Types</option><option value="Host / Emcee Request">Host / Emcee Request</option></select></label><label>Budget Range<select id="requestBudgetFilter"><option value="">All Budgets</option></select></label><label>Requested Date<input type="text" id="requestDateFilter" placeholder="YYYY-MM-DD or date range"></label><label class="wide">Search<input type="search" id="requestSearch" placeholder="Search request code, customer, or event..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="requestApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="requestResetFilter">Reset</button></div></div>
+            <div class="custom-request-desk" id="customRequestDesk">
+              <aside class="custom-request-inbox" aria-label="Request Inbox">
+                <div class="custom-request-inbox__heading"><div><span class="eyebrow">Request Inbox</span><h3>Conversations</h3></div><span id="requestInboxCount" class="custom-request-inbox__count">0</span></div>
+                <div id="requestsBody" class="custom-request-inbox__list"><div class="custom-request-inbox__empty">Loading custom requests...</div></div>
+              </aside>
+              <section class="custom-request-active-pane" id="customRequestActivePane" aria-live="polite">
+                <div class="custom-request-workspace-placeholder"><span class="material-symbols-rounded">forum</span><strong>Select a request</strong><p>Choose a customer conversation from the inbox.</p></div>
+              </section>
+            </div>
+          </article>
+        </section>
+
+        <section class="page-panel page" id="page-ai-workspace" data-title="AI Workspace" data-crumb="AI Workspace">
+          <header class="page-heading ai-workspace-heading">
+            <div>
+              <span class="eyebrow">Read-only business copilot</span>
+              <h2>AI Workspace</h2>
+              <p>Ask questions about PartyShop operations using verified business data.</p>
+            </div>
+            <button type="button" class="btn-ghost" id="aiWorkspaceClear">
+              <span class="material-symbols-rounded">delete_sweep</span>
+              Clear Conversation
+            </button>
+          </header>
+
+          <article class="glass-card ai-workspace-shell" aria-labelledby="aiWorkspaceStatusTitle">
+            <div class="ai-workspace-status">
+              <span class="ai-workspace-status-icon material-symbols-rounded" aria-hidden="true">verified_user</span>
+              <div>
+                <strong id="aiWorkspaceStatusTitle">Verified, read-only assistance</strong>
+                <p>Workspace can analyze and recommend review steps, but it cannot change PartyShop records.</p>
+              </div>
+              <span class="chip">Staff · Owner</span>
+            </div>
+
+            <div class="ai-workspace-conversation" id="aiWorkspaceConversation" role="log" aria-live="polite" aria-label="AI Workspace conversation">
+              <div class="ai-workspace-empty" id="aiWorkspaceEmpty">
+                <span class="ai-workspace-empty-icon material-symbols-rounded" aria-hidden="true">forum</span>
+                <h3>What would you like to review?</h3>
+                <p>Start with an operational or historical question. Results come from verified PartyShop records.</p>
+                <div class="ai-workspace-suggestions" id="aiWorkspaceSuggestions">
+                  <button type="button" data-workspace-question="What bookings need attention?">What bookings need attention?</button>
+                  <button type="button" data-workspace-question="What inventory is low or unavailable?">What inventory is low or unavailable?</button>
+                  <button type="button" data-workspace-question="Compare bookings this year with last year.">Compare bookings this year with last year.</button>
+                  <button type="button" data-workspace-question="Compare revenue this year with the same period last year.">Compare revenue this year with the same period last year.</button>
+                  <button type="button" data-workspace-question="Show monthly revenue for this year.">Show monthly revenue for this year.</button>
+                  <button type="button" data-workspace-question="Compare package and Sales Order revenue this year.">Compare package and Sales Order revenue this year.</button>
+                  <button type="button" data-workspace-question="Which packages generated the most collected revenue this year?">Which packages generated the most collected revenue this year?</button>
+                  <button type="button" data-workspace-question="Explain the latest AI Business Insights.">Explain the latest AI Business Insights.</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="ai-workspace-error is-hidden" id="aiWorkspaceError" role="alert"></div>
+
+            <form class="ai-workspace-composer" id="aiWorkspaceForm">
+              <label class="sr-only" for="aiWorkspaceInput">Ask AI Workspace</label>
+              <textarea id="aiWorkspaceInput" rows="2" maxlength="1000" placeholder="Ask about bookings, inventory, revenue, sales orders, or business insights..." required></textarea>
+              <button type="submit" class="btn-primary" id="aiWorkspaceSend">
+                <span class="material-symbols-rounded">send</span>
+                <span>Send</span>
+              </button>
+            </form>
+            <p class="ai-workspace-disclaimer">AI explanations may require review. Values shown in cards, tables, and charts come from verified PartyShop records.</p>
+          </article>
         </section>
 
        <section
@@ -342,7 +432,7 @@
         id="page-ai"
         data-title="AI Business Insights"
         data-crumb="AI Business Insights">
-  <div class="page-heading">
+  <header class="page-heading ai-insights-header">
     <div>
       <h2>AI Business Insights</h2>
 
@@ -353,7 +443,7 @@
       </p>
     </div>
 
-    <div class="filter-actions">
+    <div class="filter-actions ai-insights-header-actions">
       <button
         type="button"
         class="btn-secondary"
@@ -374,6 +464,8 @@
       <span
         class="chip"
         id="aiGenerationStatus"
+        role="status"
+        aria-live="polite"
       >
         Not generated
       </span>
@@ -381,20 +473,73 @@
       <small
         class="muted-text"
         id="aiGeneratedAt"
+        aria-live="polite"
       >
-        Database metrics are available
-        without using the OpenAI API.
+        Verified business metrics and forecasts are
+        available before generating an AI analysis.
       </small>
     </div>
-  </div>
-          <div class="kpi-grid four"><article class="kpi-card glow-pink"><span class="kpi-icon material-symbols-rounded">event_available</span><div><small>Total Bookings Forecast</small><strong id="aiBookingForecast">—</strong><span>Projected / estimated</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">payments</span><div><small>Projected Revenue</small><strong id="aiRevenueForecast">—</strong><span>Expected estimate</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">trending_up</span><div><small>High-Demand Services</small><strong id="aiHighDemand">—</strong><span>Rising demand</span></div></article><article class="kpi-card glow-blue"><span class="kpi-icon material-symbols-rounded">warning</span><div><small>Risk Alerts</small><strong id="aiRiskAlerts">—</strong><span>Need review</span></div></article></div>
+  </header>
+
+  <section class="ai-section" aria-labelledby="aiOutlookHeading">
+    <div class="ai-section-heading">
+      <div>
+        <span class="ai-section-eyebrow">Statistical outlook</span>
+        <h3 id="aiOutlookHeading">Next-Month Outlook</h3>
+      </div>
+      <p>Expected values and model-derived estimated ranges for the next forecast month.</p>
+    </div>
+
+    <div class="ai-outlook-grid">
+      <article class="ai-outlook-card is-bookings">
+        <span class="ai-outlook-icon material-symbols-rounded" aria-hidden="true">event_available</span>
+        <div class="ai-outlook-copy">
+          <small>Next Month Booking Forecast</small>
+          <strong id="aiBookingForecast">—</strong>
+          <span id="aiBookingForecastMonth">Month unavailable</span>
+          <p id="aiBookingForecastRange">Estimated range unavailable</p>
+        </div>
+      </article>
+
+      <article class="ai-outlook-card is-revenue">
+        <span class="ai-outlook-icon material-symbols-rounded" aria-hidden="true">payments</span>
+        <div class="ai-outlook-copy">
+          <small>Next Month Revenue Forecast</small>
+          <strong id="aiRevenueForecast">—</strong>
+          <span id="aiRevenueForecastMonth">Month unavailable</span>
+          <p id="aiRevenueForecastRange">Estimated range unavailable</p>
+        </div>
+      </article>
+
+      <article class="ai-outlook-card is-service">
+        <span class="ai-outlook-icon material-symbols-rounded" aria-hidden="true">history</span>
+        <div class="ai-outlook-copy">
+          <small>Most Booked Service</small>
+          <strong id="aiMostBookedService">—</strong>
+          <span>Historical performance</span>
+          <p id="aiMostBookedServiceDetail">No recorded service demand yet.</p>
+        </div>
+      </article>
+
+      <article class="ai-outlook-card is-risk">
+        <span class="ai-outlook-icon material-symbols-rounded" aria-hidden="true">warning</span>
+        <div class="ai-outlook-copy">
+          <small>AI Risk Signals</small>
+          <strong id="aiRiskAlerts">—</strong>
+          <span>Material signals returned</span>
+          <p>Advisory only · manual review required</p>
+        </div>
+      </article>
+    </div>
+  </section>
           <article
   class="glass-card ai-health-card is-loading"
   id="aiBusinessHealthCard"
+  aria-labelledby="aiBusinessHealthHeading"
 >
   <div class="card-head">
     <div>
-      <h3>Business Health Score</h3>
+      <h3 id="aiBusinessHealthHeading">Business Health Score</h3>
       <p>
         Deterministic score based on booking
         operations, payment health, revenue
@@ -402,13 +547,20 @@
         readiness.
       </p>
     </div>
-    <span
-
-      class="chip"
-      id="aiBusinessHealthMethodology"
-    >
-      Loading methodology
-    </span>
+    <details class="ai-health-methodology">
+      <summary>How score is calculated</summary>
+      <div class="ai-health-methodology-panel">
+        <small id="aiBusinessHealthMethodology">
+          Loading methodology
+        </small>
+        <dl id="aiBusinessHealthMethodologyWeights">
+          <div>
+            <dt>Components</dt>
+            <dd>Loading point weights</dd>
+          </div>
+        </dl>
+      </div>
+    </details>
   </div>
   <div class="ai-health-layout">
     <div class="ai-health-overview">
@@ -421,7 +573,7 @@
         <strong id="aiBusinessHealthScore">
           —
         </strong>
-        <span>/100</span>
+        <span>out of 100</span>
       </div>
       <div class="ai-health-copy">
         <span
@@ -434,6 +586,11 @@
           Calculating the verified business
           health breakdown.
         </p>
+        <div
+          class="ai-health-strong-areas"
+          id="aiBusinessHealthStrongAreas"
+          aria-live="polite"
+        ></div>
       </div>
     </div>
     <div
@@ -448,19 +605,16 @@
 
   <article
   class="glass-card ai-forecast-quality-card"
+  aria-labelledby="aiForecastReliabilityHeading"
 >
   <div class="card-head">
     <div>
-      <h3>
-        Forecast Confidence &amp;
-        Model Quality
+      <h3 id="aiForecastReliabilityHeading">
+        Forecast Reliability
       </h3>
 
       <p>
-        Shows how much completed history
-        was used and how closely each
-        statistical model fitted the
-        historical data.
+        Business-readable context for how much history supports each forecast and how uncertainty changes over time.
       </p>
     </div>
 
@@ -472,24 +626,66 @@
   <div class="ai-forecast-quality-grid">
     <section
       class="ai-forecast-quality-item"
-      id="aiRevenueForecastQuality"
+      id="aiBookingForecastQuality"
     >
       <p class="muted-text">
-        Loading revenue forecast quality.
+        Loading booking forecast reliability.
       </p>
     </section>
 
     <section
       class="ai-forecast-quality-item"
-      id="aiBookingForecastQuality"
+      id="aiRevenueForecastQuality"
     >
       <p class="muted-text">
-        Loading booking forecast quality.
+        Loading revenue forecast reliability.
       </p>
     </section>
   </div>
 </article>
-          <div class="dashboard-grid"><article class="glass-card chart-card"><div class="card-head"><div><h3>Booking & Revenue Forecast</h3><p>Forecasts are estimates based on historical bookings, seasonality, and current demand signals.</p></div><span class="chip">Expected Projections</span></div><div class="chart-box"><canvas id="aiForecastChart"></canvas></div></article><article class="glass-card chart-card"><div class="card-head"><h3>Demand by Service Category</h3></div><div class="donut-layout"><div class="chart-box donut-box"><canvas id="aiDemandChart"></canvas></div><div class="legend-list" id="aiDemandLegend"></div></div></article></div>
+  <section class="ai-forecast-grid" aria-label="Booking and revenue forecasts">
+    <article class="glass-card chart-card ai-forecast-chart-card" aria-labelledby="aiBookingForecastHeading">
+      <div class="card-head">
+        <div>
+          <span class="ai-section-eyebrow">Bookings</span>
+          <h3 id="aiBookingForecastHeading">Booking Demand Forecast</h3>
+          <p>Completed monthly bookings followed by expected demand and its estimated range.</p>
+        </div>
+        <span class="chip">Bookings</span>
+      </div>
+      <div class="chart-box ai-forecast-chart-box" id="aiBookingForecastChartBox">
+        <canvas id="aiBookingForecastChart" role="img" aria-label="Historical booking demand and booking forecast with estimated range"></canvas>
+        <div class="ai-chart-state is-hidden" id="aiBookingForecastEmpty" role="status"></div>
+      </div>
+      <p class="ai-forecast-disclaimer"><span aria-hidden="true">ⓘ</span> Forecasts are estimates, not guarantees.</p>
+    </article>
+
+    <article class="glass-card chart-card ai-forecast-chart-card" aria-labelledby="aiRevenueForecastHeading">
+      <div class="card-head">
+        <div>
+          <span class="ai-section-eyebrow">Revenue</span>
+          <h3 id="aiRevenueForecastHeading">Revenue Forecast</h3>
+          <p>Completed monthly collected revenue followed by the expected amount and estimated range.</p>
+        </div>
+        <span class="chip">Philippine Peso</span>
+      </div>
+      <div class="chart-box ai-forecast-chart-box" id="aiRevenueForecastChartBox">
+        <canvas id="aiRevenueForecastChart" role="img" aria-label="Historical collected revenue and revenue forecast with estimated range"></canvas>
+        <div class="ai-chart-state is-hidden" id="aiRevenueForecastEmpty" role="status"></div>
+      </div>
+      <p class="ai-forecast-disclaimer"><span aria-hidden="true">ⓘ</span> Forecasts are estimates, not guarantees.</p>
+    </article>
+  </section>
+
+  <section class="ai-section" aria-labelledby="aiPerformanceHeading">
+    <div class="ai-section-heading">
+      <div>
+        <span class="ai-section-eyebrow">Verified history</span>
+        <h3 id="aiPerformanceHeading">Business Performance</h3>
+      </div>
+      <p>Recorded package, product, service, and booking patterns. These are historical analytics, not forecasts.</p>
+    </div>
+
           <div class="ai-performance-grid">
         <article
           class="glass-card ai-performance-card"
@@ -555,15 +751,48 @@
           </div>
         </article>
       </div>
-          <div class="insight-grid">
-  <article class="glass-card">
+
+      <div class="ai-performance-grid ai-performance-secondary-grid">
+        <article class="glass-card ai-performance-card">
+          <div class="card-head">
+            <div>
+              <h3>Service Demand</h3>
+              <p>Most-booked individual services from recorded booking history.</p>
+            </div>
+            <span class="chip">Historical</span>
+          </div>
+          <div class="ai-performance-list" id="aiServiceDemandList" aria-live="polite">
+            <p class="muted-text">Loading service demand.</p>
+          </div>
+        </article>
+
+        <article class="glass-card ai-performance-card">
+          <div class="card-head">
+            <div>
+              <h3>Booking &amp; Event Patterns</h3>
+              <p>Recorded event types, preferred event days, and repeat-customer activity.</p>
+            </div>
+            <span class="chip">Historical</span>
+          </div>
+          <div class="ai-pattern-list" id="aiBookingPatternsList" aria-live="polite">
+            <p class="muted-text">Loading booking patterns.</p>
+          </div>
+        </article>
+      </div>
+  </section>
+  <section class="ai-analysis-sections" aria-label="AI interpretation">
+  <article class="glass-card ai-summary-card" aria-labelledby="aiExecutiveSummaryHeading">
     <div class="card-head">
-      <h3>AI Insights Summary</h3>
+      <div>
+        <span class="ai-section-eyebrow">Overall interpretation</span>
+        <h3 id="aiExecutiveSummaryHeading">Executive AI Summary</h3>
+      </div>
     </div>
 
     <div
-      class="stack-list"
+      class="ai-summary-content"
       id="aiSummaryList"
+      aria-live="polite"
     >
       <p class="muted-text">
         Generate an AI analysis to view
@@ -572,14 +801,18 @@
     </div>
   </article>
 
-  <article class="glass-card">
+  <article class="glass-card ai-analysis-card" aria-labelledby="aiFindingsHeading">
     <div class="card-head">
-      <h3>Generated Findings</h3>
+      <div>
+        <span class="ai-section-eyebrow">Patterns and meaning</span>
+        <h3 id="aiFindingsHeading">AI Findings</h3>
+      </div>
     </div>
 
     <div
-      class="stack-list"
+      class="ai-finding-grid"
       id="aiGeneratedInsightsList"
+      aria-live="polite"
     >
       <p class="muted-text">
         Generate an AI analysis to view
@@ -588,14 +821,38 @@
     </div>
   </article>
 
-  <article class="glass-card">
+  <article class="glass-card ai-analysis-card" aria-labelledby="aiRiskSignalsHeading">
     <div class="card-head">
-      <h3>Smart Recommendations</h3>
+      <div>
+        <span class="ai-section-eyebrow">Material uncertainties</span>
+        <h3 id="aiRiskSignalsHeading">AI Risk Signals</h3>
+      </div>
     </div>
 
     <div
-      class="stack-list"
+      class="ai-risk-list"
+      id="aiRisksList"
+      aria-live="polite"
+    >
+      <p class="muted-text">
+        Generate an AI analysis to view
+        grounded risk signals.
+      </p>
+    </div>
+  </article>
+
+  <article class="glass-card ai-analysis-card" aria-labelledby="aiRecommendationsHeading">
+    <div class="card-head">
+      <div>
+        <span class="ai-section-eyebrow">Manual next steps</span>
+        <h3 id="aiRecommendationsHeading">Smart Recommendations</h3>
+      </div>
+    </div>
+
+    <div
+      class="ai-recommendation-grid"
       id="aiRecommendationsList"
+      aria-live="polite"
     >
       <p class="muted-text">
         Generate an AI analysis to view
@@ -604,41 +861,12 @@
     </div>
   </article>
 
-  <article class="glass-card">
-    <div class="card-head">
-      <h3>Risks &amp; Alerts</h3>
-    </div>
+</section>
 
-    <div
-      class="stack-list"
-      id="aiRisksList"
-    >
-      <p class="muted-text">
-        Loading alerts.
-      </p>
-    </div>
-  </article>
-
-  <article class="glass-card seasonal-card">
-    <div class="card-head">
-      <h3>Philippine Seasonal Context</h3>
-    </div>
-
-    <div
-      class="stack-list"
-      id="aiSeasonalList"
-    >
-      <p class="muted-text">
-        Loading seasonal context.
-      </p>
-    </div>
-  </article>
-</div>
-
-<article class="glass-card ai-usage-card">
+<article class="glass-card ai-usage-card" aria-labelledby="aiUsageHeading">
   <div class="card-head ai-usage-card-head">
     <div>
-      <h3>AI Usage &amp; Cost Monitoring</h3>
+      <h3 id="aiUsageHeading">AI Usage &amp; Cost Monitoring</h3>
 
       <p>
         Review actual OpenAI requests, cached analysis
@@ -685,21 +913,9 @@
       </span>
 
       <div>
-        <small>Actual API Requests</small>
+        <small>Actual OpenAI Requests</small>
         <strong id="aiUsageRequestCount">0</strong>
-        <p>Requests sent to OpenAI</p>
-      </div>
-    </article>
-
-    <article class="ai-usage-kpi">
-      <span class="material-symbols-rounded">
-        check_circle
-      </span>
-
-      <div>
-        <small>Successful</small>
-        <strong id="aiUsageSuccessCount">0</strong>
-        <p>Completed AI requests</p>
+        <p id="aiUsageRequestSuccessMeta">0 successful requests</p>
       </div>
     </article>
 
@@ -709,7 +925,7 @@
       </span>
 
       <div>
-        <small>Failed</small>
+        <small>Failed Requests</small>
         <strong id="aiUsageFailureCount">0</strong>
         <p>Requests needing review</p>
       </div>
@@ -828,7 +1044,7 @@
       <div class="ai-usage-panel-head">
         <div>
           <small>Model Distribution</small>
-          <h4>Usage by Model</h4>
+          <h4 id="aiUsageModelHeading">Usage by Model</h4>
         </div>
       </div>
 
@@ -883,10 +1099,10 @@
     </div>
   </div>
 </article>
-    <article class="glass-card ai-history-card">
+<article class="glass-card ai-history-card" aria-labelledby="aiPreviousAnalysesHeading">
   <div class="card-head">
     <div>
-      <h3>Previous Analyses</h3>
+      <h3 id="aiPreviousAnalysesHeading">Previous Analyses</h3>
 
       <p>
         Review saved AI analyses and their
@@ -921,8 +1137,65 @@
           <article class="glass-card table-card"><div class="filters-grid"><label>Module<select id="activityModuleFilter"><option value="">All Modules</option></select></label><label>Action<select id="activityActionFilter"><option value="">All Actions</option></select></label><label class="wide">Search<input type="search" id="activitySearch" placeholder="Search staff, action, module, or details..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="activityApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="activityResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Date / Time</th><th>Staff</th><th>Action</th><th>Module</th><th>Details</th><th>Status</th></tr></thead><tbody id="activityBody"><tr><td colspan="6" class="table-empty">Loading activity logs...</td></tr></tbody></table></div></article>
         </section>
 
-        <section class="page-panel page" id="page-settings" data-title="Settings" data-crumb="Settings">
-          <div class="page-heading"><div><h2>Settings</h2><p>Manage admin display settings and shop profile information.</p></div></div>
+        <section class="page-panel page" id="page-account-profile" data-title="My Profile" data-crumb="My Profile">
+          <div class="page-heading"><div><h2>My Profile</h2><p>Manage your authenticated management account information.</p></div></div>
+          <div class="admin-account-grid">
+            <article class="glass-card admin-account-form-card">
+              <div class="card-head"><div><h3>Profile Information</h3><p>Update the contact details attached to your account.</p></div></div>
+              <form id="adminAccountProfileForm" class="management-form">
+                <div class="admin-account-photo-row">
+                  <span class="avatar admin-account-photo" id="adminAccountPhotoPreview">A</span>
+                  <div>
+                    <strong>Profile Photo</strong>
+                    <p class="muted-text">Use a square JPG or PNG image.</p>
+                    <div class="admin-account-photo-actions">
+                      <button type="button" class="btn-secondary small" id="adminAccountPhotoButton">Change Photo</button>
+                      <button type="button" class="btn-ghost small" id="adminAccountPhotoRemove">Remove Photo</button>
+                    </div>
+                    <input type="file" id="adminAccountPhotoInput" accept="image/*" hidden>
+                  </div>
+                </div>
+                <div class="management-form-grid admin-account-fields">
+                  <label>Full Name<input id="adminAccountName" name="full_name" autocomplete="name" required></label>
+                  <label>Email Address<input id="adminAccountEmail" name="email" type="email" autocomplete="email" required></label>
+                  <label>Phone Number<input id="adminAccountPhone" name="phone" autocomplete="tel"></label>
+                  <label class="wide">Complete Address<textarea id="adminAccountAddress" name="address" rows="3" autocomplete="street-address" required></textarea></label>
+                </div>
+                <div class="form-actions"><button type="submit" class="btn-primary"><span class="material-symbols-rounded">save</span>Save Changes</button></div>
+              </form>
+            </article>
+            <aside class="glass-card admin-account-summary-card">
+              <span class="avatar large" id="adminAccountSummaryAvatar">A</span>
+              <div><h3 id="adminAccountSummaryName">Management User</h3><p id="adminAccountSummaryEmail">No email saved</p><label>Role<input id="adminAccountRole" readonly aria-readonly="true"></label></div>
+            </aside>
+          </div>
+        </section>
+
+        <section class="page-panel page" id="page-account-settings" data-title="Account Settings" data-crumb="Account Settings">
+          <div class="page-heading"><div><h2>Account Settings</h2><p>Manage your password and account security.</p></div></div>
+          <article class="glass-card admin-security-card">
+            <div class="card-head"><div><span class="eyebrow">Security</span><h3>Change Password</h3><p>Enter your current password before choosing a new one.</p></div></div>
+            <form id="adminAccountPasswordForm" class="management-form admin-account-password-form">
+              <label>Current Password<span class="admin-account-password-field"><input id="adminCurrentPassword" type="password" maxlength="128" autocomplete="current-password" aria-describedby="admin-current-password-feedback" required><button type="button" data-admin-password-toggle="adminCurrentPassword" aria-label="Show password"><span class="material-symbols-rounded">visibility</span></button></span><small class="field-validation-feedback" id="admin-current-password-feedback" aria-live="polite"></small></label>
+              <div class="management-form-grid">
+                <label>New Password<span class="admin-account-password-field"><input id="adminNewPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" aria-describedby="admin-new-password-feedback admin-password-requirements" required><button type="button" data-admin-password-toggle="adminNewPassword" aria-label="Show password"><span class="material-symbols-rounded">visibility</span></button></span><small class="field-validation-feedback" id="admin-new-password-feedback" aria-live="polite"></small></label>
+                <label>Confirm New Password<span class="admin-account-password-field"><input id="adminConfirmPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" aria-describedby="admin-password-match" required><button type="button" data-admin-password-toggle="adminConfirmPassword" aria-label="Show password"><span class="material-symbols-rounded">visibility</span></button></span><small class="password-match-feedback" id="admin-password-match" aria-live="polite"></small></label>
+              </div>
+              <div class="password-strength-panel">
+                <div class="password-strength-heading"><span>Password Strength</span><strong id="admin-password-strength-label">Weak</strong></div>
+                <div class="password-strength-track" aria-hidden="true"><div class="password-strength-bar" id="admin-password-strength-bar" data-strength="empty"></div></div>
+                <ul class="password-requirements" id="admin-password-requirements" aria-live="polite">
+                  <li id="admin-password-length"><span aria-hidden="true">&#10003;</span>Use at least 8 characters.</li>
+                  <li id="admin-password-content"><span aria-hidden="true">&#10003;</span>At least one non-whitespace character</li>
+                </ul>
+              </div>
+              <div class="form-actions"><button type="submit" class="btn-primary" id="adminPasswordUpdateButton" disabled><span class="material-symbols-rounded">lock_reset</span>Update Password</button></div>
+            </form>
+          </article>
+        </section>
+
+        <section class="page-panel page" id="page-settings" data-title="Shop Settings" data-crumb="Shop Settings">
+          <div class="page-heading"><div><h2>Shop Settings</h2><p>Manage console display settings and shop profile information.</p></div></div>
           <div class="settings-grid"><article class="glass-card"><div class="card-head"><h3>Shop Settings</h3></div><div class="settings-fields" id="shopSettingsFields"><p class="muted-text">Loading settings...</p></div></article><article class="glass-card"><div class="card-head"><h3>Shop Profile Preview</h3></div><div class="stack-list" id="shopProfilePreview"><p class="muted-text">Loading profile preview...</p></div></article></div>
         </section>
       </main>
@@ -975,7 +1248,23 @@
           <h4>Basic Package Details</h4>
           <div class="package-form-grid">
             <label>Package Name<input type="text" id="pkgName" name="name" required></label>
-            <label>Event Type<select id="pkgEventType" name="event_type" required><option value="">Select event type</option><option>Birthday</option><option>Wedding</option><option>Debut</option><option>Christening / Baptism</option><option>Corporate</option><option>Graduation</option><option>Anniversary</option><option>Kids Party</option><option>Others</option></select></label>
+            <fieldset class="package-event-types-fieldset wide" aria-describedby="pkgEventTypesHelp pkgEventTypesError">
+              <legend>Suitable Event Types <span class="required-marker" id="pkgEventTypesRequiredMarker" aria-hidden="true">*</span><span class="sr-only"> required when availability is restricted</span></legend>
+              <label class="switch-field package-all-events-toggle"><input type="checkbox" id="pkgAllEventTypes" name="applies_to_all_events"><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Suitable for all event types</span></label>
+              <div class="package-event-type-grid" id="pkgEventTypeOptions">
+                <label class="package-event-type-option"><input type="checkbox" name="event_types" value="Birthday"><span>Birthday</span></label>
+                <label class="package-event-type-option"><input type="checkbox" name="event_types" value="Wedding"><span>Wedding</span></label>
+                <label class="package-event-type-option"><input type="checkbox" name="event_types" value="Debut"><span>Debut</span></label>
+                <label class="package-event-type-option"><input type="checkbox" name="event_types" value="Christening / Baptism"><span>Christening / Baptism</span></label>
+                <label class="package-event-type-option"><input type="checkbox" name="event_types" value="Corporate"><span>Corporate</span></label>
+                <label class="package-event-type-option"><input type="checkbox" name="event_types" value="Graduation"><span>Graduation</span></label>
+                <label class="package-event-type-option"><input type="checkbox" name="event_types" value="Anniversary"><span>Anniversary</span></label>
+                <label class="package-event-type-option"><input type="checkbox" name="event_types" value="Kids Party"><span>Kids Party</span></label>
+                <label class="package-event-type-option"><input type="checkbox" name="event_types" value="Others"><span>Others</span></label>
+              </div>
+              <small class="form-help" id="pkgEventTypesHelp">Choose one or more suitable events, or enable all event types.</small>
+              <small class="package-field-error" id="pkgEventTypesError" role="alert" hidden></small>
+            </fieldset>
             <label class="wide">Description<textarea id="pkgDescription" name="description" rows="4"></textarea></label>
             <label class="span-2">Base Price
               <input type="text" id="pkgBasePrice" name="price" inputmode="decimal" maxlength="9" required>
@@ -1037,14 +1326,15 @@
     </section>
   </div>
 
-  <div class="admin-modal management-modal" id="managementModal" aria-hidden="true">
+  <div class="admin-modal management-modal" id="managementModal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="managementModalTitle" aria-describedby="managementModalSubtitle">
     <section class="admin-modal-panel management-modal-panel">
       <button type="button" class="drawer-close" id="managementModalClose" aria-label="Close modal"><span class="material-symbols-rounded">close</span></button>
-      <div class="card-head">
+      <div class="card-head management-modal-head">
         <div>
           <h3 id="managementModalTitle">Details</h3>
           <p id="managementModalSubtitle">Review details and actions.</p>
         </div>
+        <div class="management-modal-header-actions" id="managementModalHeaderActions" hidden></div>
       </div>
       <div class="management-modal-body" id="managementModalBody"></div>
       <footer class="drawer-footer management-modal-footer" id="managementModalFooter">

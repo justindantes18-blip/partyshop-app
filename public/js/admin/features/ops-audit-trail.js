@@ -23,7 +23,7 @@ function renderActivityLogs() {
   if (!body) return;
   body.innerHTML = filtered.length ? filtered.map((l) => `<tr>
     <td>${esc(formatDate(firstValue(l, ["created_at", "date", "timestamp"])))}<br><small>${esc(formatTime(firstValue(l, ["created_at", "time", "timestamp"])))}</small></td>
-    <td>${esc(firstValue(l, ["staff_name", "admin_name", "user_name"], "Admin"))}</td>
+    <td>${esc(firstValue(l, ["staff_name", "admin_name", "user_name"], "Management User"))}</td>
     <td>${esc(firstValue(l, ["action_type", "action", "activity"], "—"))}</td>
     <td>${esc(firstValue(l, ["module", "entity", "area"], "—"))}</td>
     <td>${esc(firstValue(l, ["details", "description", "message"], "—"))}</td>

@@ -1,7 +1,73 @@
 // Shared operational Dashboard loading, presentation, charts, and alerts.
 
+const DASHBOARD_SALES_TITLES = {
+  week: "Weekly Sales Overview",
+  month: "Monthly Sales Overview",
+  year: "Yearly Sales Overview"
+};
+
+let dashboardSalesPeriod = "month";
+let dashboardSalesAnchor = new Date();
+let dashboardSalesRequestSequence = 0;
+
+function formatDashboardSalesAnchor(date = dashboardSalesAnchor) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function setDashboardSalesLoading(loading) {
+  $all("[data-dashboard-sales-period]").forEach(button => {
+    button.disabled = loading;
+  });
+  if ($("#dashSalesPrev")) $("#dashSalesPrev").disabled = loading;
+  if ($("#dashSalesNext")) $("#dashSalesNext").disabled = loading;
+}
+
+async function loadDashboardSalesRange() {
+  const requestSequence = ++dashboardSalesRequestSequence;
+  setDashboardSalesLoading(true);
+  try {
+    const data = await fetchJson(API.dashboardRange(dashboardSalesPeriod, formatDashboardSalesAnchor()));
+    if (requestSequence !== dashboardSalesRequestSequence) return appState.data.dashboard;
+    appState.data.dashboard = data || null;
+    renderDashboard();
+    return appState.data.dashboard;
+  } catch (error) {
+    if (requestSequence === dashboardSalesRequestSequence) showToast(error.message || "Unable to load the selected sales range.", "error");
+    return appState.data.dashboard;
+  } finally {
+    if (requestSequence === dashboardSalesRequestSequence) setDashboardSalesLoading(false);
+  }
+}
+
+function shiftDashboardSalesRange(direction) {
+  const next = new Date(dashboardSalesAnchor.getFullYear(), dashboardSalesAnchor.getMonth(), dashboardSalesAnchor.getDate());
+  if (dashboardSalesPeriod === "week") next.setDate(next.getDate() + (direction * 7));
+  else if (dashboardSalesPeriod === "year") next.setFullYear(next.getFullYear() + direction);
+  else {
+    next.setDate(1);
+    next.setMonth(next.getMonth() + direction);
+  }
+  dashboardSalesAnchor = next;
+  loadDashboardSalesRange();
+}
+
+function setupDashboardSalesControls() {
+  $all("[data-dashboard-sales-period]").forEach(button => {
+    button.addEventListener("click", () => {
+      const nextPeriod = button.dataset.dashboardSalesPeriod;
+      if (!DASHBOARD_SALES_TITLES[nextPeriod] || nextPeriod === dashboardSalesPeriod) return;
+      dashboardSalesPeriod = nextPeriod;
+      loadDashboardSalesRange();
+    });
+  });
+  $("#dashSalesPrev")?.addEventListener("click", () => shiftDashboardSalesRange(-1));
+  $("#dashSalesNext")?.addEventListener("click", () => shiftDashboardSalesRange(1));
+}
+
 async function loadDashboard() {
-  const data = await fetchFirstAvailable([API.dashboard], null);
+  const data = await fetchFirstAvailable([
+    API.dashboardRange(dashboardSalesPeriod, formatDashboardSalesAnchor())
+  ], null);
   appState.data.dashboard = data || null;
   renderDashboard();
   return appState.data.dashboard;
@@ -15,9 +81,8 @@ function renderDashboard() {
   setText("dashTotalBookings", formatCount(dashboard.totalBookings ?? 0));
   setText("dashUpcomingEvents", formatCount(dashboard.upcomingEvents ?? 0));
   setText("dashMonthlyRevenue", formatPeso(dashboard.monthlyRevenue ?? 0));
-  setText("dashMonthlyRevenueSub", dashboard.salesRangeLabel || currentMonthYearLabel());
+  setText("dashMonthlyRevenueSub", dashboard.monthlyRevenueRangeLabel || currentMonthYearLabel());
   setText("dashPendingRequests", formatCount(pendingRequests));
-  setText("requestBadge", formatCount(pendingRequests));
 
   const body = $("#dashboardBookingsBody");
   if (body) {
@@ -59,18 +124,27 @@ function sumCurrentMonth(items, amountKeys) {
 }
 
 function renderDashboardCharts() {
+  const dashboard = appState.data.dashboard || {};
+  dashboardSalesPeriod = DASHBOARD_SALES_TITLES[dashboard.salesPeriod]
+    ? dashboard.salesPeriod
+    : dashboardSalesPeriod;
+  setText("dashSalesTitle", DASHBOARD_SALES_TITLES[dashboardSalesPeriod]);
+  setText("dashSalesRange", dashboard.salesRangeLabel || currentMonthYearLabel());
+  $all("[data-dashboard-sales-period]").forEach(button => {
+    const active = button.dataset.dashboardSalesPeriod === dashboardSalesPeriod;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+
   if (!window.Chart) return;
   Chart.defaults.color = "#9ca8bd";
   Chart.defaults.borderColor = "rgba(151, 174, 209, 0.13)";
   Chart.defaults.font.family = "'DM Sans', system-ui, sans-serif";
 
-  const dashboard = appState.data.dashboard || {};
   const dailySales = asArray(dashboard.dailySales);
   const days = dailySales.length ? dailySales.map((row) => firstValue(row, ["label", "day"], "")) : Array.from({ length: 31 }, (_, i) => String(i + 1));
   const partial = dailySales.length ? dailySales.map((row) => Number(firstValue(row, ["partial_total"], 0))) : Array(31).fill(0);
   const full = dailySales.length ? dailySales.map((row) => Number(firstValue(row, ["full_total"], 0))) : Array(31).fill(0);
-  setText("dashSalesRange", dashboard.salesRangeLabel || currentMonthYearLabel());
-
   createLineChart("dashboardSalesChart", days, [
     { label: "Partial Payments", data: partial, borderColor: "#ff65bb", backgroundColor: "rgba(255, 47, 146, .16)", pointBackgroundColor: "#ff65bb", pointBorderColor: "#fff", pointRadius: 3, pointHoverRadius: 5, borderWidth: 3, tension: .38, fill: true },
     { label: "Full / Final Payments", data: full, borderColor: "#168cff", backgroundColor: "rgba(22, 140, 255, .14)", pointBackgroundColor: "#168cff", pointBorderColor: "#fff", pointRadius: 3, pointHoverRadius: 5, borderWidth: 3, tension: .38, fill: true },
@@ -96,9 +170,12 @@ function renderSidebarAlerts() {
     ? Number(backendPartial || 0)
     : countOpenPartialPayments(appState.data.transactions);
   const alerts = [];
-  if (low) alerts.push(["warning", "Low Stock Alert", `${low} item${low === 1 ? "" : "s"} below threshold.`]);
-  if (pending) alerts.push(["receipt_long", "Payment Follow-ups", `${pending} partial payment${pending === 1 ? "" : "s"} need follow-up.`]);
-  box.innerHTML = alerts.map(([icon, title, body]) => `<article class="mini-alert"><span class="material-symbols-rounded">${icon}</span><div><strong>${esc(title)}</strong><small>${esc(body)}</small></div></article>`).join("");
+  if (low) alerts.push(["warning", "Low Stock Alert", `${low} item${low === 1 ? "" : "s"} below threshold.`, ""]);
+  if (pending) alerts.push(["receipt_long", "Payment Follow-ups", `${pending} partial payment${pending === 1 ? "" : "s"} need follow-up.`, "payment-follow-ups"]);
+  box.innerHTML = alerts.map(([icon, title, body, shortcut]) => shortcut
+    ? `<button type="button" class="mini-alert mini-alert-action" data-page-target="bookings" data-shortcut-filter="${shortcut}"><span class="material-symbols-rounded">${icon}</span><div><strong>${esc(title)}</strong><small>${esc(body)}</small></div><span class="material-symbols-rounded mini-alert-arrow" aria-hidden="true">arrow_forward</span></button>`
+    : `<article class="mini-alert"><span class="material-symbols-rounded">${icon}</span><div><strong>${esc(title)}</strong><small>${esc(body)}</small></div></article>`
+  ).join("");
 }
 
 function countOpenPartialPayments(transactions) {

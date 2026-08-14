@@ -13,6 +13,11 @@ const {
   logServerError
 } = require("../../../utils/shared/logger");
 
+const {
+  resolveAiFeatureKey,
+  normalizeAiRequestActor
+} = require("./ai-request-attribution");
+
 function createOpenAiRuntime({
   aiEnabled,
   defaultModel,
@@ -55,15 +60,14 @@ async function callOpenAI(
     ).trim();
 
   const feature =
-    String(
-      options.feature ||
-      "openai_request"
-    )
-      .trim()
-      .slice(0, 80);
+    resolveAiFeatureKey(options.feature);
 
-  const actorUserId =
-    Number(options.actorUserId) || null;
+  if (!options.actor && process.env.NODE_ENV !== "production") {
+    console.warn("[AI usage] OpenAI request used the internal System actor fallback.");
+  }
+
+  const actor =
+    normalizeAiRequestActor(options.actor);
 
   const timeoutMs = Math.max(
     5000,
@@ -103,6 +107,15 @@ async function callOpenAI(
         2000
     };
 
+    const instructions =
+      String(options.instructions || "")
+        .trim()
+        .slice(0, 12000);
+
+    if (instructions) {
+      requestBody.instructions = instructions;
+    }
+
     const promptCacheKey =
       String(
         options.promptCacheKey ||
@@ -131,7 +144,7 @@ async function callOpenAI(
 
       const usageLogId =
         await recordAiUsage({
-          actorUserId,
+          ...actor,
           feature,
           model,
           usage: response.usage || {},
@@ -161,7 +174,7 @@ async function callOpenAI(
       controller.signal.aborted;
 
    await recordAiUsage({
-      actorUserId,
+      ...actor,
       feature,
       model,
       usage: {},
@@ -237,7 +250,9 @@ function calculateOpenAiCostUsd(usage = {}) {
 
 async function recordAiUsage({
   actorUserId = null,
-  feature = "openai_request",
+  actorType = "system",
+  actorName = "System",
+  feature = "unclassified_openai_request",
   model = defaultModel,
   usage = {},
   durationMs = 0,
@@ -245,6 +260,16 @@ async function recordAiUsage({
   requestId = null,
   errorCode = null
 } = {}) {
+  const actor = normalizeAiRequestActor({
+    actorUserId,
+    actorType,
+    actorName,
+    actorRole: actorType
+  });
+
+  const trustedFeature =
+    resolveAiFeatureKey(feature);
+
   const inputTokens =
     normalizeAiUsageInteger(
       usage.input_tokens
@@ -271,6 +296,8 @@ async function recordAiUsage({
       `INSERT INTO ai_usage_logs
        (
          actor_user_id,
+         actor_type,
+         actor_name_snapshot,
          feature,
          model,
          input_tokens,
@@ -284,13 +311,17 @@ async function recordAiUsage({
          error_code,
          created_at
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
       [
-        Number(actorUserId) || null,
+        actor.actorUserId,
 
-        String(feature || "openai_request")
-          .trim()
-          .slice(0, 80),
+        actor.actorType
+          .slice(0, 30),
+
+        actor.actorName
+          .slice(0, 150),
+
+        trustedFeature,
 
         String(model || defaultModel)
           .trim()
@@ -316,11 +347,14 @@ async function recordAiUsage({
 
         requestId
           ? String(requestId)
+              .replace(/[^A-Za-z0-9._:-]/g, "")
               .slice(0, 160)
           : null,
 
         errorCode
           ? String(errorCode)
+              .toUpperCase()
+              .replace(/[^A-Z0-9_-]/g, "_")
               .slice(0, 80)
           : null
       ]

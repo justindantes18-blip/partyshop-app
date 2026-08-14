@@ -38,12 +38,12 @@ customItemRequestAdminListRoutes.get(
 
          DATE_FORMAT(
            r.reviewed_at,
-           '%Y-%m-%d %H:%i:%s'
+           '%Y-%m-%dT%H:%i:%s.000Z'
          ) AS reviewed_at,
 
          DATE_FORMAT(
            r.admin_viewed_at,
-           '%Y-%m-%d %H:%i:%s'
+           '%Y-%m-%dT%H:%i:%s.000Z'
          ) AS admin_viewed_at,
 
          CASE
@@ -54,7 +54,7 @@ customItemRequestAdminListRoutes.get(
 
          DATE_FORMAT(
            r.created_at,
-           '%Y-%m-%d %H:%i:%s'
+           '%Y-%m-%dT%H:%i:%s.000Z'
          ) AS created_at,
 
          COALESCE(
@@ -87,7 +87,7 @@ customItemRequestAdminListRoutes.get(
            (
              SELECT DATE_FORMAT(
                m.created_at,
-               '%Y-%m-%d %H:%i:%s'
+               '%Y-%m-%dT%H:%i:%s.000Z'
              )
              FROM custom_request_messages m
              WHERE m.request_id = r.id
@@ -98,7 +98,7 @@ customItemRequestAdminListRoutes.get(
            ),
            DATE_FORMAT(
              r.created_at,
-             '%Y-%m-%d %H:%i:%s'
+             '%Y-%m-%dT%H:%i:%s.000Z'
            )
          ) AS last_message_at
 

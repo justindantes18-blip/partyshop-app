@@ -4,6 +4,13 @@ const customerOrdersState = {
   status: "all"
 };
 
+let customerSalesOrderNotificationTargetId = 0;
+
+function openCustomerSalesOrderNotification(orderId) {
+  customerSalesOrderNotificationTargetId = Number(orderId || 0);
+  custNav("orders");
+}
+
 function custOrders() {
   return `
     <div class="page-header customer-orders-header">
@@ -20,7 +27,7 @@ function custOrders() {
           type="text" 
           id="customer-orders-search" 
           placeholder=" "
-          oninput="handleCustomerOrdersSearch(this.value)"
+          data-csp-input="handleCustomerOrdersSearch" data-csp-arg-0="" data-csp-arg-0-kind="value"
         >
         <label for="customer-orders-search">Search by order code or item name</label>
       </div>
@@ -31,7 +38,7 @@ function custOrders() {
             type="button"
             class="customer-orders-filter ${customerOrdersState.status === status ? "active" : ""}"
             data-order-status="${status}"
-            onclick="handleCustomerOrdersStatusFilter('${status}')"
+            data-csp-click="handleCustomerOrdersStatusFilter" data-csp-arg-0="${status}" data-csp-arg-0-kind="string"
           >
             ${status === "all" ? "All" : status.charAt(0).toUpperCase() + status.slice(1)}
           </button>
@@ -81,6 +88,11 @@ async function loadCustomerOrdersPage() {
 
     customerOrdersState.orders = Array.isArray(data.orders) ? data.orders : [];
     renderCustomerOrders();
+    if (customerSalesOrderNotificationTargetId) {
+      const orderId = customerSalesOrderNotificationTargetId;
+      customerSalesOrderNotificationTargetId = 0;
+      await openCustomerSalesReceipt(orderId);
+    }
   } catch (error) {
     console.error("Customer orders load error:", error);
     showCustomAlert("Unable to connect to the server.", "Error");
@@ -320,7 +332,7 @@ function renderCustomerOrders() {
         <span class="material-symbols-rounded">shopping_bag</span>
         <h3>No orders yet</h3>
         <p class="customer-section-copy">Shop party items and your orders will appear here.</p>
-        <button type="button" class="btn btn-primary btn-sm" onclick="custNav('products')">
+        <button type="button" class="btn btn-primary btn-sm" data-csp-click="custNav" data-csp-arg-0="products" data-csp-arg-0-kind="string">
           Browse Shop Items
         </button>
       </div>
@@ -351,7 +363,7 @@ function renderCustomerOrders() {
               <th>Total</th>
               <th>Payment</th>
               <th>Status</th>
-              <th style="text-align:right;">Action</th>
+              <th class="customer-orders-action-heading">Action</th>
             </tr>
           </thead>
 
@@ -361,12 +373,13 @@ function renderCustomerOrders() {
               const orderStatus = String(order.status || "pending").toLowerCase();
               const dateLabel = order.pickup_date || order.date || "";
               const fulfillmentLabel = String(order.fulfillment_method || "pickup").toLowerCase();
+              const linkedBookingCode = order.linked_booking_code || "";
 
               return `
                 <tr tabindex="0">
                   <td data-label="Order No.">
                     <div class="order-code-cell">${escHtml(order.order_code || "-")}</div>
-                    <div class="order-item-sub">${escHtml(fulfillmentLabel)} order</div>
+                    <div class="order-item-sub">${linkedBookingCode ? `Linked to Booking ${escHtml(linkedBookingCode)}` : `${escHtml(fulfillmentLabel)} order`}</div>
                   </td>
 
                   <td data-label="Items">
@@ -395,7 +408,7 @@ function renderCustomerOrders() {
                       class="btn btn-primary btn-sm js-view-customer-sales-receipt"
                       data-order-id="${Number(order.id)}"
                     >
-                      View Receipt
+                      ${linkedBookingCode ? "View Combined Receipt" : "View Receipt"}
                     </button>
                   </td>
                 </tr>

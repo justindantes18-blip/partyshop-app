@@ -10,18 +10,11 @@ const {
   requireAuth
 } = require("../../middleware/auth");
 
-function createBookingRoutes({
-  runAutomaticBookingCompletion
-} = {}) {
-  if (
-    typeof runAutomaticBookingCompletion !==
-    "function"
-  ) {
-    throw new TypeError(
-      "runAutomaticBookingCompletion must be a function."
-    );
-  }
+const {
+  customerBookingDisplayModel
+} = require("../../services/booking/customer-booking-display");
 
+function createBookingRoutes() {
   const bookingRoutes =
     express.Router();
 
@@ -29,8 +22,6 @@ function createBookingRoutes({
     "/bookings",
     requireAuth,
     async (req, res) => {
-      await runAutomaticBookingCompletion();
-
       const sessionRole = String(
         req.authUser?.role || ""
       )
@@ -99,6 +90,7 @@ function createBookingRoutes({
           booking_code,
           customer_id,
           customer_name,
+          alternate_contact_phone,
           event_type,
 
           DATE_FORMAT(
@@ -149,6 +141,17 @@ function createBookingRoutes({
           booking_qr_token,
           package_id,
           package_name,
+          checkout_group_id,
+          customer_selections,
+          selected_addons,
+          (SELECT cg.checkout_code FROM checkout_groups cg WHERE cg.id = bookings.checkout_group_id LIMIT 1) AS checkout_code,
+          (SELECT cg.sales_order_id FROM checkout_groups cg WHERE cg.id = bookings.checkout_group_id LIMIT 1) AS linked_sales_order_id,
+          (SELECT so.order_code FROM sales_orders so WHERE so.checkout_group_id = bookings.checkout_group_id AND so.customer_id = bookings.customer_id LIMIT 1) AS linked_order_code,
+          (SELECT cg.booking_subtotal FROM checkout_groups cg WHERE cg.id = bookings.checkout_group_id LIMIT 1) AS checkout_booking_subtotal,
+          (SELECT cg.sales_subtotal FROM checkout_groups cg WHERE cg.id = bookings.checkout_group_id LIMIT 1) AS checkout_sales_subtotal,
+          (SELECT so.amount_paid FROM sales_orders so WHERE so.checkout_group_id = bookings.checkout_group_id AND so.customer_id = bookings.customer_id LIMIT 1) AS linked_sales_amount_paid,
+          (SELECT GROUP_CONCAT(bi.item_name ORDER BY bi.id SEPARATOR '|||') FROM booking_items bi WHERE bi.booking_id = bookings.id) AS booking_items_text,
+          (SELECT GROUP_CONCAT(soi.item_name ORDER BY soi.id SEPARATOR '|||') FROM sales_orders so INNER JOIN sales_order_items soi ON soi.order_id = so.id WHERE so.checkout_group_id = bookings.checkout_group_id) AS sales_items_text,
           subtotal,
           downpayment_required,
           amount_paid,
@@ -240,9 +243,7 @@ function createBookingRoutes({
               });
           }
 
-          return res.json(
-            results || []
-          );
+          return res.json((results || []).map(customerBookingDisplayModel));
         }
       );
     }

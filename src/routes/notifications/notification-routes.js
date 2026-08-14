@@ -93,6 +93,8 @@ notificationReadRoutes.get(
       );
     }
 
+    sql += " AND COALESCE(type, '') <> 'custom_request'";
+
     sql +=
       " ORDER BY id DESC LIMIT 20";
 
@@ -240,6 +242,8 @@ notificationReadRoutes.post(
         scope.userId
       );
     }
+
+    sql += " AND COALESCE(type, '') <> 'custom_request'";
 
     db.query(
       sql,

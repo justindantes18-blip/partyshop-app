@@ -20,6 +20,10 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  getBookingFulfillment
+} = require("../../services/booking/booking-fulfillment");
+
 function computeBookingReturnStatusLabel(
   booking = {}
 ) {
@@ -150,6 +154,7 @@ bookingVerificationRoutes.get(
 
       const items = await dbQuery(
         `SELECT
+           bi.id AS booking_item_id,
            bi.item_name,
            bi.qty,
            bi.qty_released,
@@ -187,6 +192,11 @@ bookingVerificationRoutes.get(
 
       const storedBalance =
         Number(booking.balance);
+
+      const fulfillment =
+        await getBookingFulfillment(
+          booking.id
+        );
 
       return res.json({
         booking: {
@@ -276,6 +286,9 @@ bookingVerificationRoutes.get(
 
         items: (items || []).map(
           (item) => ({
+            booking_item_id:
+              Number(item.booking_item_id),
+
             item_name:
               item.item_name || "",
 
@@ -317,7 +330,9 @@ bookingVerificationRoutes.get(
             image:
               item.image || ""
           })
-        )
+        ),
+
+        fulfillment
       });
     } catch (error) {
       logServerError(

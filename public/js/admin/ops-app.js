@@ -39,6 +39,7 @@ const appState = {
     monthlyCollections: null,
     salesOrders: [],
     requests: [],
+    workspaceMessages: [],
     insights: null,
     insightSnapshots: [],
     aiUsage: null,
@@ -74,6 +75,13 @@ function applyTheme(theme, { persist = true } = {}) {
   document.body?.setAttribute("data-theme", nextTheme);
   updateThemeControls(nextTheme);
   if (persist) localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+  if (
+    appState.currentPage === "ai" &&
+    appState.data.insights &&
+    typeof renderForecastCharts === "function"
+  ) {
+    renderForecastCharts(appState.data.insights);
+  }
   return nextTheme;
 }
 
@@ -102,6 +110,7 @@ function resetAdminAppState() {
     monthlyCollections: null,
     salesOrders: [],
     requests: [],
+    workspaceMessages: [],
     insights: null,
     insightSnapshots: [],
     aiUsage: null,
@@ -188,12 +197,16 @@ function setupProfileMenu() {
   if (!button || !menu) return;
   button.addEventListener("click", (event) => {
     event.stopPropagation();
-    menu.classList.toggle("is-open");
+    const isOpen = menu.classList.toggle("is-open");
+    button.setAttribute("aria-expanded", String(isOpen));
     $("#notifDropdown")?.classList.remove("is-open");
     $("#requestShortcutDropdown")?.classList.remove("is-open");
   });
   document.addEventListener("click", (event) => {
-    if (!menu.contains(event.target) && !button.contains(event.target)) menu.classList.remove("is-open");
+    if (!menu.contains(event.target) && !button.contains(event.target)) {
+      menu.classList.remove("is-open");
+      button.setAttribute("aria-expanded", "false");
+    }
   });
 }
 
@@ -365,23 +378,38 @@ function sanitizeNonNegativeWholeNumberInput(input, maxValue = 999999, maxDigits
 }
 
 function openManagementModal(title, subtitle, bodyHtml, footerHtml = "") {
+  const modal = $("#managementModal");
+  const headerActions = $("#managementModalHeaderActions");
+  modal?.classList.remove("receipt-viewer-modal");
+  if (headerActions) {
+    headerActions.hidden = true;
+    headerActions.innerHTML = "";
+  }
   $("#managementModalTitle").textContent = title;
   $("#managementModalSubtitle").textContent = subtitle;
   $("#managementModalBody").innerHTML = bodyHtml;
   $("#managementModalFooter").innerHTML = footerHtml || `<button type="button" class="btn-ghost" id="managementModalCancel">Close</button>`;
   syncAdminRequiredFields($("#managementModalBody"));
-  $("#managementModal")?.classList.add("is-open");
-  $("#managementModal")?.setAttribute("aria-hidden", "false");
+  modal?.classList.add("is-open");
+  modal?.setAttribute("aria-hidden", "false");
   syncAdminModalScrollLock();
 }
 
 function closeManagementModal() {
-$("#managementModal")
+const modal = $("#managementModal");
+modal
   ?.classList.remove(
     "is-open",
-    "ai-snapshot-viewer-modal"
+    "ai-snapshot-viewer-modal",
+    "receipt-viewer-modal"
   );
-  $("#managementModal")?.setAttribute("aria-hidden", "true");
+  modal?.setAttribute("aria-hidden", "true");
+  const headerActions = $("#managementModalHeaderActions");
+  if (headerActions) {
+    headerActions.hidden = true;
+    headerActions.innerHTML = "";
+  }
+  if (typeof clearActiveAdminReceipt === "function") clearActiveAdminReceipt();
   revokeInventoryImagePreviewObjectUrl();
   revokeServiceImageObjectUrl();
   appState.serviceImageFile = null;
@@ -524,6 +552,7 @@ function createLineChart(id, labels, datasets, options = {}) {
   appState.charts[id] = new Chart(ctx, {
     type: "line",
     data: { labels, datasets },
+    plugins: Array.isArray(options.chartPlugins) ? options.chartPlugins : [],
     options: {
       responsive: true,
       maintainAspectRatio: false,
@@ -773,11 +802,13 @@ document.addEventListener("DOMContentLoaded", () => {
   setupNavigation();
   setupSidebar();
   setupProfileMenu();
+  setupAdminAccount();
   setupAdminAuth();
   setupNotificationDropdown();
   setupRequestShortcutDropdown();
   setupRequestActions();
   setupFilters();
+  setupDashboardSalesControls();
   setupCalendarControls();
   setupCustomerDrawer();
   setupBookingReviewModal();
@@ -785,6 +816,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupManagementActions();
   setupSettingsForm();
   setupBusinessInsightsActions();
+  setupAiWorkspace();
   setupBackendActionButtons();
   syncAdminRequiredFields(document);
   initializeAdminAuth().catch((error) => {
@@ -793,6 +825,6 @@ document.addEventListener("DOMContentLoaded", () => {
     resetAdminAppState();
     resetAdminLoginForm();
     showAdminLoginScreen();
-    setAdminAuthError("Please sign in again to access the admin console.");
+    setAdminAuthError("Please sign in again to access the management console.");
   });
 });

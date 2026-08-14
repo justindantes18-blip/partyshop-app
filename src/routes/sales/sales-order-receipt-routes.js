@@ -60,9 +60,27 @@ salesOrderReceiptRoutes.get(
 
              completed_by
 
-           FROM sales_orders
+           FROM sales_orders so
 
-           WHERE receipt_qr_token = ?
+           WHERE so.receipt_qr_token = ?
+
+             AND NOT EXISTS (
+               SELECT 1
+               FROM checkout_groups cg
+               INNER JOIN bookings b ON b.id = cg.booking_id
+               WHERE cg.sales_order_id = so.id
+                 AND b.customer_id = so.customer_id
+                 AND CASE
+                   WHEN JSON_VALID(b.customer_selections)
+                   THEN JSON_UNQUOTE(
+                     JSON_EXTRACT(
+                       b.customer_selections,
+                       '$._trusted_transaction_identity.booking_origin'
+                     )
+                   )
+                   ELSE NULL
+                 END = 'custom_package_builder'
+             )
 
            LIMIT 1`,
           [req.qrToken]

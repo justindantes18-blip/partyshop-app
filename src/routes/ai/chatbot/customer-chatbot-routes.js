@@ -21,6 +21,17 @@ const {
   logServerError
 } = require("../../../utils/shared/logger");
 
+const {
+  AI_FEATURE_KEYS,
+  resolveAiRequestActor
+} = require("../../../services/ai/runtime/ai-request-attribution");
+
+const {
+  packageEventTypesFromRow,
+  packageEventTypeDisplay,
+  resolvePackageEventTypeLabel
+} = require("../../../services/packages/package-event-compatibility");
+
 function createCustomerChatbotRoutes({
   aiEnabled,
   aiChatLimiter,
@@ -521,7 +532,8 @@ function validateCustomerChatClassification(
 async function classifyCustomerChat(
   message,
   memory,
-  isLoggedIn
+  isLoggedIn,
+  actor
 ) {
   const fallback =
     classifyCustomerChatByRules(message);
@@ -589,6 +601,8 @@ ${message}
   const firstRaw = await callOpenAI(
     prompt,
     {
+      feature: AI_FEATURE_KEYS.CUSTOMER_CHATBOT_INTENT_CLASSIFICATION,
+      actor,
       temperature: 0,
       max_output_tokens: 320
     }
@@ -643,6 +657,8 @@ ${firstRaw}
 Return JSON only.
 `,
       {
+        feature: AI_FEATURE_KEYS.CUSTOMER_CHATBOT_INTENT_REPAIR,
+        actor,
         temperature: 0,
         max_output_tokens: 220
       }
@@ -929,46 +945,71 @@ async function searchCustomerChatPackages(
   const like =
     `%${term.toLowerCase()}%`;
 
-  return dbQuery(
+  const isEventTypeSearch = Boolean(
+    resolvePackageEventTypeLabel(
+      term.replace(/\bpackages?\b/gi, " ")
+    )
+  );
+
+  const rows = await dbQuery(
     `SELECT
-       id,
-       name,
-       description,
-       price,
-       event_type,
-       min_pax,
-       max_pax,
-       is_customizable,
-       image,
-       status
-     FROM packages
+       p.id,
+       p.name,
+       p.description,
+       p.price,
+       p.event_type,
+       p.applies_to_all_events,
+       package_events.event_types_text,
+       p.min_pax,
+       p.max_pax,
+       p.is_customizable,
+       p.image,
+       p.status
+     FROM packages p
+     LEFT JOIN (
+       SELECT
+         package_id,
+         GROUP_CONCAT(event_type ORDER BY event_type SEPARATOR '|||') AS event_types_text
+       FROM package_event_types
+       GROUP BY package_id
+     ) package_events
+       ON package_events.package_id = p.id
      WHERE LOWER(
-       COALESCE(status, '')
+       COALESCE(p.status, '')
      ) = 'active'
        AND (
          ? = ''
          OR LOWER(
-           COALESCE(name, '')
+           COALESCE(p.name, '')
          ) LIKE ?
          OR LOWER(
-           COALESCE(description, '')
+           COALESCE(p.description, '')
          ) LIKE ?
          OR LOWER(
-           COALESCE(event_type, '')
+           COALESCE(package_events.event_types_text, '')
          ) LIKE ?
+         OR (? = 1 AND p.applies_to_all_events = 1)
        )
      ORDER BY
-       price ASC,
-       id DESC
+       p.price ASC,
+       p.id DESC
      LIMIT ?`,
     [
       term,
       like,
       like,
       like,
+      isEventTypeSearch ? 1 : 0,
       CUSTOMER_CHAT_MAX_CARDS
     ]
   );
+
+  return (rows || []).map(row => ({
+    ...row,
+    applies_to_all_events:
+      Number(row.applies_to_all_events || 0) === 1,
+    event_types: packageEventTypesFromRow(row)
+  }));
 }
 
 async function searchCustomerChatServices(
@@ -1157,20 +1198,30 @@ async function loadCustomerChatPackageDetails({
   ) {
     packages = await dbQuery(
       `SELECT
-         id,
-         name,
-         description,
-         price,
-         event_type,
-         min_pax,
-         max_pax,
-         is_customizable,
-         image,
-         status
-       FROM packages
-       WHERE id = ?
+         p.id,
+         p.name,
+         p.description,
+         p.price,
+         p.event_type,
+         p.applies_to_all_events,
+         package_events.event_types_text,
+         p.min_pax,
+         p.max_pax,
+         p.is_customizable,
+         p.image,
+         p.status
+       FROM packages p
+       LEFT JOIN (
+         SELECT
+           package_id,
+           GROUP_CONCAT(event_type ORDER BY event_type SEPARATOR '|||') AS event_types_text
+         FROM package_event_types
+         GROUP BY package_id
+       ) package_events
+         ON package_events.package_id = p.id
+       WHERE p.id = ?
          AND LOWER(
-           COALESCE(status, '')
+           COALESCE(p.status, '')
          ) = 'active'
        LIMIT 1`,
       [cleanId]
@@ -1178,41 +1229,51 @@ async function loadCustomerChatPackageDetails({
   } else if (cleanName) {
     packages = await dbQuery(
       `SELECT
-         id,
-         name,
-         description,
-         price,
-         event_type,
-         min_pax,
-         max_pax,
-         is_customizable,
-         image,
-         status
-       FROM packages
+         p.id,
+         p.name,
+         p.description,
+         p.price,
+         p.event_type,
+         p.applies_to_all_events,
+         package_events.event_types_text,
+         p.min_pax,
+         p.max_pax,
+         p.is_customizable,
+         p.image,
+         p.status
+       FROM packages p
+       LEFT JOIN (
+         SELECT
+           package_id,
+           GROUP_CONCAT(event_type ORDER BY event_type SEPARATOR '|||') AS event_types_text
+         FROM package_event_types
+         GROUP BY package_id
+       ) package_events
+         ON package_events.package_id = p.id
        WHERE LOWER(
-         COALESCE(status, '')
+         COALESCE(p.status, '')
        ) = 'active'
 
          AND (
            LOWER(
-             COALESCE(name, '')
+             COALESCE(p.name, '')
            ) = LOWER(?)
 
            OR LOWER(
-             COALESCE(name, '')
+             COALESCE(p.name, '')
            ) LIKE LOWER(?)
          )
 
        ORDER BY
          CASE
            WHEN LOWER(
-             COALESCE(name, '')
+             COALESCE(p.name, '')
            ) = LOWER(?)
            THEN 0
            ELSE 1
          END,
 
-         id DESC
+         p.id DESC
 
        LIMIT 1`,
       [
@@ -1227,7 +1288,12 @@ async function loadCustomerChatPackageDetails({
     return null;
   }
 
-  const packageRow = packages[0];
+  const packageRow = {
+    ...packages[0],
+    applies_to_all_events:
+      Number(packages[0].applies_to_all_events || 0) === 1,
+    event_types: packageEventTypesFromRow(packages[0])
+  };
 
   const [
     serviceRows,
@@ -2596,7 +2662,7 @@ function packageChatCards(rows = []) {
       status: "Active",
 
       meta: [
-        pkg.event_type || "",
+        packageEventTypeDisplay(pkg),
 
         pkg.min_pax || pkg.max_pax
           ? `${Number(
@@ -2859,11 +2925,15 @@ router.post(
       const memory =
         getCustomerChatMemory(req);
 
+      const actor =
+        resolveAiRequestActor(req);
+
       const extraction =
         await classifyCustomerChat(
           message,
           memory,
-          Boolean(customerId)
+          Boolean(customerId),
+          actor
         );
 
       const intent =
@@ -3937,6 +4007,8 @@ router.post(
 Customer message:
 ${message}`,
             {
+              feature: AI_FEATURE_KEYS.CUSTOMER_CHATBOT_RESPONSE,
+              actor,
               temperature: 0.2,
               max_output_tokens: 180
             }

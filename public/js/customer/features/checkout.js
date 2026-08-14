@@ -15,6 +15,8 @@ function buildPackageBookingConfig(pkg = {}) {
     description: pkg.desc || pkg.description || "",
     min_pax: Number(pkg.min_pax || 0) || null,
     max_pax: Number(pkg.max_pax || 0) || null,
+    applies_to_all_events: pkg.applies_to_all_events === true || Number(pkg.applies_to_all_events) === 1,
+    event_types: Array.isArray(pkg.event_types) ? pkg.event_types.map(value => String(value || "").trim()).filter(Boolean) : [],
     rawItems: getPackageInventoryLines(pkg),
     rawServices: getPackageServiceLines(pkg),
     includedItems: getPackageInventoryLines(pkg),
@@ -70,6 +72,65 @@ function clearDirectCheckoutSelection({ clearAddons = true } = {}) {
   }
 }
 
+function getActiveAiCheckoutDraftReview() {
+  const review = window.aiCheckoutDraft?.review;
+  return review && typeof review === "object" ? review : null;
+}
+
+function getTrustedAiCheckoutCateringPax() {
+  const pax = Number(getActiveAiCheckoutDraftReview()?.catering_pax || 0);
+  return Number.isInteger(pax) && pax > 0 ? pax : null;
+}
+
+function activeAiCheckoutDraftHasCatering() {
+  const review = getActiveAiCheckoutDraftReview();
+  return Boolean(review && (review.booking || []).some(component => {
+    const kind = String(component.kind || "");
+    const category = String(component.category || component.configuration?.category || "").trim().toLowerCase();
+    return ["service", "package_service", "package_service_addon"].includes(kind) && (category === "catering" || /\bcatering\b/i.test(String(component.name || "")));
+  }));
+}
+
+function applyTrustedAiCheckoutDraftToForm() {
+  const review = getActiveAiCheckoutDraftReview();
+  const date = document.getElementById("cco-date");
+  const eventType = document.getElementById("cco-event-type");
+  if (!review) {
+    if (date?.dataset.aiCheckoutLocked === "1") {
+      date.readOnly = false;
+      date.value = "";
+      delete date.dataset.aiCheckoutLocked;
+      date.removeAttribute("aria-readonly");
+      refreshCheckoutDateControl(date);
+    }
+    if (eventType?.dataset.aiCheckoutLocked === "1") {
+      eventType.disabled = false;
+      eventType.value = "";
+      delete eventType.dataset.aiCheckoutLocked;
+      eventType.removeAttribute("aria-disabled");
+    }
+    syncCheckoutCateringGuestField();
+    return false;
+  }
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(review.event_date || ""))) {
+    date.value = String(review.event_date);
+    date.readOnly = true;
+    date.dataset.aiCheckoutLocked = "1";
+    date.setAttribute("aria-readonly", "true");
+    refreshCheckoutDateControl(date);
+  }
+  const trustedEventType = String(review.event_type || "").trim();
+  if (eventType && trustedEventType) {
+    if (!Array.from(eventType.options).some(option => option.value === trustedEventType)) eventType.add(new Option(trustedEventType, trustedEventType));
+    eventType.value = trustedEventType;
+    eventType.disabled = true;
+    eventType.dataset.aiCheckoutLocked = "1";
+    eventType.setAttribute("aria-disabled", "true");
+  }
+  syncCheckoutCateringGuestField();
+  return true;
+}
+
 function resolveActiveCheckoutSelection() {
   if (window.aiCheckoutDraft?.review) {
     const review = window.aiCheckoutDraft.review;
@@ -84,6 +145,15 @@ function resolveActiveCheckoutSelection() {
       item_type: component._ai_portion === "sale" ? "for_sale" : component.kind === "rental" || component.kind === "package_item_addon" ? "for_rent" : ["service", "package_service", "package_service_addon"].includes(component.kind) ? "service" : component.kind === "package" ? "package" : "package_included",
       qty: Number(component.quantity || 1),
       price: component.included ? 0 : Number(component.unit_price || 0),
+      category: component.category || component.configuration?.category || "",
+      configuration: component.configuration || {},
+      price_unit: component.configuration?.price_unit || "",
+      pieces_per_pack: component.configuration?.pieces_per_pack || null,
+      capacity_per_set: component.configuration?.capacity_per_set || null,
+      requested_quantity: component.configuration?.requested_quantity || null,
+      coverage_quantity: component.configuration?.coverage_quantity || null,
+      billing_unit_label: component.configuration?.billing_unit_label || "",
+      capacity_based: component.configuration?.capacity_based === true,
       ai_checkout_draft: true,
       included: Boolean(component.included)
     }));
@@ -145,7 +215,11 @@ function getCheckoutComposition(cart = DB.cart()) {
     }
   });
 
-  const hasBookingItems = bookingItems.length > 0;
+  // A trusted Builder draft always has a Booking as its customer-facing
+  // transaction master, including a configuration whose operational lines
+  // happen to contain Shop Items only. The server still re-derives the draft
+  // and decides whether this identity is valid.
+  const hasBookingItems = bookingItems.length > 0 || Boolean(window.aiCheckoutDraft?.id);
   const hasSaleItems = saleItems.length > 0;
   return {
     mode: hasBookingItems && hasSaleItems ? "combined" : hasBookingItems ? "booking" : "sale",
@@ -203,8 +277,24 @@ function rememberCheckoutAttemptContext(key, mode, compositionSignature) {
 
 function getPendingCustomerCheckout() {
   try {
-    const pending = JSON.parse(localStorage.getItem(PENDING_CUSTOMER_CHECKOUT_KEY) || "null");
-    return pending && isValidTrustedCheckoutUrl(pending.checkout_url) ? pending : null;
+    const stored = JSON.parse(localStorage.getItem(PENDING_CUSTOMER_CHECKOUT_KEY) || "null");
+    if (!stored || typeof stored !== "object") return null;
+
+    const mode = String(stored.mode || "").toLowerCase();
+    const hasOwnedRecord = mode === "booking"
+      ? Number(stored.booking_id || 0) > 0
+      : mode === "sale"
+        ? Number(stored.sales_order_id || 0) > 0
+        : mode === "combined"
+          ? Number(stored.checkout_group_id || 0) > 0
+          : false;
+    if (!hasOwnedRecord) return null;
+
+    const { checkout_url: legacyCheckoutUrl, ...pending } = stored;
+    if (legacyCheckoutUrl !== undefined) {
+      localStorage.setItem(PENDING_CUSTOMER_CHECKOUT_KEY, JSON.stringify(pending));
+    }
+    return pending;
   } catch {
     return null;
   }
@@ -227,8 +317,9 @@ function getCheckoutAttemptCompositionSignature(items = []) {
 function savePendingCustomerCheckout(details = {}) {
   const selection = resolveActiveCheckoutSelection();
   const directPackage = selection.directPackage;
+  const { checkout_url: discardedCheckoutUrl, ...safeDetails } = details;
   const pending = {
-    ...details,
+    ...safeDetails,
     customer_id: Number(getLoggedInCustomer()?.id || 0),
     cart_snapshot: directPackage ? [] : selection.items,
     cart_signature: getCheckoutLineSignature(selection.items),
@@ -290,41 +381,16 @@ function removeCompletedCheckoutLines(pending = getPendingCustomerCheckout()) {
   window.aiCheckoutDraft = null;
 }
 
-function hasReusablePendingCheckout(mode, cart = resolveActiveCheckoutSelection().items) {
-  const pending = getPendingCustomerCheckout();
-  if (!pending || pending.mode !== mode || Number(pending.customer_id || 0) !== Number(getLoggedInCustomer()?.id || 0)) return false;
-  const activeSource = resolveActiveCheckoutSelection().source;
-  if (pending.checkout_selection_source && pending.checkout_selection_source !== activeSource) return false;
-  return pending.cart_signature === getCheckoutLineSignature(cart);
-}
-
-async function resumePendingCustomerCheckout() {
-  const pending = getPendingCustomerCheckout();
-  if (!pending?.checkout_url) return;
-  const customer = await getCheckoutAuthenticatedCustomer();
-  if (!customer?.id || customerUnauthorizedHandled) return;
-  window.location.href = pending.checkout_url;
-}
-
-function offerPendingCheckoutResume(mode, cart) {
-  if (!hasReusablePendingCheckout(mode, cart)) return false;
-  showConfirm({
-    icon: "payments",
-    title: "Payment Already Prepared",
-    msg: "This cart already has a payment session. Resume it to avoid creating duplicate records.",
-    btnLabel: "Resume Payment",
-    btnClass: "btn-primary",
-    onConfirm: resumePendingCustomerCheckout
-  });
-  return true;
-}
-
 function isSaleOnlyCart(cart = DB.cart()) {
   return getCheckoutComposition(cart).mode === "sale";
 }
 
-function isRentalOnlyCart(cart = getActiveCheckoutCart()) {
-  return cart.length > 0 && cart.every(item => String(item.item_type || "").toLowerCase() === "for_rent");
+function isRentalOnlyCart(cart = getActiveCheckoutCart(), selectedAddons = getSelectedCheckoutAddons()) {
+  const bookingItems = [...(cart || []), ...(selectedAddons || [])]
+    .filter(item => String(item.item_type || "").toLowerCase() !== "for_sale");
+  return bookingItems.length > 0 && bookingItems.every(item =>
+    ["for_rent", "event_addon"].includes(String(item.item_type || "").toLowerCase())
+  );
 }
 
 function buildRentalAvailabilityItems(cart = getActiveCheckoutCart(), selectedAddons = []) {
@@ -408,7 +474,6 @@ async function startCheckoutFlow() {
     return;
   }
 
-  currentUser = "customer";
   closeCartPanel();
   resetCheckoutWizard(checkoutType);
   switchView("customer", "checkout");
@@ -442,7 +507,7 @@ function renderCheckout() {
   <span class="material-symbols-rounded">event_available</span>
 </div>
         <h3>No selection yet</h3>
-        <button class="btn btn-outline btn-sm" onclick="showSection('guest','products')">Browse Shop Items</button>
+        <button class="btn btn-outline btn-sm" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="products" data-csp-arg-1-kind="string">Browse Shop Items</button>
       </div>
     `;
     document.getElementById('co-total').textContent = formatPesoText(0);
@@ -494,8 +559,8 @@ function renderCheckout() {
 }
 
 function guestCheckoutPrompt(){
-  if(currentUser==='customer'){startCheckoutFlow();}
-  else{const p=document.getElementById('co-login-prompt');if(p){p.style.display='block';p.scrollIntoView({behavior:'smooth'});}}
+  if(getLoggedInCustomer()){startCheckoutFlow();}
+  else{const p=document.getElementById('co-login-prompt');if(p){p.hidden=false;p.scrollIntoView({behavior:'smooth'});}}
 }
 
 function setupCustomerCheckoutDateField() {
@@ -524,6 +589,7 @@ function setupCustomerCheckoutDateField() {
     endInput.removeEventListener("change", checkCustomerCheckoutAvailability);
     endInput.addEventListener("change", checkCustomerCheckoutAvailability);
   }
+  [startInput, endInput].filter(Boolean).forEach(refreshCheckoutDateControl);
 }
 
 async function loadEventAddonPanel() {
@@ -602,7 +668,7 @@ async function loadEventAddonPanel() {
               data-max-pax="${escHtml(String(svc.max_pax || 0))}"
               data-addon-key="${escHtml(addonKey)}"
               ${isAvailable ? "" : "disabled"}
-              onchange="updateSelectedAddons()"
+              data-csp-change="updateSelectedAddons"
             >
             <div>
               <div class="${nameClass}">
@@ -868,6 +934,7 @@ function getCartEditActionLabel(item = {}) {
 }
 
 function renderCheckoutSummaryActions(item = {}) {
+  if (item.ai_checkout_draft) return "";
   const id = escHtml(String(item.id || ""));
   const isEventService = String(item.item_type || "").toLowerCase() === "event_service" || item.type === "service";
   const canEditQty = item.type !== "package" && !isEventService;
@@ -877,15 +944,20 @@ function renderCheckoutSummaryActions(item = {}) {
     <div class="party-summary-actions">
       ${canEditQty ? `
         <div class="party-summary-qty" aria-label="Edit quantity">
-          <button type="button" onclick="changeQty('${id}', -1)" aria-label="Decrease quantity"><span class="material-symbols-rounded">remove</span></button>
+          <button type="button" data-csp-click="changeQty" data-csp-arg-0="${id}" data-csp-arg-0-kind="string" data-csp-arg-1="-1" data-csp-arg-1-kind="number" aria-label="Decrease quantity"><span class="material-symbols-rounded">remove</span></button>
           <span>${Number(item.qty || 0)}</span>
-          <button type="button" onclick="changeQty('${id}', 1)" aria-label="Increase quantity"><span class="material-symbols-rounded">add</span></button>
+          <button type="button" data-csp-click="changeQty" data-csp-arg-0="${id}" data-csp-arg-0-kind="string" data-csp-arg-1="1" data-csp-arg-1-kind="number" aria-label="Increase quantity"><span class="material-symbols-rounded">add</span></button>
         </div>
       ` : ""}
       ${hasOptions ? `<button type="button" class="party-summary-link-btn js-summary-edit-item" data-cart-id="${id}">${getCartEditActionLabel(item)}</button>` : ""}
-      <button type="button" class="party-summary-link-btn danger" onclick="removeFromCart('${id}')">Remove</button>
+      <button type="button" class="party-summary-link-btn danger" data-csp-click="removeFromCart" data-csp-arg-0="${id}" data-csp-arg-0-kind="string">Remove</button>
     </div>
   `;
+}
+
+function renderAiCheckoutDraftEditCard() {
+  if (!window.aiCheckoutDraft?.review) return "";
+  return `<div class="ai-checkout-edit-card"><span class="material-symbols-rounded">tune</span><div><strong>Custom Package configuration</strong><p>Package components are edited together in the Builder so totals and compatibility stay validated.</p></div><button type="button" class="btn btn-outline btn-sm js-edit-custom-package">Edit Custom Package</button></div>`;
 }
 
 function renderStructuredCartSummary(item = {}) {
@@ -927,6 +999,13 @@ function renderStructuredCartSummary(item = {}) {
 
 function renderCheckoutSummaryItem(item = {}) {
   const itemTotal = Number(item.price || 0) * Number(item.qty || 0);
+  const priceUnit = String(item.price_unit || "").toLowerCase();
+  const billingLabel = item.billing_unit_label || (priceUnit === "per pack" ? (Number(item.qty) === 1 ? "pack" : "packs") : priceUnit === "per set" ? (Number(item.qty) === 1 ? "set" : "sets") : priceUnit === "per rental" ? (Number(item.qty) === 1 ? "rental" : "rentals") : (Number(item.qty) === 1 ? "item" : "items"));
+  const coverageDetail = priceUnit === "per pack" && item.pieces_per_pack
+    ? `${Number(item.pieces_per_pack)} pieces per pack; covers ${Number(item.coverage_quantity || item.requested_quantity || 0)} for the requested ${Number(item.requested_quantity || 0)}`
+    : item.capacity_based && item.capacity_per_set
+      ? `${Number(item.capacity_per_set)} guests per set; covers up to ${Number(item.coverage_quantity || 0)} guests`
+      : "";
 
   return `
     <div class="party-summary-item">
@@ -947,11 +1026,12 @@ function renderCheckoutSummaryItem(item = {}) {
       <div class="party-summary-info">
         <strong>${escHtml(item.name)}</strong>
         <small>
-          ${getCheckoutItemLabel(item)} - Quantity: ${Number(item.qty || 0)}
+          ${getCheckoutItemLabel(item)} - ${Number(item.qty || 0)} ${escHtml(billingLabel)}
           ${item.selected_color ? ` - Color: ${escHtml(item.selected_color)}` : ""}
           ${item.selected_size ? ` - Size: ${escHtml(item.selected_size)}` : ""}
         </small>
-        <small>Unit price: ${formatPesoHtml(Number(item.price || 0))} - Subtotal: ${formatPesoHtml(itemTotal)}</small>
+        <small>Unit price: ${formatPesoHtml(Number(item.price || 0))}${priceUnit ? ` ${escHtml(priceUnit)}` : ""} - Subtotal: ${formatPesoHtml(itemTotal)}</small>
+        ${coverageDetail ? `<small>${escHtml(coverageDetail)}</small>` : ""}
         ${isCateringCatalogItem(item) ? renderCateringDetails(item) : ""}
         ${renderStructuredCartSummary(item)}
         ${renderCheckoutPackageBreakdown(item)}
@@ -992,8 +1072,8 @@ function renderCheckoutAddonSummary(addons = []) {
                     ${isCateringCatalogItem(addon) ? renderCateringDetails(addon) : ""}
                     ${isServiceAddon ? renderStructuredCartSummary(addon) : ""}
                     <div class="party-summary-actions">
-                      ${isServiceAddon ? `<button type="button" class="party-summary-link-btn js-edit-checkout-addon" data-service-id="${positiveCartInteger(addon.service_id)}">Edit Service</button>` : `<div class="party-summary-qty" aria-label="Edit add-on quantity"><button type="button" onclick="changeCheckoutAddonQty('${positiveCartInteger(addon.inventory_id)}', -1)" aria-label="Decrease add-on quantity"><span class="material-symbols-rounded">remove</span></button><span>${qty}</span><button type="button" onclick="changeCheckoutAddonQty('${positiveCartInteger(addon.inventory_id)}', 1)" aria-label="Increase add-on quantity"><span class="material-symbols-rounded">add</span></button></div>`}
-                      <button type="button" class="party-summary-link-btn danger" onclick="removeCheckoutAddon('${addonKey}')">Remove</button>
+                      ${isServiceAddon ? `<button type="button" class="party-summary-link-btn js-edit-checkout-addon" data-service-id="${positiveCartInteger(addon.service_id)}">Edit Service</button>` : `<div class="party-summary-qty" aria-label="Edit add-on quantity"><button type="button" data-csp-click="changeCheckoutAddonQty" data-csp-arg-0="${positiveCartInteger(addon.inventory_id)}" data-csp-arg-0-kind="string" data-csp-arg-1="-1" data-csp-arg-1-kind="number" aria-label="Decrease add-on quantity"><span class="material-symbols-rounded">remove</span></button><span>${qty}</span><button type="button" data-csp-click="changeCheckoutAddonQty" data-csp-arg-0="${positiveCartInteger(addon.inventory_id)}" data-csp-arg-0-kind="string" data-csp-arg-1="1" data-csp-arg-1-kind="number" aria-label="Increase add-on quantity"><span class="material-symbols-rounded">add</span></button></div>`}
+                      <button type="button" class="party-summary-link-btn danger" data-csp-click="removeCheckoutAddon" data-csp-arg-0="${addonKey}" data-csp-arg-0-kind="string">Remove</button>
                     </div>
                   </div>
                   <div class="party-summary-price">
@@ -1089,7 +1169,8 @@ const checkoutWizardState = {
   retryDisabledUntil: 0,
   compositionSignature: "",
   eventType: "",
-  lastEventTypeError: ""
+  lastEventTypeError: "",
+  shopFulfillment: null
 };
 
 function markCheckoutAttemptForReview() {
@@ -1119,6 +1200,7 @@ function resetCheckoutWizard(mode = getCheckoutMode()) {
   checkoutWizardState.attemptNeedsReset = false;
   checkoutWizardState.retryDisabledUntil = 0;
   checkoutWizardState.lastEventTypeError = "";
+  checkoutWizardState.shopFulfillment = createCheckoutShopFulfillmentState(checkoutWizardState.mode);
   const pending = getPendingCustomerCheckout();
   const activeItems = resolveActiveCheckoutSelection().items;
   const pendingMatches = pending?.checkout_attempt_key
@@ -1154,24 +1236,30 @@ function setSelectedBookingPaymentPlan(value) {
   return normalized;
 }
 
-function renderBookingPaymentPlanOptions(idPrefix = "cco-payment-option") {
+function renderBookingPaymentPlanOptions(idPrefix = "cco-payment-option", { combined = false } = {}) {
   const selected = getSelectedBookingPaymentPlan();
   const options = [
     {
       value: "50_percent",
       label: "50% Downpayment",
-      description: "Pay half of the booking total now to reserve your date, items, and services. Settle the remaining balance before the event.",
+      description: combined
+        ? "Pay 50% of the combined total now. Settle the remaining 50% before the event."
+        : "Pay half of the booking total now to reserve your date, items, and services. Settle the remaining balance before the event.",
       recommended: true
     },
     {
       value: "full",
       label: "Pay in Full",
-      description: "Pay the complete booking total now with no remaining booking balance.",
+      description: combined
+        ? "Pay the complete combined total now with no remaining balance."
+        : "Pay the complete booking total now with no remaining booking balance.",
       recommended: false
     }
   ];
   return `
-    <div class="rental-payment-options" role="radiogroup" aria-label="Booking payment plan">
+    <fieldset class="checkout-required-choice-group">
+      <legend class="form-label">Payment Plan <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></legend>
+      <div class="rental-payment-options" role="radiogroup" aria-label="Booking payment plan">
       ${options.map(option => `
         <label class="rental-payment-option">
           <input type="radio" name="checkout-booking-payment-plan" id="${idPrefix}-${option.value}" value="${option.value}" ${selected === option.value ? "checked" : ""}>
@@ -1187,7 +1275,8 @@ function renderBookingPaymentPlanOptions(idPrefix = "cco-payment-option") {
           </span>
         </label>
       `).join("")}
-    </div>
+      </div>
+    </fieldset>
   `;
 }
 
@@ -1196,8 +1285,8 @@ function getBookingPaymentAgreementText({ combined = false, shopOnly = false } =
   const plan = getSelectedBookingPaymentPlan();
   if (combined) {
     return plan === "full"
-      ? "I understand that shop items and the complete booking portion are being paid in full now."
-      : "I understand that shop items are paid in full and that I am paying 50% of the booking portion now.";
+      ? "I understand that the complete combined checkout total is being paid in full now."
+      : "I understand that I am paying 50% of this combined checkout now and that the remaining balance must be settled before the event.";
   }
   return plan === "full"
     ? "I understand that I am paying the complete booking amount now and will have no remaining booking balance after successful payment."
@@ -1215,7 +1304,7 @@ function renderCheckoutPaymentTerms({ combined = false, shopOnly = false } = {})
     ];
   } else if (getSelectedBookingPaymentPlan() === "full") {
     terms = [
-      ["Full Booking Payment", "The complete booking total is paid during checkout."],
+      [combined ? "Full Combined Payment" : "Full Booking Payment", combined ? "The complete combined checkout total is paid during checkout." : "The complete booking total is paid during checkout."],
       ["Booking Confirmation", "The booking is confirmed after PayMongo reports a successful payment."],
       ["No Remaining Balance", "No additional booking payment is required after successful full payment."],
       ["Cancellation Request", "Customer cancellation requests are subject to PartyShop review and the existing cancellation policy."],
@@ -1223,15 +1312,15 @@ function renderCheckoutPaymentTerms({ combined = false, shopOnly = false } = {})
     ];
   } else {
     terms = [
-      ["Reservation Payment", "A 50% downpayment of the booking total is required to reserve the selected date, items, and services."],
+      ["Reservation Payment", combined ? "A 50% downpayment of the combined checkout total is required now." : "A 50% downpayment of the booking total is required to reserve the selected date, items, and services."],
       ["Booking Confirmation", "The booking is confirmed after PayMongo reports a successful payment."],
-      ["Remaining Balance", "The remaining 50% booking balance must be settled before the event begins."],
+      ["Remaining Balance", combined ? "The remaining 50% combined balance must be settled before the event begins." : "The remaining 50% booking balance must be settled before the event begins."],
       ["Cancellation Request", "Customer cancellation requests are subject to PartyShop review and the existing cancellation policy."],
       ["Secure Payment", "Payment is completed securely through PayMongo using GCash."]
     ];
   }
   return `
-    ${combined ? '<p class="payment-terms-note">Shop items are paid in full. The selected payment plan applies only to the booking portion.</p>' : ""}
+    ${combined ? '<p class="payment-terms-note">The selected payment plan applies to the full combined total, including Booking and Shop Items.</p>' : ""}
     <ol class="payment-terms-list">
       ${terms.map(([title, description]) => `<li><strong>${title}</strong><span>${description}</span></li>`).join("")}
     </ol>
@@ -1248,7 +1337,7 @@ function renderCheckoutTermsAgreement({ combined = false, shopOnly = false } = {
     <label class="rental-checkout-agreement">
       <input type="checkbox" id="cco-agree-terms">
       <span class="checkout-checkmark material-symbols-rounded">check</span>
-      <span id="cco-agree-terms-copy">${getCheckoutAgreementCopy(mode)}</span>
+      <span id="cco-agree-terms-copy">${getCheckoutAgreementCopy(mode)} <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></span>
     </label>`;
 }
 
@@ -1354,10 +1443,10 @@ function syncCustomerCheckoutPaymentState() {
       ? "Shop items are paid in full and have no remaining balance."
       : paymentPlan === "full"
         ? combined
-          ? "Shop items and the booking portion are paid in full after PayMongo confirms payment."
+          ? "The Booking and Shop Items are paid in full after PayMongo confirms payment."
           : "The booking has no remaining balance after PayMongo confirms full payment."
         : combined
-          ? "Shop items are paid in full. The remaining balance applies only to the booking portion."
+          ? "The remaining balance applies to the full combined checkout."
           : "The remaining booking balance must be settled before the event.";
   }
 
@@ -1372,14 +1461,14 @@ function syncCustomerCheckoutPaymentState() {
   const planAmountDueEl = document.getElementById("cco-plan-amount-due");
   const planBalanceEl = document.getElementById("cco-plan-remaining-balance");
   const trustedBookingDisplayTotal = bookingSubtotal + addonsTotal + packageAdditionalTotal;
-  if (bookingPaymentEl) bookingPaymentEl.textContent = formatPesoText(bookingRequiredNow);
-  if (paymentRowLabel) paymentRowLabel.textContent = paymentPlan === "full" ? "Full Booking Payment" : combined ? "50% Booking Downpayment" : "50% Downpayment";
+  if (bookingPaymentEl) bookingPaymentEl.textContent = formatPesoText(combined ? requiredPaymentNow : bookingRequiredNow);
+  if (paymentRowLabel) paymentRowLabel.textContent = paymentPlan === "full" ? (combined ? "Full Combined Payment" : "Full Booking Payment") : "50% Downpayment";
   if (requiredEl) requiredEl.textContent = formatPesoText(requiredPaymentNow);
   if (balanceEl) balanceEl.textContent = formatPesoText(remainingBookingBalance);
   if (totalEl) totalEl.textContent = formatPesoText(requiredPaymentNow);
   if (planSubtotalEl) planSubtotalEl.textContent = formatPesoText(trustedBookingDisplayTotal);
-  if (planPaymentLabel) planPaymentLabel.textContent = paymentPlan === "full" ? "Full Booking Payment" : "50% Downpayment";
-  if (planPaymentEl) planPaymentEl.textContent = formatPesoText(bookingRequiredNow);
+  if (planPaymentLabel) planPaymentLabel.textContent = paymentPlan === "full" ? (combined ? "Full Combined Payment" : "Full Booking Payment") : "50% Downpayment";
+  if (planPaymentEl) planPaymentEl.textContent = formatPesoText(combined ? requiredPaymentNow : bookingRequiredNow);
   if (planAmountDueEl) planAmountDueEl.textContent = formatPesoText(requiredPaymentNow);
   if (planBalanceEl) planBalanceEl.textContent = formatPesoText(remainingBookingBalance);
 
@@ -1394,7 +1483,7 @@ function syncCustomerCheckoutPaymentState() {
   }
   if (returnEl) {
     if (endDate) {
-      const returnDate = parseLocalDate(endDate);
+      const returnDate = CustomerUiUtils.parseLocalDate(endDate);
       returnDate.setDate(returnDate.getDate() + 1);
       returnEl.textContent = `Expected return: next morning, ${returnDate.toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" })}.`;
     } else {
@@ -1616,8 +1705,12 @@ function renderPackageStructuredServiceConfiguration(pkg, service) {
   const isOperator = category === "Sound Operator" || category === "Light Operator";
   if (!isPhoto && !isHost && !isClown && !isOperator) return "";
 
-  const minHours = Number(service.min_allowed_hours ?? service.min_coverage_hours ?? 1) || 1;
-  const maxHours = Number(service.max_allowed_hours ?? service.max_coverage_hours ?? minHours) || minHours;
+  const durationRange = CustomerUiUtils.getDurationRange({
+    minimum: service.min_allowed_hours ?? service.min_coverage_hours,
+    maximum: service.max_allowed_hours ?? service.max_coverage_hours
+  });
+  const minHours = durationRange.minimum || 1;
+  const maxHours = durationRange.maximum;
   const operatorConfig = isOperator ? operatorCustomerConfig(service) : null;
   const operatorDetails = operatorConfig ? (parseServiceCustomerOptionsSchema(service)[operatorConfig.key] || {}) : {};
   const duration = Number(service.default_included_hours || operatorDetails.duration || minHours);
@@ -1634,10 +1727,10 @@ function renderPackageStructuredServiceConfiguration(pkg, service) {
     return `<fieldset class="checkout-package-option-group" data-package-option-group data-group-id="${Number(group.id)}" data-group-name="${escHtml(name)}" data-required="${required ? "1" : "0"}" data-single="${single ? "1" : "0"}"><legend>${escHtml(key === "hosting styles" ? "Preferred Hosting Style" : key === "languages" ? "Preferred Language" : name)}${required ? '<span class="required-marker" aria-hidden="true">*</span>' : ""}</legend><div class="checkout-serving-style-grid">${options.map(option => `<label class="checkout-serving-style-card"><input type="${single ? "radio" : "checkbox"}" name="pkg-option-${packageId}-${serviceId}-${Number(group.id)}" value="${Number(option.id)}" data-addon-price="${option.is_optional_addon && !option.is_included ? Number(option.addon_price || 0) : 0}"><span>${escHtml(option.option_name)}${option.is_optional_addon && Number(option.addon_price || 0) > 0 ? ` <small>+${formatPesoHtml(option.addon_price)}</small>` : ""}</span></label>`).join("")}</div></fieldset>`;
   }).join("") : "";
   const coverage = isPhoto && service.requires_coverage_type_selection ? `<fieldset class="checkout-package-option-group" data-package-photo-coverage><legend>Coverage Type<span class="required-marker" aria-hidden="true">*</span></legend><div class="checkout-serving-style-grid">${(service.allowed_coverage_types || []).map(option => `<label class="checkout-serving-style-card"><input type="radio" name="pkg-coverage-${packageId}-${serviceId}" value="${Number(option.id)}"><span>${escHtml(option.coverage_name || "Coverage")}</span></label>`).join("")}</div></fieldset>` : "";
-  const deliverables = isPhoto && service.requires_deliverable_selection ? `<fieldset class="checkout-package-option-group" data-package-photo-deliverables data-required-count="${Number(service.deliverables_required || 0)}"><legend>Deliverables <small>Select ${Number(service.deliverables_required || 0)}</small></legend><div class="checkout-serving-style-grid">${(service.allowed_deliverables || []).map(option => `<label class="checkout-serving-style-card"><input type="checkbox" value="${Number(option.id)}" data-addon-price="${option.is_optional_addon ? Number(option.addon_price_override || 0) : 0}"><span>${escHtml(option.deliverable_name || "Deliverable")}${option.is_optional_addon && Number(option.addon_price_override || 0) > 0 ? ` <small>+${formatPesoHtml(option.addon_price_override)}</small>` : ""}</span></label>`).join("")}</div></fieldset>` : "";
+  const deliverables = isPhoto && service.requires_deliverable_selection ? `<fieldset class="checkout-package-option-group" data-package-photo-deliverables data-required-count="${Number(service.deliverables_required || 0)}"><legend>Deliverables <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span> <small>Select ${Number(service.deliverables_required || 0)}</small></legend><div class="checkout-serving-style-grid">${(service.allowed_deliverables || []).map(option => `<label class="checkout-serving-style-card"><input type="checkbox" value="${Number(option.id)}" data-addon-price="${option.is_optional_addon ? Number(option.addon_price_override || 0) : 0}"><span>${escHtml(option.deliverable_name || "Deliverable")}${option.is_optional_addon && Number(option.addon_price_override || 0) > 0 ? ` <small>+${formatPesoHtml(option.addon_price_override)}</small>` : ""}</span></label>`).join("")}</div></fieldset>` : "";
   const notesLabel = isHost ? "Message to the Host" : isClown ? "Message to the Performers" : "Optional Service Notes";
   const optionalNotes = !isPhoto ? `<label class="form-group"><span class="form-label">${notesLabel} <small>Optional</small></span><textarea class="form-input party-input" rows="3" maxlength="1000" data-package-service-notes placeholder="Share any event-specific preparation details."></textarea></label><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong>Choose Optional Image</strong><small>Upload a reference only when it helps explain your request.</small></span><input type="file" accept="image/*" data-package-service-reference hidden></label>` : "";
-  const durationField = (isHost || isPhoto) && (service.requires_duration_selection || isHost) ? `<label class="form-group"><span class="form-label">${escHtml(requestedDurationLabel)}<span class="required-marker" aria-hidden="true">*</span></span><span class="input-with-unit"><input class="form-input party-input" type="number" min="${minHours}" max="${maxHours}" step="1" value="${duration}" data-package-service-duration><span>hours</span></span></label>` : `<input type="hidden" value="${duration}" data-package-service-duration>`;
+  const durationField = (isHost || isPhoto) && (service.requires_duration_selection || isHost) ? `<label class="form-group checkout-duration-field"><span class="form-label">${escHtml(requestedDurationLabel)} <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></span><span class="input-with-unit"><input class="form-input party-input" type="number" min="${minHours}"${maxHours != null ? ` max="${maxHours}"` : ""} step="1" value="${duration}" data-package-service-duration><span>hours</span></span>${durationRange.text ? `<small class="service-duration-range">${escHtml(durationRange.text)}</small>` : ""}</label>` : `<input type="hidden" value="${duration}" data-package-service-duration>`;
 
   return `<section class="checkout-catering-config js-package-structured-service" data-package-id="${packageId}" data-service-id="${serviceId}" data-service-name="${escHtml(packageLineName(service))}" data-service-category="${escHtml(category)}"><div class="checkout-catering-head"><strong>${escHtml(packageLineName(service))}</strong><small>${escHtml(category)}</small></div>${durationField}${coverage}${deliverables}${optionGroups}${optionalNotes}</section>`;
 }
@@ -1654,7 +1747,7 @@ function renderCheckoutPackageConfiguration(cart = DB.cart()) {
       .filter(item => item.requires_variant_selection || Number(item.variant_count || 0) > 0)
       .map(item => `
         <div class="form-group">
-          <label class="form-label" for="pkg-variant-${Number(pkg.package_id)}-${Number(item.inventory_id)}">${escHtml(packageLineName(item))} Variant</label>
+          <label class="form-label" for="pkg-variant-${Number(pkg.package_id)}-${Number(item.inventory_id)}">${escHtml(packageLineName(item))} Variant${item.requires_variant_selection ? ' <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span>' : ""}</label>
           <input
             type="text"
             class="form-input party-input js-package-variant-choice"
@@ -1672,7 +1765,7 @@ function renderCheckoutPackageConfiguration(cart = DB.cart()) {
       .filter(item => item.requires_reference_image && (!item.service_id || (!isHostCatalogItem(item) && !isClownMagicianCatalogItem(item) && !isOperatorCatalogItem(item))))
       .map((item, index) => `
         <div class="form-group">
-          <label class="form-label" for="pkg-ref-${Number(pkg.package_id)}-${index}">${escHtml(item.reference_image_label || `${packageLineName(item)} reference image`)}</label>
+          <label class="form-label" for="pkg-ref-${Number(pkg.package_id)}-${index}">${escHtml(item.reference_image_label || `${packageLineName(item)} reference image`)} <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></label>
           <input
             type="file"
             class="form-input party-input js-package-reference-image"
@@ -1702,6 +1795,7 @@ function renderCheckoutPackageConfiguration(cart = DB.cart()) {
               ${item.requires_catering_dish_selection ? `<small data-catering-dish-counter>Selected 0 of ${required}</small>` : ""}
             </div>
             ${item.requires_serving_style_selection ? `
+              <div class="checkout-choice-group-label">Serving Style <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></div>
               <div class="checkout-serving-style-grid" role="radiogroup" aria-label="${escHtml(packageLineName(item))} serving style">
                 ${styles.map(style => `
                   <label class="checkout-serving-style-card">
@@ -1712,6 +1806,7 @@ function renderCheckoutPackageConfiguration(cart = DB.cart()) {
               </div>
             ` : ""}
             ${item.requires_catering_dish_selection ? `
+              <div class="checkout-choice-group-label">Dishes <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></div>
               <div class="checkout-dish-grid">
                 ${dishes.map(dish => `
                   <label class="checkout-dish-card">
@@ -1755,20 +1850,573 @@ function renderCheckoutPackageConfiguration(cart = DB.cart()) {
   `;
 }
 
-function updateSaleFulfillmentFields() {
-  const fulfillmentSelect = document.getElementById("sale-fulfillment");
+function createCheckoutShopFulfillmentState(mode = "sale") {
+  const linkedToEvent = mode === "combined";
+  return {
+    mode,
+    linkedToEvent,
+    method: linkedToEvent ? "delivery" : "pickup",
+    date: "",
+    time: "",
+    address: "",
+    contactPhone: "",
+    contactPhoneTouched: false,
+    notes: "",
+    customTime: false,
+    addressTouched: false,
+    eventDate: "",
+    eventTime: "",
+    eventAddress: ""
+  };
+}
+
+function getCheckoutShopFulfillmentState() {
+  if (!checkoutWizardState.shopFulfillment || checkoutWizardState.shopFulfillment.mode !== checkoutWizardState.mode) checkoutWizardState.shopFulfillment = createCheckoutShopFulfillmentState(checkoutWizardState.mode);
+  return checkoutWizardState.shopFulfillment;
+}
+
+function formatCheckoutFulfillmentDate(value = "") {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""));
+  if (!match) return "Choose a date";
+  const localDate = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return localDate.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+}
+
+function renderCheckoutDateControl(id, value = "", {
+  required = false,
+  minDate = "",
+  maxDate = "",
+  disabledDates = [],
+  blockBookedDates = false
+} = {}) {
+    const disabledValue = (disabledDates || []).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date)).join(",");
+  return `<div class="checkout-date-control"><input type="date" class="checkout-date-native" id="${escHtml(id)}" value="${escHtml(value)}" ${required ? "required" : ""} ${minDate ? `min="${escHtml(minDate)}"` : ""} ${maxDate ? `max="${escHtml(maxDate)}"` : ""}
+  data-disabled-dates="${escHtml(disabledValue)}"
+  data-block-booked-dates="${blockBookedDates ? "1" : "0"}"
+  tabindex="-1"
+  ><button type="button" class="checkout-date-trigger js-checkout-date-trigger" id="${escHtml(id)}-trigger" data-date-input="${escHtml(id)}" aria-haspopup="dialog" aria-expanded="false" aria-required="${required}"><span class="material-symbols-rounded" aria-hidden="true">calendar_month</span><span data-date-display>${escHtml(formatCheckoutFulfillmentDate(value))}</span><span class="material-symbols-rounded checkout-date-chevron" aria-hidden="true">expand_more</span></button></div>`;
+}
+
+const checkoutDatePopoverState = { inputId: "", month: null, trigger: null };
+const unavailableEventDatesState = {
+  dates: [],
+  loaded: false,
+  promise: null
+};
+
+async function loadUnavailableEventDates({
+  force = false
+} = {}) {
+  if (
+    unavailableEventDatesState.loaded &&
+    !force
+  ) {
+    return unavailableEventDatesState.dates;
+  }
+
+  if (
+    unavailableEventDatesState.promise &&
+    !force
+  ) {
+    return unavailableEventDatesState.promise;
+  }
+
+  const request = (async () => {
+    try {
+      const response = await fetch(
+        "/api/unavailable-event-dates",
+        {
+          cache: "no-store"
+        }
+      );
+
+      const data =
+        await response
+          .json()
+          .catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          data.message ||
+          "Unable to load unavailable event dates."
+        );
+      }
+
+      unavailableEventDatesState.dates =
+        [...new Set(
+          (
+            Array.isArray(
+              data.unavailable_dates
+            )
+              ? data.unavailable_dates
+              : []
+          )
+            .map(date =>
+              String(date || "")
+                .slice(0, 10)
+            )
+            .filter(date =>
+              /^\d{4}-\d{2}-\d{2}$/.test(
+                date
+              )
+            )
+        )].sort();
+
+      unavailableEventDatesState.loaded =
+        true;
+
+      return unavailableEventDatesState.dates;
+    } catch (error) {
+      console.error(
+        "Unable to load unavailable event dates:",
+        error
+      );
+
+      return unavailableEventDatesState.dates;
+    } finally {
+      unavailableEventDatesState.promise =
+        null;
+    }
+  })();
+
+  unavailableEventDatesState.promise =
+    request;
+
+  return request;
+}
+
+window.getUnavailableEventDateSet =
+  async function ({
+    force = false
+  } = {}) {
+    return new Set(
+      await loadUnavailableEventDates({
+        force
+      })
+    );
+  };
+
+window.syncUnavailableEventDateControl =
+  async function (
+    inputOrId,
+    {
+      force = false,
+      clearSelected = true
+    } = {}
+  ) {
+    const input =
+      typeof inputOrId === "string"
+        ? document.getElementById(
+            inputOrId
+          )
+        : inputOrId;
+
+    if (!input) {
+      return {
+        dates: [],
+        selectedUnavailable: false,
+        selectedDate: ""
+      };
+    }
+
+    const dates =
+      await loadUnavailableEventDates({
+        force
+      });
+
+    const unavailable =
+      new Set(dates);
+
+    const selectedDate =
+      String(input.value || "");
+
+    const selectedUnavailable =
+      Boolean(
+        selectedDate &&
+        unavailable.has(selectedDate)
+      );
+
+    input.dataset.disabledDates =
+      dates.join(",");
+
+    if (
+      clearSelected &&
+      selectedUnavailable
+    ) {
+      input.value = "";
+    }
+
+    refreshCheckoutDateControl(input);
+
+    if (
+      checkoutDatePopoverState.inputId ===
+      input.id
+    ) {
+      renderCheckoutDatePopover();
+    }
+
+    return {
+      dates,
+      selectedUnavailable,
+      selectedDate
+    };
+  };
+
+function getCheckoutDateConstraints(input) {
+  return { minDate: input?.min || "", maxDate: input?.max || "", disabledDates: String(input?.dataset.disabledDates || "").split(",").filter(Boolean) };
+}
+
+function positionCustomerPopover(popover, trigger, estimatedWidth = 360, estimatedHeight = 420) {
+  if (!popover || !trigger) return;
+  const rect = trigger.getBoundingClientRect();
+  const width = Math.min(estimatedWidth, window.innerWidth - 24);
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+  const below = window.innerHeight - rect.bottom;
+  const top = below >= Math.min(estimatedHeight, window.innerHeight - 24)
+    ? rect.bottom + 8
+    : Math.max(12, rect.top - Math.min(estimatedHeight, window.innerHeight - 24) - 8);
+  popover.style.setProperty("--customer-popover-left", `${left}px`);
+  popover.style.setProperty("--customer-popover-top", `${top}px`);
+}
+
+function refreshCheckoutDateControl(inputOrId) {
+  const input = typeof inputOrId === "string" ? document.getElementById(inputOrId) : inputOrId;
+  if (!input) return;
+  const trigger = document.querySelector(`.js-checkout-date-trigger[data-date-input="${CSS.escape(input.id)}"]`);
+  if (!trigger) return;
+  const display = trigger.querySelector("[data-date-display]"); if (display) display.textContent = formatCheckoutFulfillmentDate(input.value);
+  trigger.disabled = input.disabled || input.readOnly;
+  trigger.setAttribute("aria-disabled", String(trigger.disabled));
+}
+
+function renderCheckoutDatePopover() {
+  const input = document.getElementById(checkoutDatePopoverState.inputId); if (!input) return closeCheckoutDatePopover();
+  const selected = CustomerUiUtils.parseLocalDateParts(input.value);
+  const monthDate = checkoutDatePopoverState.month || new Date(selected?.year || new Date().getFullYear(), selected?.month ?? new Date().getMonth(), 1);
+  checkoutDatePopoverState.month = monthDate;
+  const year = monthDate.getFullYear(); const month = monthDate.getMonth();
+  const firstWeekday = new Date(year, month, 1).getDay(); const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const constraints = getCheckoutDateConstraints(input);
+  const bookedDateSet =
+  new Set(
+    constraints.disabledDates || []
+  );
+
+const showBookedLegend =
+  input.dataset.blockBookedDates === "1";
+  const today = typeof getTodayLocalDateString === "function" ? getTodayLocalDateString() : CustomerUiUtils.toLocalDateValue(new Date().getFullYear(), new Date().getMonth(), new Date().getDate());
+  const days = Array.from({ length: firstWeekday }, () => '<span class="checkout-calendar-blank"></span>');
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const value =
+  CustomerUiUtils.toLocalDateValue(
+    year,
+    month,
+    day
+  );
+
+const isBooked =
+  bookedDateSet.has(value);
+
+const disabled =
+  CustomerUiUtils.isDateUnavailable(
+    value,
+    constraints
+  );
+
+const ariaLabel =
+  `${formatCheckoutFulfillmentDate(value)}${isBooked ? ", booked" : ""}`;
+
+days.push(
+  `<button type="button" class="checkout-calendar-day ${value === input.value ? "is-selected" : ""} ${value === today ? "is-today" : ""} ${isBooked ? "is-booked" : ""}" data-date-value="${value}" ${disabled ? "disabled" : ""} aria-disabled="${disabled}" aria-label="${escHtml(ariaLabel)}" aria-pressed="${value === input.value}">${day}</button>`
+);
+  }
+  let layer = document.getElementById("checkout-date-popover-layer");
+  if (!layer) { layer = document.createElement("div"); layer.id = "checkout-date-popover-layer"; layer.className = "checkout-calendar-layer"; document.body.appendChild(layer); }
+  const todayDisabled = CustomerUiUtils.isDateUnavailable(today, constraints);
+  const bookedLegend =
+  showBookedLegend
+    ? `<div class="checkout-calendar-legend">
+         <span>
+           <i aria-hidden="true"></i>
+           Booked dates are unavailable
+         </span>
+       </div>`
+    : "";
+  layer.innerHTML = `<section class="checkout-calendar-popover" role="dialog" aria-label="Choose a date"><header><button type="button" class="js-checkout-calendar-prev" aria-label="Previous month"><span class="material-symbols-rounded">chevron_left</span></button><strong>${monthDate.toLocaleDateString("en-PH", { month: "long", year: "numeric" })}</strong><button type="button" class="js-checkout-calendar-next" aria-label="Next month"><span class="material-symbols-rounded">chevron_right</span></button></header><div class="checkout-calendar-weekdays" aria-hidden="true">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(day => `<span>${day}</span>`).join("")}</div><div class="checkout-calendar-grid">${days.join("")}</div>
+${bookedLegend}<footer>${input.required ? "<span></span>" : '<button type="button" class="js-checkout-calendar-clear">Clear</button>'}<button type="button" class="js-checkout-calendar-today" ${todayDisabled ? 'disabled aria-disabled="true"' : ""}>Today</button></footer></section>`;
+  layer.hidden = false;
+  positionCustomerPopover(layer.querySelector(".checkout-calendar-popover"), checkoutDatePopoverState.trigger);
+  layer.querySelector(".is-selected:not(:disabled), .is-today:not(:disabled), .checkout-calendar-day:not(:disabled)")?.focus();
+}
+
+async function openCheckoutDatePopover(inputId) {
+  let input =
+    document.getElementById(inputId);
+
+  if (
+    !input ||
+    input.disabled ||
+    input.readOnly
+  ) {
+    return;
+  }
+
+  closeCustomerTimePopover({
+    restoreFocus: false
+  });
+
+  if (
+    input.dataset.blockBookedDates ===
+    "1"
+  ) {
+    await window
+      .syncUnavailableEventDateControl?.(
+        input,
+        {
+          force: true,
+          clearSelected: true
+        }
+      );
+
+    input =
+      document.getElementById(
+        inputId
+      );
+
+    if (
+      !input ||
+      input.disabled ||
+      input.readOnly
+    ) {
+      return;
+    }
+  }
+
+  const selected =
+    CustomerUiUtils.parseLocalDateParts(
+      input.value
+    );
+  checkoutDatePopoverState.inputId = inputId;
+  checkoutDatePopoverState.trigger = document.querySelector(`.js-checkout-date-trigger[data-date-input="${CSS.escape(inputId)}"]`);
+  checkoutDatePopoverState.trigger?.setAttribute("aria-expanded", "true");
+  checkoutDatePopoverState.month = selected ? new Date(selected.year, selected.month, 1) : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  renderCheckoutDatePopover();
+}
+
+function closeCheckoutDatePopover({ restoreFocus = true } = {}) {
+  const trigger = checkoutDatePopoverState.trigger;
+  document.getElementById("checkout-date-popover-layer")?.remove();
+  trigger?.setAttribute("aria-expanded", "false");
+  checkoutDatePopoverState.inputId = ""; checkoutDatePopoverState.month = null; checkoutDatePopoverState.trigger = null;
+  if (restoreFocus) trigger?.focus();
+}
+
+function selectCheckoutDatePopoverValue(value) {
+  const input = document.getElementById(checkoutDatePopoverState.inputId); if (!input) return;
+  if (value && CustomerUiUtils.isDateUnavailable(value, getCheckoutDateConstraints(input))) return;
+  if (!value && input.required) return;
+  input.value = value; refreshCheckoutDateControl(input);
+  input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true }));
+  if (input.id === "cpb-event-date") window.markCustomPackagePlanStale?.();
+  closeCheckoutDatePopover();
+}
+
+function changeCheckoutDatePopoverMonth(offset) {
+  const current = checkoutDatePopoverState.month; if (!current) return;
+  checkoutDatePopoverState.month = new Date(current.getFullYear(), current.getMonth() + offset, 1); renderCheckoutDatePopover();
+}
+
+function formatCheckoutFulfillmentTime(value = "") {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(value || ""));
+  if (!match) return "Choose a time";
+  const hour = Number(match[1]);
+  return `${hour % 12 || 12}:${match[2]} ${hour < 12 ? "AM" : "PM"}`;
+}
+
+function renderCustomerTimeControl({ inputId, slotId, customId, value = "", required = true }) {
+  const normalized = CustomerUiUtils.normalizeTimeValue(value);
+  const standard = /^(?:[01]\d|2[0-3]):(?:00|30)$/.test(normalized);
+  const custom = Boolean(normalized && !standard);
+  return `<div class="customer-time-control"><input type="hidden" id="${escHtml(inputId)}" value="${escHtml(normalized)}"><input type="hidden" id="${escHtml(slotId)}" value="${custom ? "custom" : escHtml(normalized)}"><button type="button" class="customer-time-trigger js-customer-time-trigger" id="${escHtml(inputId)}-trigger" data-time-input="${escHtml(inputId)}" data-time-slot="${escHtml(slotId)}" data-time-custom="${escHtml(customId)}" aria-haspopup="listbox" aria-expanded="false" aria-required="${required}"><span class="material-symbols-rounded" aria-hidden="true">schedule</span><span data-time-display>${escHtml(formatCheckoutFulfillmentTime(normalized))}</span><span class="material-symbols-rounded customer-time-chevron" aria-hidden="true">expand_more</span></button></div><div class="sale-custom-time-wrap" ${custom ? "" : "hidden"}><label class="form-label" for="${escHtml(customId)}">Custom time</label><input type="time" class="form-input party-input customer-custom-time" id="${escHtml(customId)}" value="${escHtml(custom ? normalized : "")}"></div>`;
+}
+
+function renderCheckoutEventTimeControl(value = "") {
+  return renderCustomerTimeControl({ inputId: "cco-start-time", slotId: "cco-start-time-slot", customId: "cco-start-time-custom", value });
+}
+
+const customerTimePopoverState = { inputId: "", slotId: "", customId: "", trigger: null };
+
+function refreshCustomerTimeControl(inputId) {
+  const input = document.getElementById(inputId); const trigger = document.querySelector(`.js-customer-time-trigger[data-time-input="${CSS.escape(inputId)}"]`);
+  if (!input || !trigger) return;
+  const display = trigger.querySelector("[data-time-display]"); if (display) display.textContent = formatCheckoutFulfillmentTime(input.value);
+}
+
+function openCustomerTimePopover(trigger) {
+  if (!trigger) return;
+  closeCheckoutDatePopover({ restoreFocus: false });
+  closeCustomerTimePopover({ restoreFocus: false });
+  Object.assign(customerTimePopoverState, { inputId: trigger.dataset.timeInput || "", slotId: trigger.dataset.timeSlot || "", customId: trigger.dataset.timeCustom || "", trigger });
+  trigger.setAttribute("aria-expanded", "true");
+  const input = document.getElementById(customerTimePopoverState.inputId); const selected = CustomerUiUtils.normalizeTimeValue(input?.value || "");
+  let layer = document.getElementById("customer-time-popover-layer");
+  if (!layer) { layer = document.createElement("div"); layer.id = "customer-time-popover-layer"; layer.className = "customer-time-layer"; document.body.appendChild(layer); }
+  const options = CustomerUiUtils.getHalfHourTimeOptions().map(value => `<button type="button" class="customer-time-option ${value === selected ? "is-selected" : ""}" role="option" aria-selected="${value === selected}" data-time-value="${value}">${escHtml(formatCheckoutFulfillmentTime(value))}</button>`).join("");
+  const customSelected = Boolean(selected && !/:(?:00|30)$/.test(selected));
+  layer.innerHTML = `<div class="customer-time-popover" role="listbox" aria-label="Choose a time">${options}<button type="button" class="customer-time-option customer-time-custom-option ${customSelected ? "is-selected" : ""}" role="option" aria-selected="${customSelected}" data-time-value="custom">Custom time\u2026</button></div>`;
+  const popover = layer.querySelector(".customer-time-popover"); positionCustomerPopover(popover, trigger, 280, 250);
+  const now = new Date(); const relevantMinutes = Math.min(23 * 60 + 30, Math.ceil((now.getHours() * 60 + now.getMinutes()) / 30) * 30);
+  const relevant = `${String(Math.floor(relevantMinutes / 60)).padStart(2, "0")}:${String(relevantMinutes % 60).padStart(2, "0")}`;
+  const focusOption = popover.querySelector(".is-selected") || popover.querySelector(`[data-time-value="${relevant}"]`) || popover.querySelector(".customer-time-option");
+  focusOption?.focus({ preventScroll: true }); focusOption?.scrollIntoView({ block: "center" });
+}
+
+function closeCustomerTimePopover({ restoreFocus = true } = {}) {
+  const trigger = customerTimePopoverState.trigger;
+  document.getElementById("customer-time-popover-layer")?.remove();
+  trigger?.setAttribute("aria-expanded", "false");
+  Object.assign(customerTimePopoverState, { inputId: "", slotId: "", customId: "", trigger: null });
+  if (restoreFocus) trigger?.focus();
+}
+
+function selectCustomerTimeValue(value) {
+  const { inputId, slotId, customId } = customerTimePopoverState;
+  const input = document.getElementById(inputId); const slot = document.getElementById(slotId); const custom = document.getElementById(customId);
+  if (!input || !slot) return;
+  if (value === "custom") {
+    slot.value = "custom"; custom?.closest(".sale-custom-time-wrap")?.removeAttribute("hidden");
+    closeCustomerTimePopover({ restoreFocus: false }); slot.dispatchEvent(new Event("change", { bubbles: true })); custom?.focus(); return;
+  }
+  const normalized = CustomerUiUtils.normalizeTimeValue(value); if (!normalized) return;
+  input.value = normalized; slot.value = normalized; if (custom) { custom.value = ""; custom.closest(".sale-custom-time-wrap").hidden = true; }
+  refreshCustomerTimeControl(inputId);
+  const trigger = document.getElementById(`${inputId}-trigger`); if (trigger && typeof clearCheckoutFieldError === "function") clearCheckoutFieldError(trigger);
+  slot.dispatchEvent(new Event("change", { bubbles: true })); input.dispatchEvent(new Event("input", { bubbles: true }));
+  closeCustomerTimePopover();
+}
+
+function captureCheckoutEventTimeInput(input) {
+  if (!input || !["cco-start-time-slot", "cco-start-time-custom"].includes(input.id)) return false;
+  const hidden = document.getElementById("cco-start-time"); const slot = document.getElementById("cco-start-time-slot"); const custom = document.getElementById("cco-start-time-custom");
+  const usesCustom = slot?.value === "custom";
+  if (custom?.closest(".sale-custom-time-wrap")) custom.closest(".sale-custom-time-wrap").hidden = !usesCustom;
+  if (hidden) hidden.value = usesCustom ? CustomerUiUtils.normalizeTimeValue(custom?.value || "") : CustomerUiUtils.normalizeTimeValue(slot?.value || "");
+  refreshCustomerTimeControl("cco-start-time");
+  syncCombinedShopFulfillmentFromEvent();
+  return true;
+}
+
+function applyCustomPackageCheckoutResumeDetails() {
+  const saved = window.customPackageCheckoutResumeDetails;
+  if (!window.aiCheckoutDraft?.review || !saved) return;
+  const endDate = document.getElementById("cco-end-date"); const venue = document.getElementById("cco-venue-address");
+  if (endDate && saved.endDate) endDate.value = saved.endDate;
+  if (venue && saved.address) venue.value = saved.address;
+  const hidden = document.getElementById("cco-start-time"); const slot = document.getElementById("cco-start-time-slot"); const custom = document.getElementById("cco-start-time-custom");
+  if (hidden && saved.time) {
+    hidden.value = saved.time;
+    const standard = /^([01]\d|2[0-3]):(?:00|30)$/.test(saved.time);
+    if (slot) slot.value = standard ? saved.time : "custom";
+    if (custom) { custom.value = standard ? "" : saved.time; custom.closest(".sale-custom-time-wrap").hidden = standard; }
+  }
+  refreshCustomerTimeControl("cco-start-time");
+  syncCheckoutDateRange();
+  syncCombinedShopFulfillmentFromEvent();
+  [endDate, document.getElementById("cco-date")].filter(Boolean).forEach(refreshCheckoutDateControl);
+}
+
+function isCombinedShopFulfillmentLinked() {
+  return checkoutWizardState.mode === "combined" && getCheckoutShopFulfillmentState().linkedToEvent;
+}
+
+function restoreCombinedCheckoutEventSnapshot() {
+  if (checkoutWizardState.mode !== "combined") return;
+  const state = getCheckoutShopFulfillmentState();
+  const fields = [
+    ["cco-date", state.eventDate],
+    ["cco-start-time", state.eventTime],
+    ["cco-venue-address", state.eventAddress]
+  ];
+  fields.forEach(([id, value]) => {
+    const input = document.getElementById(id);
+    if (input && !input.value && value) input.value = value;
+  });
+}
+
+function syncCombinedShopFulfillmentFromEvent() {
+  const state = getCheckoutShopFulfillmentState();
+  if (checkoutWizardState.mode !== "combined") return state;
+  const eventDate = document.getElementById("cco-date")?.value || "";
+  const eventTime = document.getElementById("cco-start-time")?.value || "";
+  const eventAddress = document.getElementById("cco-venue-address")?.value.trim() || "";
+  state.eventDate = eventDate;
+  state.eventTime = eventTime;
+  state.eventAddress = eventAddress;
+  if (state.linkedToEvent) {
+    state.method = "delivery";
+    state.date = eventDate;
+    state.time = eventTime;
+    state.customTime = Boolean(eventTime && !/^([01]\d|2[0-3]):(?:00|30)$/.test(eventTime));
+    state.address = eventAddress;
+    state.addressTouched = false;
+  }
+  applyCheckoutShopFulfillmentState();
+  return state;
+}
+
+function applyCheckoutShopFulfillmentState() {
+  const state = getCheckoutShopFulfillmentState();
+  const linked = isCombinedShopFulfillmentLinked();
+  const method = linked ? "delivery" : state.method === "delivery" ? "delivery" : "pickup";
+  state.method = method;
+
+  const fulfillmentInput = document.getElementById("sale-fulfillment");
+  const dateInput = document.getElementById("sale-pickup-date");
+  const timeInput = document.getElementById("sale-pickup-time");
+  const timeSlot = document.getElementById("sale-pickup-time-slot");
+  const customTime = document.getElementById("sale-pickup-time-custom");
   const addressInput = document.getElementById("sale-address");
   const addressGroup = document.getElementById("sale-address-group");
   const addressHint = document.getElementById("sale-address-hint");
   const addressLabel = document.querySelector('label[for="sale-address"]');
-  const dateLabel = document.querySelector('label[for="sale-pickup-date"]');
-  const timeLabel = document.querySelector('label[for="sale-pickup-time"]');
+  const dateLabel = document.querySelector('label[for="sale-pickup-date-trigger"]');
+  const timeLabel = document.querySelector('label[for="sale-pickup-time-trigger"]');
   const timeHint = document.getElementById("sale-time-hint");
 
-  if (!fulfillmentSelect || !addressInput) return;
+  const independentFields = document.getElementById("sale-independent-fulfillment");
+  const linkedSummary = document.getElementById("sale-linked-fulfillment-summary");
+  const linkedToggle = document.getElementById("sale-link-event-fulfillment");
+  const dateDisplay = document.getElementById("sale-fulfillment-date-display");
+  const linkedDate = document.getElementById("sale-linked-fulfillment-date");
+  const linkedAddress = document.getElementById("sale-linked-fulfillment-address");
 
-  const method = fulfillmentSelect.value || "pickup";
-  const loggedInUser = checkoutAuthenticatedCustomer || getLoggedInCustomer();
+  if (!fulfillmentInput || !addressInput) return;
+  fulfillmentInput.value = method;
+  if (dateInput) dateInput.value = state.date;
+  if (dateInput) refreshCheckoutDateControl(dateInput);
+  if (timeInput) timeInput.value = state.time;
+  if (linkedToggle) linkedToggle.checked = linked;
+  if (independentFields) independentFields.hidden = linked;
+  if (linkedSummary) linkedSummary.hidden = !linked;
+  document.querySelectorAll('input[name="sale-fulfillment-method"]').forEach(input => { input.checked = input.value === method; });
+
+  const usesStandardSlot = /^([01]\d|2[0-3]):(?:00|30)$/.test(state.time);
+  const usesCustomTime = state.customTime || Boolean(state.time && !usesStandardSlot);
+  if (timeSlot) timeSlot.value = usesCustomTime ? "custom" : state.time || "";
+  if (customTime) {
+    customTime.value = usesCustomTime ? state.time : "";
+    customTime.closest(".sale-custom-time-wrap").hidden = timeSlot?.value !== "custom";
+  }
+  refreshCustomerTimeControl("sale-pickup-time");
+  if (dateDisplay) dateDisplay.textContent = formatCheckoutFulfillmentDate(state.date);
+  if (linkedDate) linkedDate.textContent = `${formatCheckoutFulfillmentDate(state.date)} · ${formatCheckoutFulfillmentTime(state.time)}`;
+  if (linkedAddress) linkedAddress.textContent = state.address || "Add the event venue or address";
+
+  const phoneInput = document.getElementById("sale-contact-phone");
+  const notesInput = document.getElementById("sale-notes");
+  if (!state.contactPhone && phoneInput?.value.trim()) state.contactPhone = phoneInput.value.trim();
+  if (phoneInput && document.activeElement !== phoneInput) phoneInput.value = state.contactPhone;
+  if (notesInput && document.activeElement !== notesInput) notesInput.value = state.notes;
 
   if (method === "delivery") {
     addressInput.disabled = false;
@@ -1776,9 +2424,7 @@ function updateSaleFulfillmentFields() {
     addressInput.setAttribute("aria-required", "true");
     addressInput.placeholder = "Enter delivery address";
 
-    if (!addressInput.value.trim()) {
-      addressInput.value = loggedInUser?.address || "";
-    }
+    addressInput.value = state.address;
 
     addressGroup?.classList.remove("is-disabled");
     addressGroup?.classList.add("is-enabled");
@@ -1800,9 +2446,11 @@ function updateSaleFulfillmentFields() {
       timeHint.textContent = "Select the preferred delivery time.";
     }
 
+    window.syncCustomerRequiredFields?.(document.getElementById("sale-fulfillment-panel") || document);
     return;
   }
 
+  state.address = "";
   addressInput.value = "";
   addressInput.disabled = true;
   addressInput.required = false;
@@ -1828,13 +2476,111 @@ function updateSaleFulfillmentFields() {
   if (timeHint) {
     timeHint.textContent = "Select the preferred pickup time.";
   }
+  window.syncCustomerRequiredFields?.(document.getElementById("sale-fulfillment-panel") || document);
 }
 
-let checkoutAuthenticatedCustomer = null;
+function updateSaleFulfillmentFields() {
+  const state = getCheckoutShopFulfillmentState();
+  if (isCombinedShopFulfillmentLinked()) return syncCombinedShopFulfillmentFromEvent();
+  const selectedMethod = document.querySelector('input[name="sale-fulfillment-method"]:checked')?.value;
+  if (["pickup", "delivery"].includes(selectedMethod)) state.method = selectedMethod;
+  if (state.method === "delivery" && !state.address && !state.addressTouched) {
+    state.address = getLoggedInCustomer()?.address || "";
+  }
+  applyCheckoutShopFulfillmentState();
+}
+
+function setCombinedShopFulfillmentLinked(linked) {
+  const state = getCheckoutShopFulfillmentState();
+  if (checkoutWizardState.mode !== "combined") return;
+  state.linkedToEvent = Boolean(linked);
+  if (state.linkedToEvent) syncCombinedShopFulfillmentFromEvent();
+  else applyCheckoutShopFulfillmentState();
+  markCheckoutAttemptForReview();
+  syncCustomerCheckoutPaymentState();
+}
+
+function captureCheckoutShopFulfillmentInput(input) {
+  const state = getCheckoutShopFulfillmentState();
+  if (!input) return;
+  if (["cco-date", "cco-start-time", "cco-venue-address"].includes(input.id)) {
+    syncCombinedShopFulfillmentFromEvent();
+    return;
+  }
+  let handled = false;
+  if (input.id === "sale-pickup-date") {
+    state.date = input.value;
+    handled = true;
+  }
+  if (input.id === "sale-pickup-time-slot") {
+    state.customTime = input.value === "custom";
+    if (!state.customTime) state.time = input.value;
+    handled = true;
+  }
+  if (input.id === "sale-pickup-time-custom") {
+    state.customTime = true;
+    state.time = CustomerUiUtils.normalizeTimeValue(input.value);
+    handled = true;
+  }
+  if (input.id === "sale-contact-phone") {
+    state.contactPhone = input.value.trim();
+    state.contactPhoneTouched = true;
+    handled = true;
+  }
+  if (input.id === "cco-phone" && !state.contactPhoneTouched) {
+    state.contactPhone = input.value.trim();
+    const salePhoneInput = document.getElementById("sale-contact-phone");
+    if (salePhoneInput && document.activeElement !== salePhoneInput) salePhoneInput.value = state.contactPhone;
+  }
+  if (input.id === "sale-address") {
+    state.address = input.value;
+    state.addressTouched = true;
+    handled = true;
+  }
+  if (input.id === "sale-notes") {
+    state.notes = input.value;
+    handled = true;
+  }
+  if (handled) applyCheckoutShopFulfillmentState();
+}
+
+function useEventDateForShopFulfillment() {
+  const state = getCheckoutShopFulfillmentState();
+  state.date = document.getElementById("cco-date")?.value || state.eventDate || "";
+  applyCheckoutShopFulfillmentState();
+  markCheckoutAttemptForReview();
+}
+
+function getCheckoutShopFulfillmentValues() {
+  if (isCombinedShopFulfillmentLinked()) syncCombinedShopFulfillmentFromEvent();
+  const state = getCheckoutShopFulfillmentState();
+  return {
+    linkedToEvent: isCombinedShopFulfillmentLinked(),
+    method: state.method,
+    date: state.date,
+    time: state.time,
+    contactPhone: state.contactPhone || document.getElementById("sale-contact-phone")?.value.trim() || "",
+    address: state.method === "delivery" ? state.address.trim() : "",
+    notes: (state.notes || document.getElementById("sale-notes")?.value || "").trim()
+  };
+}
+
+function validateLinkedCombinedShopFulfillment() {
+  if (!isCombinedShopFulfillmentLinked()) return { ok: true };
+  const values = getCheckoutShopFulfillmentValues();
+  const eventDate = document.getElementById("cco-date")?.value || "";
+  const eventTime = document.getElementById("cco-start-time")?.value || "";
+  const eventAddress = document.getElementById("cco-venue-address")?.value.trim() || "";
+  const ok = values.method === "delivery" && values.date === eventDate && values.time === eventTime && values.address === eventAddress;
+  return { ok, message: ok ? "" : "Shop fulfillment could not be synchronized with the current event details. Review the event date, time, and venue." };
+}
+
+function getCheckoutShopFulfillmentTimeFieldId() {
+  return document.getElementById("sale-pickup-time-slot")?.value === "custom" ? "sale-pickup-time-custom" : "sale-pickup-time-trigger";
+}
 
 async function getCheckoutAuthenticatedCustomer() {
   if (authenticatedCustomer?.id && customerProtectedRequestsEnabled) {
-    checkoutAuthenticatedCustomer = authenticatedCustomer;
     return authenticatedCustomer;
   }
   if (customerUnauthorizedHandled) return null;
@@ -1867,9 +2613,11 @@ async function renderCustomerCheckout() {
   const loggedInUser = await getCheckoutAuthenticatedCustomer();
 
   if (!itemsEl || !totalEl) return;
+  if (isCombined) restoreCombinedCheckoutEventSnapshot();
   if (composition.hasBookingItems) {
     await refreshCheckoutCurrentServiceData();
     syncCheckoutEventTypeOptions({ notifyInvalid: true });
+    applyTrustedAiCheckoutDraftToForm();
     syncCheckoutCateringGuestField();
   }
 
@@ -1877,7 +2625,6 @@ async function renderCustomerCheckout() {
   const emailInput = document.getElementById("cco-email");
   const phoneInput = document.getElementById("cco-phone");
   const venueInput = document.getElementById("cco-venue-address");
-  const saleAddressInput = document.getElementById("sale-address");
   const salePickupDateInput = document.getElementById("sale-pickup-date");
   const saleContactPhoneInput = document.getElementById("sale-contact-phone");
  
@@ -1886,18 +2633,25 @@ async function renderCustomerCheckout() {
   if (emailInput) emailInput.value = loggedInUser?.email || "";
   if (phoneInput) phoneInput.value = loggedInUser?.phone || "";
   if (venueInput && !venueInput.value) venueInput.value = loggedInUser?.address || "";
-  if (saleContactPhoneInput && !saleContactPhoneInput.value) saleContactPhoneInput.value = loggedInUser?.phone || "";
+  if (composition.hasSaleItems) {
+    const fulfillmentState = getCheckoutShopFulfillmentState();
+    if (!fulfillmentState.contactPhoneTouched) fulfillmentState.contactPhone = loggedInUser?.phone || "";
+    if (saleContactPhoneInput) saleContactPhoneInput.value = fulfillmentState.contactPhone;
+  }
   const profileNotice = document.getElementById("cco-profile-notice");
-  if (profileNotice) profileNotice.hidden = Boolean(loggedInUser?.full_name && loggedInUser?.email && loggedInUser?.phone);
+  if (profileNotice) profileNotice.hidden = Boolean(loggedInUser?.full_name && loggedInUser?.email);
   if (salePickupDateInput && typeof getTodayLocalDateString === "function") {
     salePickupDateInput.min = getTodayLocalDateString();
   }
+  document.querySelectorAll(".checkout-date-native").forEach(refreshCheckoutDateControl);
 
   updateSaleFulfillmentFields();
 
   if (composition.hasBookingItems) {
     setupCustomerCheckoutDateField();
     syncCheckoutDateRange();
+    applyTrustedAiCheckoutDraftToForm();
+    applyCustomPackageCheckoutResumeDetails();
     // Load event add-on services panel (Catering, Photography & Video, Host / Emcee)
     setTimeout(loadEventAddonPanel, 80);
   }
@@ -1916,6 +2670,7 @@ async function renderCustomerCheckout() {
       </div>
     `;
     totalEl.textContent = formatPesoText(0);
+    window.syncCustomerRequiredFields?.(document.querySelector(".party-checkout-page") || document);
     return;
   }
 
@@ -1976,7 +2731,7 @@ async function renderCustomerCheckout() {
       </div>` : ""}
 
       ${composition.hasSaleItems ? `<div>
-        <span>${isCombined ? "Shop Items - Full Payment" : "Shop Items Total"}</span>
+        <span>${isCombined ? "Shop Items Subtotal" : "Shop Items Total"}</span>
         <strong>${formatPesoHtml(salesSubtotal)}</strong>
       </div>` : ""}
 
@@ -1991,8 +2746,8 @@ async function renderCustomerCheckout() {
       </div>
 
       <div>
-        <span ${composition.hasBookingItems ? `id="cco-payment-plan-row-label"` : ""}>${isSale ? "Full Payment" : getSelectedBookingPaymentPlan() === "full" ? "Full Booking Payment" : isCombined ? "50% Booking Downpayment" : "50% Downpayment"}</span>
-        <strong ${composition.hasBookingItems ? `id="cco-booking-payment-now"` : ""}>${composition.hasBookingItems ? formatPesoHtml(bookingPaymentNow) : formatPesoHtml(salesSubtotal)}</strong>
+        <span ${composition.hasBookingItems ? `id="cco-payment-plan-row-label"` : ""}>${isSale ? "Full Payment" : getSelectedBookingPaymentPlan() === "full" ? (isCombined ? "Full Combined Payment" : "Full Booking Payment") : "50% Downpayment"}</span>
+        <strong ${composition.hasBookingItems ? `id="cco-booking-payment-now"` : ""}>${composition.hasBookingItems ? formatPesoHtml(isCombined ? requiredNow : bookingPaymentNow) : formatPesoHtml(salesSubtotal)}</strong>
       </div>
 
       <div class="is-highlight">
@@ -2005,7 +2760,7 @@ async function renderCustomerCheckout() {
           ? `<div><span>Remaining Balance</span><strong>No Remaining Balance</strong></div>`
           : `
             <div>
-              <span>Remaining Booking Balance</span>
+              <span>${isCombined ? "Remaining Balance" : "Remaining Booking Balance"}</span>
               <strong id="cco-remaining-balance">${formatPesoHtml(remainingBalance)}</strong>
             </div>
           `
@@ -2014,8 +2769,12 @@ async function renderCustomerCheckout() {
   `;
 
   totalEl.textContent = formatPesoText(requiredNow);
+  if (composition.hasBookingItems) applyTrustedAiCheckoutDraftToForm();
+  if (isCombined) syncCombinedShopFulfillmentFromEvent();
+  else if (composition.hasSaleItems) updateSaleFulfillmentFields();
   syncCustomerCheckoutPaymentState();
   updateCheckoutProgressState();
+  window.syncCustomerRequiredFields?.(document.querySelector(".party-checkout-page") || document);
 }
 
 function showCheckoutValidationError(message, fieldId) {
@@ -2029,8 +2788,10 @@ function showCheckoutValidationError(message, fieldId) {
   error.textContent = message;
   field.setAttribute("aria-describedby", error.id);
   (field.closest(".form-group, .rental-checkout-agreement") || field.parentElement)?.appendChild(error);
-  field?.focus({ preventScroll: true });
-  field?.scrollIntoView({ behavior: "smooth", block: "center" });
+  const visibleField = document.querySelector(`.js-checkout-date-trigger[data-date-input="${CSS.escape(fieldId)}"]`) || (fieldId === "cco-start-time" ? (document.getElementById("cco-start-time-slot")?.value === "custom" ? document.getElementById("cco-start-time-custom") : document.getElementById("cco-start-time-trigger")) : field);
+  visibleField?.setAttribute("aria-invalid", "true");
+  visibleField?.focus({ preventScroll: true });
+  visibleField?.scrollIntoView({ behavior: "smooth", block: "center" });
   return false;
 }
 
@@ -2040,6 +2801,12 @@ function clearCheckoutFieldError(field) {
   if (describedBy?.endsWith("-error")) document.getElementById(describedBy)?.remove();
   field.removeAttribute("aria-invalid");
   field.removeAttribute("aria-describedby");
+  document.querySelector(`.js-checkout-date-trigger[data-date-input="${CSS.escape(field.id || "")}"]`)?.removeAttribute("aria-invalid");
+  if (field.id === "cco-start-time") {
+    document.getElementById("cco-start-time-slot")?.removeAttribute("aria-invalid");
+    document.getElementById("cco-start-time-custom")?.removeAttribute("aria-invalid");
+    document.getElementById("cco-start-time-trigger")?.removeAttribute("aria-invalid");
+  }
 }
 
 function clearCheckoutValidationErrors() {
@@ -2050,17 +2817,20 @@ function clearCheckoutValidationErrors() {
   });
 }
 
-const GENERAL_CHECKOUT_EVENT_TYPES = [
+const GENERAL_CHECKOUT_EVENT_TYPES = Object.freeze([
   "Birthday",
   "Wedding",
   "Debut",
+  "Christening / Baptism",
+  "Corporate",
+  "Graduation",
   "Anniversary",
-  "Corporate Event",
-  "Baby Shower",
-  "Custom Order"
-];
+  "Kids Party",
+  "Others"
+]);
 
 let checkoutCurrentServicesById = new Map();
+let checkoutCurrentPackagesById = new Map();
 let checkoutServiceDataRefreshPromise = null;
 let checkoutServiceDataLoaded = false;
 let checkoutEventTypeResolution = {
@@ -2080,6 +2850,41 @@ function normalizeCheckoutEventTypeKey(value = "") {
     .trim();
 }
 
+const CHECKOUT_EVENT_TYPE_COMPATIBILITY_ALIASES =
+  Object.freeze({
+    birthday: "birthday",
+    wedding: "wedding",
+    debut: "debut",
+
+    baptism: "baptism",
+    christening: "baptism",
+    "baptism christening": "baptism",
+    "christening baptism": "baptism",
+
+    corporate: "corporate",
+    graduation: "graduation",
+    anniversary: "anniversary",
+
+    kids: "kids",
+
+    other: "others",
+    others: "others"
+  });
+
+function getCheckoutEventTypeCompatibilityKey(
+  value = ""
+) {
+  const normalized =
+    normalizeCheckoutEventTypeKey(value);
+
+  return (
+    CHECKOUT_EVENT_TYPE_COMPATIBILITY_ALIASES[
+      normalized
+    ] ||
+    normalized
+  );
+}
+
 function getCheckoutServiceId(item = {}) {
   return positiveCartInteger(item.service_id) || (
     ["event_service", "service"].includes(String(item.item_type || item.type || "").toLowerCase())
@@ -2092,32 +2897,33 @@ function getCurrentCheckoutService(item = {}) {
   return checkoutCurrentServicesById.get(getCheckoutServiceId(item)) || item;
 }
 
-function getActiveCheckoutSupportedEventTypes(service = {}) {
-  if (isClownMagicianCatalogItem(service)) return ["Birthday"];
-  const supportedGroup = (Array.isArray(service.option_groups) ? service.option_groups : []).find(group =>
-    normalize(group.status) === "active" && normalize(group.group_name) === "supported event types"
-  );
-  if (isHostCatalogItem(service)) {
-    return supportedGroup
-      ? (supportedGroup.options || [])
-          .filter(option => normalize(option.status) === "active" && String(option.option_name || "").trim())
-          .map(option => String(option.option_name).trim())
-      : [];
-  }
-  const schemaTypes = parseServiceCustomerOptionsSchema(service).supported_event_types;
-  return Array.isArray(schemaTypes)
-    ? schemaTypes.map(value => String(value || "").trim()).filter(Boolean)
+function checkoutAppliesToAllEvents(record = {}) {
+  if (record.applies_to_all_events === true || record.applies_to_all_events === 1) return true;
+  return ["1", "true", "yes", "on"].includes(String(record.applies_to_all_events || "").trim().toLowerCase());
+}
+
+function getCheckoutAuthoritativeEventTypes(record = {}) {
+  return Array.isArray(record.event_types)
+    ? [...new Set(record.event_types.map(value => String(value || "").trim()).filter(Boolean))]
     : [];
 }
 
-function getCheckoutRestrictedServiceCandidates() {
+function getCheckoutPackageId(item = {}) {
+  return positiveCartInteger(item.package_id) || (
+    String(item.type || item.item_type || "").toLowerCase() === "package"
+      ? positiveCartInteger(item.id)
+      : null
+  );
+}
+
+function getCheckoutSelectedServiceSources() {
   if (getActiveDirectPackageBooking()) {
     const includedServices = getActiveDirectPackageBooking().includedServices || [];
     const selectedServiceAddons = getSelectedCheckoutAddons()
       .filter(addon => String(addon.item_type || "").toLowerCase() === "event_service");
     return [...new Map([...includedServices, ...selectedServiceAddons].map(service => {
-      const current = getCurrentCheckoutService(service);
-      return [getCheckoutServiceId(current) || `fallback:${normalize(current.service_name || current.item_name)}`, current];
+      const serviceId = getCheckoutServiceId(service);
+      return [serviceId || `fallback:${normalize(service.service_name || service.item_name)}`, service];
     })).values()];
   }
   const composition = getCheckoutComposition(getActiveCheckoutCart());
@@ -2127,56 +2933,73 @@ function getCheckoutRestrictedServiceCandidates() {
   ];
   return [...new Map(selectedServices.map(service => {
     const serviceId = getCheckoutServiceId(service);
-    return [serviceId || `fallback:${normalize(service.service_name || service.item_name)}`, getCurrentCheckoutService(service)];
+    return [serviceId || `fallback:${normalize(service.service_name || service.item_name)}`, service];
   })).values()];
 }
 
+function getCheckoutEventAvailabilityCandidates() {
+  const services = getCheckoutSelectedServiceSources().map(source => {
+    const id = getCheckoutServiceId(source);
+    return { kind: "Service", id, source, current: id ? checkoutCurrentServicesById.get(id) || null : null };
+  });
+  const packages = getActiveCheckoutCart()
+    .filter(item => String(item.type || item.item_type || "").toLowerCase() === "package")
+    .map(source => {
+      const id = getCheckoutPackageId(source);
+      return { kind: "Package", id, source, current: id ? checkoutCurrentPackagesById.get(id) || null : null };
+    });
+  return [...services, ...packages];
+}
+
+function getCheckoutEventCompatibilityMessage(eventType = "") {
+  const selectedKey = getCheckoutEventTypeCompatibilityKey(eventType);
+  const incompatible = getCheckoutEventAvailabilityCandidates().find(candidate => {
+    if (!candidate.current || checkoutAppliesToAllEvents(candidate.current)) return false;
+    const supported = getCheckoutAuthoritativeEventTypes(candidate.current).map(getCheckoutEventTypeCompatibilityKey);
+    return selectedKey && !supported.includes(selectedKey);
+  });
+  if (!incompatible) return "The selected booking components do not support this event type together. Review the restricted selections.";
+  const name = incompatible.current.service_name || incompatible.current.name || incompatible.source.service_name || incompatible.source.item_name || incompatible.kind;
+  return `${name} is not currently available for ${eventType || "this event type"}. Choose an event type supported by every selected component.`;
+}
+
 function resolveCheckoutSupportedEventTypes() {
-  const candidates = getCheckoutRestrictedServiceCandidates();
-  if (!checkoutServiceDataLoaded && candidates.some(isHostCatalogItem)) {
-    const hostService = candidates.find(isHostCatalogItem);
+  const candidates = getCheckoutEventAvailabilityCandidates();
+  if (!checkoutServiceDataLoaded && candidates.length) {
     return {
       options: [],
       restricted: true,
-      error: "Unable to load the current Host / Emcee event types. Please try again.",
-      editServiceId: getCheckoutServiceId(hostService)
+      error: "Unable to load current event availability. Please try again.",
+      editServiceId: candidates.find(candidate => candidate.kind === "Service")?.id || null
     };
   }
-  const unavailableHost = candidates.find(service =>
-    isHostCatalogItem(service)
-    && getCheckoutServiceId(service)
-    && !checkoutCurrentServicesById.has(getCheckoutServiceId(service))
-  );
-  if (unavailableHost) {
+  const unavailable = candidates.find(candidate => !candidate.id || !candidate.current);
+  if (unavailable) {
     return {
       options: [],
       restricted: true,
-      error: "This Host / Emcee service is currently unavailable. Update your service selection.",
-      editServiceId: getCheckoutServiceId(unavailableHost)
+      error: `This ${unavailable.kind.toLowerCase()} is currently unavailable. Update your selection.`,
+      editServiceId: unavailable.kind === "Service" ? unavailable.id : null
     };
   }
-  const restrictedServices = [];
+  const restrictedComponents = [];
 
-  for (const service of candidates) {
-    const serviceId = getCheckoutServiceId(service);
-    if (isHostCatalogItem(service)) {
-      const options = getActiveCheckoutSupportedEventTypes(service);
-      if (!options.length) {
-        return {
-          options: [],
-          restricted: true,
-          error: "This Host / Emcee service needs supported event types configured by staff.",
-          editServiceId: serviceId
-        };
-      }
-      restrictedServices.push({ service, options });
-      continue;
+  for (const candidate of candidates) {
+    if (checkoutAppliesToAllEvents(candidate.current)) continue;
+    const options = getCheckoutAuthoritativeEventTypes(candidate.current);
+    if (!options.length) {
+      const name = candidate.current.service_name || candidate.current.name || candidate.source.service_name || candidate.source.item_name || `This ${candidate.kind.toLowerCase()}`;
+      return {
+        options: [],
+        restricted: true,
+        error: `${name} has no event availability configured. Update the ${candidate.kind.toLowerCase()} before checkout.`,
+        editServiceId: candidate.kind === "Service" ? candidate.id : null
+      };
     }
-    const options = getActiveCheckoutSupportedEventTypes(service);
-    if (options.length) restrictedServices.push({ service, options });
+    restrictedComponents.push({ candidate, options });
   }
 
-  if (!restrictedServices.length) {
+  if (!restrictedComponents.length) {
     return {
       options: [...GENERAL_CHECKOUT_EVENT_TYPES],
       restricted: false,
@@ -2185,11 +3008,19 @@ function resolveCheckoutSupportedEventTypes() {
     };
   }
 
-  let common = new Map(
-    restrictedServices[0].options.map(label => [normalizeCheckoutEventTypeKey(label), label])
+  let common = new Map(restrictedComponents[0].options.map(
+  label => [
+    getCheckoutEventTypeCompatibilityKey(label),
+    label
+  ]
+)
   );
-  for (const restricted of restrictedServices.slice(1)) {
-    const supportedKeys = new Set(restricted.options.map(normalizeCheckoutEventTypeKey));
+  for (const restricted of restrictedComponents.slice(1)) {
+    const supportedKeys = new Set(
+  restricted.options.map(
+    getCheckoutEventTypeCompatibilityKey
+  )
+);
     common = new Map([...common].filter(([key]) => supportedKeys.has(key)));
   }
   const options = [...common.values()];
@@ -2198,13 +3029,13 @@ function resolveCheckoutSupportedEventTypes() {
         options,
         restricted: true,
         error: "",
-        editServiceId: getCheckoutServiceId(restrictedServices[0].service)
+        editServiceId: restrictedComponents[0].candidate.kind === "Service" ? restrictedComponents[0].candidate.id : null
       }
     : {
         options: [],
         restricted: true,
-        error: "The selected services do not share a supported event type. Update your service selections.",
-        editServiceId: getCheckoutServiceId(restrictedServices[0].service)
+        error: "The selected booking components do not share a supported event type. Update your selections.",
+        editServiceId: restrictedComponents[0].candidate.kind === "Service" ? restrictedComponents[0].candidate.id : null
       };
 }
 
@@ -2333,19 +3164,37 @@ async function refreshCheckoutCurrentServiceData({ force = false } = {}) {
   if (checkoutServiceDataRefreshPromise) return checkoutServiceDataRefreshPromise;
   checkoutServiceDataRefreshPromise = (async () => {
     try {
-      const response = await fetch("/api/services", { credentials: "same-origin" });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !Array.isArray(data)) throw new Error(data.message || "Unable to load current services.");
-      const activeServices = data
+      const packageIds = [...new Set(getActiveCheckoutCart()
+        .filter(item => String(item.type || item.item_type || "").toLowerCase() === "package")
+        .map(getCheckoutPackageId)
+        .filter(Boolean))];
+      const [serviceResponse, packageResponses] = await Promise.all([
+        fetch("/api/services", { credentials: "same-origin" }),
+        Promise.all(packageIds.map(id => fetch(`/api/packages/${encodeURIComponent(id)}`, { credentials: "same-origin" })))
+      ]);
+      const serviceData = await serviceResponse.json().catch(() => ({}));
+      const packageData = await Promise.all(packageResponses.map(async response => ({
+        response,
+        data: await response.json().catch(() => ({}))
+      })));
+      if (!serviceResponse.ok || !Array.isArray(serviceData)) throw new Error(serviceData.message || "Unable to load current services.");
+      const failedPackage = packageData.find(entry => !entry.response.ok || !entry.data || typeof entry.data !== "object");
+      if (failedPackage) throw new Error(failedPackage.data?.message || "Unable to load the current Package.");
+      const activeServices = serviceData
         .filter(service => normalize(service.status) === "active")
         .map(normalizeServiceCatalogItem);
       checkoutCurrentServicesById = new Map(activeServices.map(service => [Number(service.id), service]));
+      checkoutCurrentPackagesById = new Map(packageData
+        .map(entry => entry.data)
+        .filter(pkg => normalize(pkg.status) === "active")
+        .map(pkg => [Number(pkg.id || pkg.package_id), pkg]));
       customerServicesCache = activeServices;
       checkoutServiceDataLoaded = true;
       reconcileCheckoutServicesWithCurrentData();
       return true;
     } catch (error) {
       checkoutServiceDataLoaded = false;
+      checkoutCurrentPackagesById = new Map();
       console.error("Checkout service refresh failed:", error);
       return false;
     }
@@ -2361,9 +3210,12 @@ function syncCheckoutEventTypeOptions({ notifyInvalid = false } = {}) {
   select.innerHTML = `<option value="">Select event type</option>${checkoutEventTypeResolution.options
     .map(label => `<option value="${escHtml(label)}">${escHtml(label)}</option>`)
     .join("")}`;
-  const currentLabel = checkoutEventTypeResolution.options.find(label =>
-    normalizeCheckoutEventTypeKey(label) === normalizeCheckoutEventTypeKey(previousValue)
-  );
+  const currentLabel =
+    checkoutEventTypeResolution.options.find(
+      label =>
+        getCheckoutEventTypeCompatibilityKey(label) ===
+        getCheckoutEventTypeCompatibilityKey(previousValue)
+    );
   select.value = currentLabel || "";
   select.disabled = Boolean(checkoutEventTypeResolution.error);
   checkoutWizardState.eventType = select.value;
@@ -2395,7 +3247,7 @@ function syncCheckoutEventTypeOptions({ notifyInvalid = false } = {}) {
   }
   checkoutWizardState.lastEventTypeError = "";
   if (previousValue && !currentLabel && !checkoutEventTypeResolution.error) {
-    const message = "Review the event type supported by your selected Host / Emcee service.";
+    const message = getCheckoutEventCompatibilityMessage(previousValue);
     if (help) help.textContent = message;
     if (notifyInvalid) {
       if (checkoutWizardState.currentStep > 2) goToCheckoutWizardStep(2);
@@ -2408,18 +3260,24 @@ function validateCheckoutSupportedEventTypeSelection(value = "") {
   const resolution = resolveCheckoutSupportedEventTypes();
   checkoutEventTypeResolution = resolution;
   if (resolution.error) return { ok: false, message: resolution.error };
-  const selectedKey = normalizeCheckoutEventTypeKey(value);
+  const selectedKey =
+  getCheckoutEventTypeCompatibilityKey(value);
   if (!selectedKey) return { ok: false, message: "Select an event type." };
-  if (resolution.restricted && !resolution.options.some(option => normalizeCheckoutEventTypeKey(option) === selectedKey)) {
+  if (resolution.restricted && !resolution.options.some(
+  option =>
+    getCheckoutEventTypeCompatibilityKey(option) ===
+    selectedKey
+)) {
     return {
       ok: false,
-      message: "Review the event type supported by your selected Host / Emcee service."
+      message: getCheckoutEventCompatibilityMessage(value)
     };
   }
   return { ok: true, message: "" };
 }
 
 function checkoutRequiresCateringGuestCount() {
+  if (activeAiCheckoutDraftHasCatering()) return true;
   if (getActiveDirectPackageBooking()) return false;
   return getSelectedCateringServicesForValidation(
     getActiveCheckoutCart(),
@@ -2436,9 +3294,31 @@ function syncCheckoutCateringGuestField() {
   const group = document.getElementById("cco-catering-guests-group");
   const input = document.getElementById("cco-catering-guests");
   if (!group || !input) return;
+  const trustedAiCatering = activeAiCheckoutDraftHasCatering();
+  if (trustedAiCatering) {
+    const trustedPax = getTrustedAiCheckoutCateringPax();
+    group.hidden = false;
+    input.required = true;
+    input.readOnly = true;
+    input.dataset.aiCheckoutLocked = "1";
+    input.setAttribute("aria-required", "true");
+    input.setAttribute("aria-readonly", "true");
+    input.value = trustedPax ? String(trustedPax) : "";
+    const help = group.querySelector("small:not(.checkout-field-error)");
+    if (help) help.textContent = "Set from your Custom Package Builder planning.";
+    clearCheckoutFieldError(input);
+    return;
+  }
   const isRequired = checkoutRequiresCateringGuestCount();
+  const wasAiLocked = input.dataset.aiCheckoutLocked === "1";
   group.hidden = !isRequired;
   input.required = isRequired;
+  input.readOnly = false;
+  delete input.dataset.aiCheckoutLocked;
+  input.removeAttribute("aria-readonly");
+  if (wasAiLocked) input.value = "";
+  const help = group.querySelector("small:not(.checkout-field-error)");
+  if (help) help.textContent = "Enter the number of guests for Catering capacity and menu preparation.";
   if (isRequired) input.setAttribute("aria-required", "true");
   else {
     input.removeAttribute("aria-required");
@@ -2448,6 +3328,16 @@ function syncCheckoutCateringGuestField() {
 }
 
 function validateCheckoutCateringGuests() {
+  if (activeAiCheckoutDraftHasCatering()) {
+    const trustedPax = getTrustedAiCheckoutCateringPax();
+    syncCheckoutCateringGuestField();
+    if (!trustedPax) return { ok: false, value: null, message: "Catering guest count is missing from this Custom Package. Review the Catering details in the Custom Package Builder before checkout." };
+    const trustedValidation = validateCateringGuestCount(
+      trustedPax,
+      getSelectedCateringServicesForValidation(getActiveCheckoutCart(), getSelectedCheckoutAddons())
+    );
+    return trustedValidation.ok ? { ok: true, value: trustedPax } : { ok: false, value: null, message: trustedValidation.message };
+  }
   if (!checkoutRequiresCateringGuestCount()) return { ok: true, value: null };
   const rawValue = String(document.getElementById("cco-catering-guests")?.value || "").trim();
   if (!rawValue) return { ok: false, value: null, message: "Enter the Catering guest count." };
@@ -2479,8 +3369,16 @@ function validateCheckoutReviewStep() {
     showCustomAlert(serviceNeedingReview.service_review_message || "A configured service needs review before checkout.", "Service Needs Review");
     return false;
   }
-  for (const [fieldId, message] of [["cco-name", "Complete your full name in Profile."], ["cco-email", "Complete your email address in Profile."], ["cco-phone", "Complete your phone number in Profile."]]) {
+  for (const [fieldId, message] of [["cco-name", "Complete your full name in Profile."], ["cco-email", "Complete your email address in Profile."], ["cco-phone", "Enter your main phone number."]]) {
     if (!document.getElementById(fieldId)?.value.trim()) return showCheckoutValidationError(message, fieldId);
+  }
+  const mainPhone = document.getElementById("cco-phone")?.value || "";
+  const mainPhoneError = getCustomerProfilePhoneValidationMessage(mainPhone);
+  if (mainPhoneError) return showCheckoutValidationError(mainPhoneError, "cco-phone");
+  const alternatePhone = document.getElementById("cco-alternate-contact-phone")?.value || "";
+  if (alternatePhone.trim()) {
+    const alternatePhoneError = getCustomerProfilePhoneValidationMessage(alternatePhone);
+    if (alternatePhoneError) return showCheckoutValidationError(alternatePhoneError, "cco-alternate-contact-phone");
   }
   if (getActiveDirectPackageBooking()) {
     const packageValidation = validateCheckoutPackageConfiguration();
@@ -2518,11 +3416,15 @@ function validateCheckoutDetailsStep() {
     if (composition.hasRentals && document.getElementById("cco-avail-msg")?.dataset.available !== "1") return showCheckoutValidationError("Choose an available rental date range.", "cco-date");
   }
   if (composition.hasSaleItems) {
-    const method = document.getElementById("sale-fulfillment")?.value || "pickup";
-    if (!document.getElementById("sale-pickup-date")?.value) return showCheckoutValidationError(`Select a ${method} date.`, "sale-pickup-date");
-    if (!document.getElementById("sale-pickup-time")?.value) return showCheckoutValidationError(`Select a ${method} time.`, "sale-pickup-time");
-    if (!document.getElementById("sale-contact-phone")?.value.trim()) return showCheckoutValidationError("Enter a contact phone number.", "sale-contact-phone");
-    if (method === "delivery" && !document.getElementById("sale-address")?.value.trim()) return showCheckoutValidationError("Enter the delivery address.", "sale-address");
+    const linkedValidation = validateLinkedCombinedShopFulfillment();
+    if (!linkedValidation.ok) return showCheckoutValidationError(linkedValidation.message, "cco-date");
+    const fulfillment = getCheckoutShopFulfillmentValues();
+    if (!fulfillment.date) return showCheckoutValidationError(`Select a ${fulfillment.method} date.`, "sale-pickup-date");
+    if (!fulfillment.time) return showCheckoutValidationError(`Select a ${fulfillment.method} time.`, getCheckoutShopFulfillmentTimeFieldId());
+    if (!fulfillment.contactPhone) return showCheckoutValidationError("Enter a contact phone number.", "sale-contact-phone");
+    const contactPhoneError = getCustomerProfilePhoneValidationMessage(fulfillment.contactPhone);
+    if (contactPhoneError) return showCheckoutValidationError(contactPhoneError, "sale-contact-phone");
+    if (fulfillment.method === "delivery" && !fulfillment.address) return showCheckoutValidationError("Enter the delivery address.", "sale-address");
   }
   return true;
 }
@@ -2553,10 +3455,54 @@ function goToCheckoutWizardStep(step) {
   document.querySelector(".party-checkout-header")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-function continueCheckoutWizard() {
+let checkoutProfilePhoneSavePromise = null;
+
+async function saveCheckoutMainPhoneIfChanged() {
+  if (checkoutProfilePhoneSavePromise) return checkoutProfilePhoneSavePromise;
+  const customer = await getCheckoutAuthenticatedCustomer();
+  if (!customer?.id) return false;
+  const input = document.getElementById("cco-phone");
+  const phone = String(input?.value || "").trim();
+  const currentPhone = String(customer.phone || "").trim();
+  if (phone === currentPhone) return true;
+
+  const button = document.querySelector('[data-checkout-section="1"] .js-checkout-continue');
+  if (button) button.disabled = true;
+  checkoutProfilePhoneSavePromise = (async () => {
+    try {
+      const response = await fetch("/api/profile/me/phone", {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (handleCustomerUnauthorizedResponse(response)) return false;
+        showCheckoutValidationError(data.message || "Unable to update your phone number right now.", "cco-phone");
+        return false;
+      }
+      setAuthenticatedCustomer(data.user);
+      if (input) input.value = data.user?.phone || phone;
+      updateCustomerHeaderUI();
+      return true;
+    } catch (error) {
+      console.error("Checkout phone update failed:", error);
+      showCheckoutValidationError("Unable to update your phone number right now.", "cco-phone");
+      return false;
+    } finally {
+      checkoutProfilePhoneSavePromise = null;
+      if (button && document.contains(button)) button.disabled = false;
+    }
+  })();
+  return checkoutProfilePhoneSavePromise;
+}
+
+async function continueCheckoutWizard() {
   const currentStep = checkoutWizardState.currentStep;
   if (!validateCheckoutWizardStep(currentStep)) return;
   if (currentStep === 1) {
+    if (!await saveCheckoutMainPhoneIfChanged()) return;
     refreshCheckoutAttemptForCurrentSelection();
   }
   checkoutWizardState.highestCompletedStep = Math.max(checkoutWizardState.highestCompletedStep, currentStep);
@@ -2574,14 +3520,16 @@ function renderCheckoutFinalReview() {
   const reviewItemList = items => items.map(item => {
     const qty = Math.max(1, Number(item.qty || 1));
     const summary = renderStructuredCartSummary(item);
-    return `<li><span><b>${escHtml(item.name || item.item_name || "Selected item")}</b>${item.category ? `<small>${escHtml(normalizeServiceCategoryName(item.category))}</small>` : ""}${summary}</span><strong>${formatPesoHtml(Number(item.price || 0) * qty)}</strong></li>`;
+    const unit = String(item.billing_unit_label || "").trim();
+    return `<li><span><b>${escHtml(item.name || item.item_name || "Selected item")}</b>${item.category ? `<small>${escHtml(normalizeServiceCategoryName(item.category))}</small>` : ""}${unit ? `<small>${qty} ${escHtml(unit)}</small>` : ""}${summary}</span><strong>${formatPesoHtml(Number(item.price || 0) * qty)}</strong></li>`;
   }).join("");
   const reviewSection = (title, items) => items.length ? `<div class="checkout-final-item-group"><h5>${escHtml(title)}</h5><ul>${reviewItemList(items)}</ul></div>` : "";
   const eventDate = document.getElementById("cco-date")?.value || "Not provided";
   const eventEndDate = document.getElementById("cco-end-date")?.value || eventDate;
   const eventType = document.getElementById("cco-event-type")?.value || "Not provided";
   const generalGuestCount = window.aiCheckoutDraft?.review?.guest_count;
-  const fulfillmentMethod = document.getElementById("sale-fulfillment")?.value || "pickup";
+  const fulfillment = getCheckoutShopFulfillmentValues();
+  const fulfillmentMethod = fulfillment.method;
   const primaryKeys = getActiveCheckoutAddonExclusionKeys();
   const selectedAddons = composition.hasBookingItems
     ? getSelectedCheckoutAddons().filter(item => !primaryKeys.has(getCheckoutAddonKey(item)))
@@ -2594,16 +3542,44 @@ function renderCheckoutFinalReview() {
   }).filter(Boolean);
   target.innerHTML = `
     <section><h4>Customer</h4><p>${escHtml(document.getElementById("cco-name")?.value || "Incomplete profile")}<br>${escHtml(document.getElementById("cco-email")?.value || "")}<br>${escHtml(document.getElementById("cco-phone")?.value || "")}</p></section>
-    ${composition.hasBookingItems ? `<section><h4>Booking</h4>${reviewSection("Packages", packages)}${reviewSection("Services", composition.serviceItems)}${reviewSection("Rentals", composition.rentalItems)}${reviewSection("Event Add-ons", [...composition.eventAddonItems, ...selectedAddons])}<p><strong>Event type:</strong> ${escHtml(eventType)}<br><strong>Schedule:</strong> ${escHtml(eventDate === eventEndDate ? eventDate : `${eventDate} to ${eventEndDate}`)} ${escHtml(document.getElementById("cco-start-time")?.value || "")}${generalGuestCount ? `<br><strong>General Guest Count:</strong> ${escHtml(generalGuestCount)}` : ""}${checkoutRequiresCateringGuestCount() ? `<br><strong>Catering Pax:</strong> ${escHtml(document.getElementById("cco-catering-guests")?.value || "Not provided")}` : ""}<br><strong>Venue:</strong> ${escHtml(document.getElementById("cco-venue-address")?.value || "Not provided")}</p>${configurationLabels.length ? `<p><strong>Selected configuration:</strong><br>${configurationLabels.map(escHtml).join("<br>")}</p>` : ""}</section>` : ""}
-    ${composition.hasSaleItems ? `<section><h4>Shop Items</h4>${reviewSection("Shop Items", composition.saleItems)}<p><strong>Fulfillment:</strong> ${escHtml(fulfillmentMethod === "delivery" ? "Delivery" : "Pickup")} on ${escHtml(document.getElementById("sale-pickup-date")?.value || "Not provided")} at ${escHtml(document.getElementById("sale-pickup-time")?.value || "Not provided")}<br><strong>Contact:</strong> ${escHtml(document.getElementById("sale-contact-phone")?.value || "Not provided")}${fulfillmentMethod === "delivery" ? `<br><strong>Address:</strong> ${escHtml(document.getElementById("sale-address")?.value || "Not provided")}` : ""}</p></section>` : ""}
-    <section class="checkout-final-payment"><h4>Payment</h4>${composition.hasBookingItems ? `<p><span>Plan</span><strong>${getSelectedBookingPaymentPlan() === "full" ? "Pay in Full" : "50% Downpayment"}</strong></p><p><span>Booking Subtotal</span><strong>${formatPesoHtml(bookingSubtotal + additionalCharges)}</strong></p>` : ""}${composition.hasSaleItems ? `<p><span>Shop Subtotal</span><strong>${formatPesoHtml(shopSubtotal)}</strong></p>` : ""}<p class="is-highlight"><span>Amount Due Now</span><strong>${formatPesoHtml(payment.requiredPaymentNow)}</strong></p>${composition.hasBookingItems ? `<p><span>Remaining Booking Balance</span><strong>${formatPesoHtml(payment.remainingBookingBalance)}</strong></p>` : ""}</section>`;
+    ${composition.hasBookingItems ? `<section><h4>Booking</h4>${reviewSection("Packages", packages)}${reviewSection("Services", composition.serviceItems)}${reviewSection("Rentals", composition.rentalItems)}${reviewSection("Event Add-ons", [...composition.eventAddonItems, ...selectedAddons])}<p><strong>Event type:</strong> ${escHtml(eventType)}<br><strong>Schedule:</strong> ${escHtml(eventDate === eventEndDate ? eventDate : `${eventDate} to ${eventEndDate}`)} ${escHtml(document.getElementById("cco-start-time")?.value || "")}${generalGuestCount ? `<br><strong>General Guest Count:</strong> ${escHtml(generalGuestCount)}` : ""}${checkoutRequiresCateringGuestCount() ? `<br><strong>Catering Pax:</strong> ${escHtml(document.getElementById("cco-catering-guests")?.value || "Not provided")}` : ""}<br><strong>Venue:</strong> ${escHtml(document.getElementById("cco-venue-address")?.value || "Not provided")}${document.getElementById("cco-alternate-contact-phone")?.value.trim() ? `<br><strong>Alternate Contact Number:</strong> ${escHtml(document.getElementById("cco-alternate-contact-phone").value.trim())}` : ""}</p>${configurationLabels.length ? `<p><strong>Selected configuration:</strong><br>${configurationLabels.map(escHtml).join("<br>")}</p>` : ""}</section>` : ""}
+    ${composition.hasSaleItems ? `<section><h4>Shop Items</h4>${reviewSection("Shop Items", composition.saleItems)}<p><strong>Fulfillment:</strong> ${escHtml(fulfillmentMethod === "delivery" ? "Delivery" : "Pickup")} on ${escHtml(formatCheckoutFulfillmentDate(fulfillment.date))} at ${escHtml(formatCheckoutFulfillmentTime(fulfillment.time))}<br><strong>Contact:</strong> ${escHtml(fulfillment.contactPhone || "Not provided")}${fulfillmentMethod === "delivery" ? `<br><strong>Address:</strong> ${escHtml(fulfillment.address || "Not provided")}` : ""}</p></section>` : ""}
+    <section class="checkout-final-payment"><h4>Payment</h4>${composition.hasBookingItems ? `<p><span>Plan</span><strong>${getSelectedBookingPaymentPlan() === "full" ? "Pay in Full" : "50% Downpayment"}</strong></p><p><span>Booking Subtotal</span><strong>${formatPesoHtml(bookingSubtotal + additionalCharges)}</strong></p>` : ""}${composition.hasSaleItems ? `<p><span>Shop Subtotal</span><strong>${formatPesoHtml(shopSubtotal)}</strong></p>` : ""}<p class="is-highlight"><span>Amount Due Now</span><strong>${formatPesoHtml(payment.requiredPaymentNow)}</strong></p>${composition.hasBookingItems ? `<p><span>${composition.mode === "combined" ? "Remaining Balance" : "Remaining Booking Balance"}</span><strong>${formatPesoHtml(payment.remainingBookingBalance)}</strong></p>` : ""}</section>`;
   document.getElementById("cco-total").textContent = formatPesoText(payment.requiredPaymentNow);
   const shopTotal = document.getElementById("cco-plan-shop-total");
   if (shopTotal) shopTotal.textContent = formatPesoText(shopSubtotal);
 }
 
+function renderCheckoutShopFulfillment({ combined = false } = {}) {
+  const state = getCheckoutShopFulfillmentState();
+  const linked = combined && state.linkedToEvent;
+  const method = linked ? "delivery" : state.method;
+  const standardTime = !state.customTime && /^([01]\d|2[0-3]):(?:00|30)$/.test(state.time) ? state.time : "";
+  const customTimeSelected = state.customTime || Boolean(state.time && !standardTime);
+  return `<div class="checkout-fulfillment-block" data-shop-fulfillment-mode="${combined ? "combined" : "sale"}">
+    <div class="party-card-heading checkout-fulfillment-heading"><span class="party-heading-icon material-symbols-rounded">local_shipping</span><div><h3>Shop Fulfillment</h3><p>${combined ? "Shop items can arrive with your event or use separate fulfillment details." : "Choose pickup or delivery and provide the required contact details."}</p></div></div>
+    <input type="hidden" id="sale-fulfillment" value="${escHtml(method)}">
+    ${combined ? `<label class="sale-event-link-toggle"><input type="checkbox" id="sale-link-event-fulfillment" ${linked ? "checked" : ""}><span class="sale-event-link-check material-symbols-rounded">check</span><span><strong>Use the same fulfillment details as the event</strong><small>Delivery will follow the event date, start time, and venue.</small></span></label>
+    <section class="sale-linked-fulfillment-summary" id="sale-linked-fulfillment-summary" aria-live="polite" ${linked ? "" : "hidden"}><div class="sale-linked-status"><span class="material-symbols-rounded">check_circle</span><span><strong>Delivered with your event</strong><small>Using event fulfillment details</small></span></div><div class="sale-linked-details"><strong>Delivery</strong><span id="sale-linked-fulfillment-date">${escHtml(formatCheckoutFulfillmentDate(state.date))} · ${escHtml(formatCheckoutFulfillmentTime(state.time))}</span><span id="sale-linked-fulfillment-address">${escHtml(state.address || "Add the event venue or address")}</span></div><button type="button" class="btn btn-outline btn-sm js-change-shop-fulfillment">Use separate shop fulfillment</button></section>` : ""}
+    <div class="sale-independent-fulfillment" id="sale-independent-fulfillment" ${linked ? "hidden" : ""}>
+      <fieldset class="form-group party-form-full sale-fulfillment-method"><legend class="form-label is-required">Fulfillment Method</legend><div class="sale-fulfillment-options" role="radiogroup" aria-label="Shop fulfillment method">
+        <label class="sale-fulfillment-option"><input type="radio" name="sale-fulfillment-method" value="pickup" ${method === "pickup" ? "checked" : ""}><span class="sale-fulfillment-choice"><span class="material-symbols-rounded">storefront</span><span><strong>Store Pickup</strong><small>Collect your order from the shop.</small></span></span></label>
+        <label class="sale-fulfillment-option"><input type="radio" name="sale-fulfillment-method" value="delivery" ${method === "delivery" ? "checked" : ""}><span class="sale-fulfillment-choice"><span class="material-symbols-rounded">local_shipping</span><span><strong>Delivery</strong><small>Send the order to your selected address.</small></span></span></label>
+      </div></fieldset>
+      <div class="party-form-grid sale-fulfillment-grid">
+        <div class="form-group checkout-date-group"><label class="form-label is-required" for="sale-pickup-date-trigger">${method === "delivery" ? "Delivery" : "Pickup"} Date</label>${renderCheckoutDateControl("sale-pickup-date", state.date, { required: true })}${combined ? '<button type="button" class="sale-use-event-date js-use-event-date">Use Event Date</button>' : ""}</div>
+        <div class="form-group"><label class="form-label is-required" for="sale-pickup-time-trigger">${method === "delivery" ? "Delivery" : "Pickup"} Time</label>${renderCustomerTimeControl({ inputId: "sale-pickup-time", slotId: "sale-pickup-time-slot", customId: "sale-pickup-time-custom", value: customTimeSelected ? state.time : standardTime })}<small class="sale-address-hint" id="sale-time-hint">Select the preferred ${method === "delivery" ? "delivery" : "pickup"} time.</small></div>
+        <div class="form-group"><label class="form-label is-required" for="sale-contact-phone">Contact Phone</label><input type="tel" class="form-input party-input" id="sale-contact-phone" autocomplete="tel" value="${escHtml(state.contactPhone)}"></div>
+        <div class="form-group sale-address-group" id="sale-address-group"><label class="form-label ${method === "delivery" ? "is-required" : ""}" for="sale-address">Delivery Address</label><input type="text" class="form-input party-input" id="sale-address" value="${escHtml(state.address)}" placeholder="${method === "delivery" ? "Enter delivery address" : "Not required for pickup"}" ${method === "delivery" ? "" : "disabled"}><small class="sale-address-hint" id="sale-address-hint">${method === "delivery" ? "Enter the address where the purchased item will be delivered." : "Delivery address is disabled because Pickup is selected."}</small></div>
+      </div>
+    </div>
+    <div class="form-group party-notes-field sale-fulfillment-notes"><label class="form-label" for="sale-notes">${combined ? "Shop Item Instructions (Optional)" : "Order Notes"}</label><textarea class="form-input party-input" id="sale-notes" rows="3" placeholder="${combined ? "Delivery/setup instructions for the shop items." : "Additional instructions for pickup or delivery."}">${escHtml(state.notes)}</textarea></div>
+  </div>`;
+}
+
 function custCheckout() {
   checkoutCurrentServicesById = new Map();
+  checkoutCurrentPackagesById = new Map();
   checkoutServiceDataRefreshPromise = null;
   checkoutServiceDataLoaded = false;
   const cart = getActiveCheckoutCart();
@@ -2611,6 +3587,7 @@ function custCheckout() {
   const mode = getActiveDirectPackageBooking() ? "booking" : (cart.length ? composition.mode : getCheckoutMode());
   setCheckoutMode(mode);
   checkoutWizardState.mode = mode;
+  if (!checkoutWizardState.shopFulfillment) checkoutWizardState.shopFulfillment = createCheckoutShopFulfillmentState(mode);
   const isSale = mode === "sale";
   const isCombined = mode === "combined";
   const hasRental = composition.hasRentals;
@@ -2627,14 +3604,14 @@ function custCheckout() {
   const nextLabel = isSale ? "Continue to Fulfillment" : "Continue to Event Details";
   const paymentCard = !isSale ? `
     <section class="checkout-wizard-panel" data-checkout-section="3" tabindex="-1" hidden>
-      <div class="party-card-heading"><span class="party-heading-icon material-symbols-rounded">payments</span><div><h3>Payment</h3><p>${isCombined ? "Shop items are paid in full. Choose how to pay the booking portion." : "Choose a 50% downpayment or pay the booking in full."}</p></div></div>
-      ${renderBookingPaymentPlanOptions()}
+      <div class="party-card-heading"><span class="party-heading-icon material-symbols-rounded">payments</span><div><h3>Payment</h3><p>${isCombined ? "Choose a 50% downpayment or pay the full combined total." : "Choose a 50% downpayment or pay the booking in full."}</p></div></div>
+      ${renderBookingPaymentPlanOptions("cco-payment-option", { combined: isCombined })}
       <div class="checkout-plan-breakdown" aria-live="polite">
         <div><span>Booking Subtotal</span><strong id="cco-plan-booking-subtotal">&#8369;0</strong></div>
         <div><span id="cco-plan-payment-label">50% Downpayment</span><strong id="cco-plan-payment-now">&#8369;0</strong></div>
         ${isCombined ? '<div><span>Shop Items Total</span><strong id="cco-plan-shop-total">&#8369;0</strong></div>' : ""}
         <div class="is-highlight"><span>Amount Due Now</span><strong id="cco-plan-amount-due">&#8369;0</strong></div>
-        <div><span>Remaining Booking Balance</span><strong id="cco-plan-remaining-balance">&#8369;0</strong></div>
+        <div><span>${isCombined ? "Remaining Balance" : "Remaining Booking Balance"}</span><strong id="cco-plan-remaining-balance">&#8369;0</strong></div>
       </div>
       ${renderCheckoutTermsAgreement({ combined: isCombined })}
       <div class="checkout-payment-security"><span class="material-symbols-rounded">verified_user</span><span>GCash payment secured through PayMongo</span></div>
@@ -2657,12 +3634,13 @@ function custCheckout() {
         <section class="checkout-wizard-panel" data-checkout-section="1" tabindex="-1">
           <div class="party-card-heading"><span class="party-heading-icon material-symbols-rounded">shopping_bag</span><div><h3>${isSale ? "Review Cart" : "Review"}</h3><p>Confirm your selections and account information before continuing.</p></div></div>
           <div id="cco-items" class="party-summary-items"></div>
+          ${renderAiCheckoutDraftEditCard()}
           ${composition.hasBookingItems && !rentalOnly ? renderCheckoutPackageConfiguration(cart) : ""}
           ${directPackage ? `<div class="checkout-capacity-card"><span class="material-symbols-rounded">groups</span><div><strong>Package Capacity: ${packageCapacity}</strong></div></div>` : ""}
           <div class="checkout-account-block">
             <div class="party-card-heading"><span class="party-heading-icon material-symbols-rounded">person</span><div><h3>Account Information</h3><p>These details come from your authenticated customer profile.</p></div></div>
-            <div class="party-form-grid"><div class="form-group"><label class="form-label" for="cco-name">Full Name</label><input type="text" class="form-input party-input" id="cco-name" readonly></div><div class="form-group"><label class="form-label" for="cco-email">Email</label><input type="email" class="form-input party-input" id="cco-email" readonly></div><div class="form-group"><label class="form-label" for="cco-phone">Phone</label><input type="text" class="form-input party-input" id="cco-phone" readonly></div></div>
-            <div id="cco-profile-notice" class="checkout-inline-notice" hidden><span class="material-symbols-rounded">info</span><p>Complete your name, email, and phone number before continuing.</p><button type="button" class="btn btn-outline btn-sm js-checkout-edit-profile">Edit Profile</button></div>
+            <div class="party-form-grid"><div class="form-group"><label class="form-label is-required" for="cco-name">Full Name</label><input type="text" class="form-input party-input" id="cco-name" readonly></div><div class="form-group"><label class="form-label is-required" for="cco-email">Email</label><input type="email" class="form-input party-input" id="cco-email" readonly></div><div class="form-group"><label class="form-label is-required" for="cco-phone">Phone</label><input type="tel" class="form-input party-input" id="cco-phone" inputmode="tel" autocomplete="tel" maxlength="24" required data-csp-input="sanitizeCustomerPhone" data-csp-arg-0="" data-csp-arg-0-kind="element"></div>${composition.hasBookingItems ? `<div class="form-group"><label class="form-label" for="cco-alternate-contact-phone">Alternate Contact Number (Optional)</label><input type="tel" class="form-input party-input" id="cco-alternate-contact-phone" inputmode="tel" autocomplete="tel" maxlength="24" data-csp-input="sanitizeCustomerPhone" data-csp-arg-0="" data-csp-arg-0-kind="element"><small class="field-help">Another number PartyShop may call regarding this booking.</small></div>` : ""}</div>
+            <div id="cco-profile-notice" class="checkout-inline-notice" hidden><span class="material-symbols-rounded">info</span><p>Complete your name and email in your profile before continuing.</p><button type="button" class="btn btn-outline btn-sm js-checkout-edit-profile">Edit Profile</button></div>
           </div>
           <div class="checkout-step-actions"><button type="button" class="btn btn-outline js-customer-back-products">${backLabel}</button><button type="button" class="btn btn-primary js-checkout-continue">${nextLabel}</button></div>
         </section>
@@ -2670,25 +3648,39 @@ function custCheckout() {
         <section class="checkout-wizard-panel" data-checkout-section="2" tabindex="-1" hidden>
           ${composition.hasBookingItems ? `<div class="party-card-heading"><span class="party-heading-icon material-symbols-rounded">event</span><div><h3>${isCombined ? "Event & Fulfillment" : "Event Details"}</h3><p>Provide the schedule and event information needed for this booking.</p></div></div><div class="party-form-grid event-details-grid">
                     <div class="form-group checkout-date-group">
-                      <label class="form-label is-required" for="cco-date">Start Date</label>
-                      <input type="date" class="form-input party-input" id="cco-date">
+                      <label class="form-label is-required" for="cco-date-trigger">Start Date</label>
+                      ${renderCheckoutDateControl(
+                        "cco-date",
+                        "",
+                        {
+                          required: true,
+                          blockBookedDates: !rentalOnly
+                        }
+                      )}
                       <div id="cco-avail-msg" class="checkout-availability-message"></div>
                     </div>
 
                     <div class="form-group checkout-date-group">
-                      <label class="form-label checkout-end-date-label ${hasRental ? "is-required" : ""}" for="cco-end-date">
+                      <label class="form-label checkout-end-date-label ${hasRental ? "is-required" : ""}" for="cco-end-date-trigger">
                         End Date
                         ${hasRental ? "" : `<span class="checkout-optional-text">(optional)</span>`}
                       </label>
-                      <input type="date" class="form-input party-input" id="cco-end-date">
+                      ${renderCheckoutDateControl(
+                      "cco-end-date",
+                      "",
+                      {
+                        required: hasRental,
+                        blockBookedDates: !rentalOnly
+                      }
+                    )}
                       <small class="checkout-date-help">
                         ${hasRental ? "Use the same date for a one-day event. Change it for a multi-day rental." : "End Date automatically follows the Start Date. Edit it only for consecutive event days."}
                       </small>
                     </div>
 
                     <div class="form-group">
-                    <label class="form-label is-required" for="cco-start-time">Event Start Time</label>
-                    <input type="time" class="form-input party-input" id="cco-start-time">
+                    <label class="form-label is-required" for="cco-start-time-trigger">Event Start Time</label>
+                    ${renderCheckoutEventTimeControl(getCheckoutShopFulfillmentState().eventTime || "")}
                     <small class="checkout-date-help">
                       Select the expected start time of the event.
                     </small>
@@ -2730,7 +3722,7 @@ function custCheckout() {
                       <p class="addon-list__empty">Loading available services…</p>
                     </div>
                   </div>` : ""}
-          ${composition.hasSaleItems ? `<div class="checkout-fulfillment-block"><div class="party-card-heading"><span class="party-heading-icon material-symbols-rounded">local_shipping</span><div><h3>Shop Fulfillment</h3><p>Choose pickup or delivery and provide the required contact details.</p></div></div><div class="party-form-grid"><div class="form-group"><label class="form-label is-required" for="sale-fulfillment">Fulfillment Method</label><select class="form-input party-input" id="sale-fulfillment"><option value="pickup">Pickup</option><option value="delivery">Delivery</option></select></div><div class="form-group"><label class="form-label is-required" for="sale-pickup-date">Pickup Date</label><input type="date" class="form-input party-input" id="sale-pickup-date"></div><div class="form-group"><label class="form-label is-required" for="sale-pickup-time">Pickup Time</label><input type="time" class="form-input party-input" id="sale-pickup-time"><small class="sale-address-hint" id="sale-time-hint">Select the preferred pickup time.</small></div><div class="form-group"><label class="form-label is-required" for="sale-contact-phone">Contact Phone</label><input type="tel" class="form-input party-input" id="sale-contact-phone" autocomplete="tel"></div><div class="form-group sale-address-group party-form-full" id="sale-address-group"><label class="form-label" for="sale-address">Delivery Address</label><input type="text" class="form-input party-input" id="sale-address" placeholder="Not required for pickup" disabled><small class="sale-address-hint" id="sale-address-hint">Delivery address is disabled for pickup.</small></div></div><div class="form-group party-notes-field"><label class="form-label" for="sale-notes">Order Notes</label><textarea class="form-input party-input" id="sale-notes" rows="4" placeholder="Additional instructions for pickup or delivery."></textarea></div></div>` : ""}
+          ${composition.hasSaleItems ? renderCheckoutShopFulfillment({ combined: isCombined }) : ""}
           <div class="checkout-step-actions"><button type="button" class="btn btn-outline js-checkout-back">Back</button><button type="button" class="btn btn-primary js-checkout-continue">${isSale ? "Continue to Review & Pay" : "Continue to Payment"}</button></div>
         </section>
 

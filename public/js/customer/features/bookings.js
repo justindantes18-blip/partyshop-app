@@ -1,3 +1,10 @@
+let customerBookingNotificationTargetId = 0;
+
+function openCustomerBookingNotification(bookingId) {
+  customerBookingNotificationTargetId = Number(bookingId || 0);
+  custNav("bookings");
+}
+
 function custBookings() {
   return `
     <div class="page-header customer-bookings-page-header">
@@ -22,11 +29,11 @@ function custBookings() {
           <h3>Need booking help?</h3>
           <p>Use the AI Helper for planning ideas or browse packages if you want to adjust your next booking.</p>
           <div class="customer-bookings-help-actions">
-            <button type="button" class="btn btn-primary btn-sm" onclick="custNav('budget')">
+            <button type="button" class="btn btn-primary btn-sm" data-csp-click="custNav" data-csp-arg-0="budget" data-csp-arg-0-kind="string">
               <span class="material-symbols-rounded">auto_awesome</span>
               AI Helper
             </button>
-            <button type="button" class="btn btn-outline btn-sm" onclick="custNav('packages')">
+            <button type="button" class="btn btn-outline btn-sm" data-csp-click="custNav" data-csp-arg-0="packages" data-csp-arg-0-kind="string">
               <span class="material-symbols-rounded">redeem</span>
               Browse Packages
             </button>
@@ -53,7 +60,7 @@ function custBookings() {
                 class="form-input"
                 type="search"
                 placeholder=" "
-                oninput="handleCustomerBookingsSearch(this.value)">
+                data-csp-input="handleCustomerBookingsSearch" data-csp-arg-0="" data-csp-arg-0-kind="value">
               <label for="cust-bk-search">Search bookings</label>
             </div>
 
@@ -200,6 +207,12 @@ async function loadCustomerBookingsPage() {
   renderCustomerBookingsSummaryCards();
   renderCustomerBookingsPaymentReminder();
   renderCustomerBookingsPage();
+
+  if (customerBookingNotificationTargetId) {
+    const bookingId = customerBookingNotificationTargetId;
+    customerBookingNotificationTargetId = 0;
+    await openCustomerBookingDetails(bookingId);
+  }
 }
 
 function handleCustomerBookingsSearch(value = '') {
@@ -297,8 +310,11 @@ function renderCustomerBookingsPage() {
 
     const haystack = [
       booking.booking_code,
+      booking.linked_order_code,
       booking.pkg,
       booking.package_name,
+      booking.display_title,
+      ...(Array.isArray(booking.component_summary) ? booking.component_summary : []),
       booking.event,
       booking.event_type,
       booking.date,
@@ -368,13 +384,25 @@ function renderCustomerBookingsPage() {
     const hasPendingCancellation = cancellationStatus === 'pending';
 
     const bookingDate = dateOnly(booking.date || booking.event_date);
-    const bookingName = booking.pkg || booking.package_name || booking.event || 'Booking';
+    const bookingName = booking.display_title || booking.pkg || booking.package_name || booking.event || 'Booking';
     const eventName = booking.event || booking.event_type || 'Event';
+    const customPackage = booking.booking_origin === "custom_package_builder";
+    const combinedCheckout = booking.is_combined_checkout === true;
+    const components = Array.isArray(booking.component_summary) ? booking.component_summary : [];
+    const componentPreview = components.length
+      ? `${components.slice(0, 2).join(" · ")}${components.length > 2 ? ` · +${components.length - 2} more` : ""}`
+      : "";
+    const selectionCount = Number(booking.selection_count || components.length || 0);
+    const compactComponentPreview = componentPreview.replaceAll("Â·", "·");
+    const bookingEndDate = dateOnly(booking.event_end_date || bookingDate) || bookingDate;
+    const bookingDateLabel = bookingEndDate && bookingEndDate !== bookingDate
+      ? `${formatCustomerDate(bookingDate)} – ${formatCustomerDate(bookingEndDate)}`
+      : formatCustomerDate(bookingDate);
 
     return `
       <div class="customer-booking-card status-${escHtml(bookingStatus || "pending")}">
-        <div class="customer-booking-top">
-          <div>
+        <div class="customer-booking-top customer-booking-card-header">
+          <div class="customer-booking-identity">
             <div class="customer-booking-code">
               ${escHtml(booking.booking_code || booking.id)}
             </div>
@@ -383,10 +411,17 @@ function renderCustomerBookingsPage() {
               ${escHtml(bookingName)}
             </div>
 
-            <div class="customer-booking-meta">
+            ${combinedCheckout ? `<div class="customer-booking-package-context"><span class="material-symbols-rounded">link</span> Combined Booking &middot; Includes Shop Items</div>` : ""}
+            ${combinedCheckout && booking.linked_order_code ? `<div class="customer-booking-package-context"><strong>Linked Shop Order:</strong> ${escHtml(booking.linked_order_code)}</div>` : ""}
+
+            ${customPackage ? `<div class="customer-booking-package-context">${booking.base_package_name ? `Based on: ${escHtml(booking.base_package_name)}` : "Standalone selection"}</div>` : ""}
+            ${customPackage && selectionCount ? `<div class="customer-booking-package-count">Includes ${selectionCount} selection${selectionCount === 1 ? "" : "s"}</div>` : ""}
+            ${customPackage && compactComponentPreview ? `<div class="customer-booking-package-includes"><strong>Includes:</strong> ${escHtml(compactComponentPreview)}</div>` : ""}
+
+            <div class="customer-booking-meta customer-booking-facts">
               <span>
                 <span class="material-symbols-rounded">calendar_month</span>
-                ${formatCustomerDate(bookingDate)}
+                ${escHtml(bookingDateLabel)}
               </span>
 
               <span>
@@ -408,10 +443,12 @@ function renderCustomerBookingsPage() {
             </div>
           </div>
 
-          <div class="customer-booking-amounts">
+          <div class="customer-booking-amounts customer-booking-financials">
+            <span class="customer-booking-status-label">Booking Status</span>
             <span class="badge badge-${escHtml(booking.status || 'pending')}">
               ${escHtml(booking.status || 'pending')}
             </span>
+            <span class="customer-booking-status-label">Payment Status</span>
             <span class="badge badge-${escHtml(booking.payment_status || 'unpaid')}">
               ${escHtml(booking.payment_status || 'unpaid')}
             </span>
@@ -515,7 +552,7 @@ async function checkCustomerCheckoutAvailability() {
 
   if (!msg) return;
 
-  msg.style.display = "block";
+  msg.hidden = false;
   const setAvailabilityResult = (state, messages = []) => {
     if (requestId !== rentalAvailabilityRequestId) return;
     msg.dataset.available = state;
@@ -634,7 +671,7 @@ function buildBookingCheckoutItems(items = []) {
 
 const customerBookingState = {
   bookings: [],
-  availabilityBookings: [],
+  unavailableDates: new Set(),
   calendarDate: new Date(),
   selectedDate: ""
 };
@@ -662,7 +699,7 @@ function normalizeCustomerBooking(raw = {}) {
     booking_id: raw.booking_id || raw.id || "",
     booking_code: raw.booking_code || raw.id || raw.booking_id || "",
 
-    pkg: raw.pkg || raw.package_name || "Booking",
+    pkg: raw.display_title || raw.pkg || raw.package_name || "Booking",
     package_name: raw.package_name || raw.pkg || "Booking",
 
     event: raw.event || raw.event_type || "",
@@ -711,14 +748,14 @@ function getCustomerBookings() {
 
 function formatCustomerDate(dateStr, opts = { month: 'short', day: 'numeric', year: 'numeric' }) {
   if (!dateStr) return 'No date set';
-  const date = parseLocalDate(String(dateStr).slice(0, 10));
+  const date = CustomerUiUtils.parseLocalDate(String(dateStr).slice(0, 10));
   if (Number.isNaN(date.getTime())) return dateStr;
   return date.toLocaleDateString('en-PH', opts);
 }
 
 function getCountdownLabel(dateStr) {
   if (!dateStr) return 'No event date yet';
-  const target = parseLocalDate(String(dateStr).slice(0, 10));
+  const target = CustomerUiUtils.parseLocalDate(String(dateStr).slice(0, 10));
   const today = new Date();
   const todayOnly = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   const diffDays = Math.ceil((target - todayOnly) / 86400000);
@@ -796,7 +833,19 @@ function parseCustomerBookingItems(rawValue = "") {
 
   function renderCustomerBookingReceiptItems(items = [], fallbackItemList = []) {
   if (Array.isArray(items) && items.length) {
-    return items.map(item => `
+    return items.map(item => {
+      const piecesPerPack = Number(item.pieces_per_pack || 0);
+      const capacityPerSet = Number(item.capacity_per_set || 0);
+      const requestedQuantity = Number(item.requested_quantity || 0);
+      const coverageQuantity = Number(item.coverage_quantity || 0);
+      const unitDetails = [
+        piecesPerPack > 0 ? `${piecesPerPack} pieces per pack` : "",
+        capacityPerSet > 0 ? `${capacityPerSet} capacity per set` : "",
+        requestedQuantity > 0 && coverageQuantity > 0 && coverageQuantity !== requestedQuantity
+          ? `${coverageQuantity} supplied for requested ${requestedQuantity}`
+          : ""
+      ].filter(Boolean);
+      return `
       <tr>
         <td>
           <span class="receipt-item-name">${escHtml(item.item_name || "-")}</span>
@@ -807,12 +856,14 @@ function parseCustomerBookingItems(rawValue = "") {
                 </span>`
               : ""
           }
+          ${unitDetails.length ? `<span class="receipt-item-variant">${escHtml(unitDetails.join(" / "))}</span>` : ""}
         </td>
         <td>${Number(item.qty || 0)}</td>
         <td>${formatPesoHtml(Number(item.unit_price || 0))}</td>
         <td>${formatPesoHtml(Number(item.subtotal || 0))}</td>
       </tr>
-    `).join("");
+    `;
+    }).join("");
   }
 
   if (fallbackItemList.length) {
@@ -833,9 +884,49 @@ function parseCustomerBookingItems(rawValue = "") {
   `;
 }
 
+async function loadCustomerBookingFulfillment(bookingId) {
+  const response = await fetch(
+    `/api/bookings/${encodeURIComponent(bookingId)}/fulfillment`,
+    {
+      method: "GET",
+      credentials: "same-origin"
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(
+      data.message ||
+      "Booking progress is temporarily unavailable."
+    );
+  }
+
+  return data.fulfillment || null;
+}
+
 async function openCustomerBookingDetails(bookingId) {
   try {
-    const { booking, items, receipts, bookingId: realBookingId } = await loadCustomerReceiptBundle(bookingId);
+    const { booking, items, shopItems, shopFulfillment, receipts, bookingId: realBookingId } = await loadCustomerReceiptBundle(bookingId);
+    let fulfillmentMarkup = window.CustomerBookingFulfillment
+      ?.renderCustomerBookingFulfillmentUnavailable?.() || "";
+
+    try {
+      const fulfillment = await loadCustomerBookingFulfillment(realBookingId);
+      fulfillmentMarkup = window.CustomerBookingFulfillment
+        ?.renderCustomerBookingFulfillment?.(
+          fulfillment,
+          {
+            escapeHtml: escHtml,
+            formatMoney: formatPesoText
+          }
+        ) || fulfillmentMarkup;
+    } catch (fulfillmentError) {
+      console.warn(
+        "Customer Booking progress unavailable:",
+        fulfillmentError.message
+      );
+    }
+
     const fallbackItems = parseCustomerBookingItems(getCustomerBookingTextPart(booking, "items"));
     const bookingTotal = getReceiptBookingTotal(booking, receipts[0] || {});
     const totalPaid = receipts.reduce((sum, receipt) => sum + getReceiptPaidAmount(receipt, booking, receipts), 0);
@@ -869,13 +960,17 @@ async function openCustomerBookingDetails(bookingId) {
           </div>
         </section>`
       : "";
+    const shopFulfillmentDetails = booking.is_combined_checkout && shopFulfillment
+      ? `<section class="customer-receipt-section"><h3>Shop Item Fulfillment</h3><div class="customer-receipt-meta"><div class="customer-receipt-meta-item"><span>Method</span><strong>${escHtml(prettifyCustomerBookingStatus(shopFulfillment.method || "not set"))}</strong></div><div class="customer-receipt-meta-item"><span>Date</span><strong>${escHtml(shopFulfillment.date ? formatCustomerDate(shopFulfillment.date, { month: "long", day: "numeric", year: "numeric" }) : "Not set")}</strong></div><div class="customer-receipt-meta-item"><span>Time</span><strong>${escHtml(formatCustomerBookingTime(shopFulfillment.time))}</strong></div>${shopFulfillment.method === "delivery" ? `<div class="customer-receipt-meta-item"><span>Address</span><strong>${escHtml(shopFulfillment.address || "Not set")}</strong></div>` : ""}</div></section>`
+      : "";
     const body = `
       <div class="customer-booking-document">
         <section class="customer-booking-document__hero">
           <div>
             <span class="customer-booking-code">${escHtml(booking.booking_code || realBookingId)}</span>
-            <h3>${escHtml(booking.package_name || booking.pkg || booking.event || "Booking")}</h3>
+            <h3>${escHtml(booking.display_title || booking.package_name || booking.pkg || booking.event || "Booking")}</h3>
             <p>${escHtml(booking.event_type || booking.event || "Event booking")}</p>
+            ${booking.booking_origin === "custom_package_builder" ? `<p><strong>${booking.base_package_name ? `Based on: ${escHtml(booking.base_package_name)}` : "Standalone selection"}</strong></p>` : ""}
           </div>
           <div class="customer-booking-document__statuses">
             ${customerBookingStatusPill(booking.status)}
@@ -889,10 +984,12 @@ async function openCustomerBookingDetails(bookingId) {
             <div class="customer-receipt-meta-item"><span>Venue / Location</span><strong>${escHtml(venue)}</strong></div>
             <div class="customer-receipt-meta-item"><span>Customer</span><strong>${escHtml(booking.customer_name || "Customer")}</strong></div>
             <div class="customer-receipt-meta-item"><span>Booking Code</span><strong>${escHtml(booking.booking_code || realBookingId)}</strong></div>
+            ${booking.linked_order_code ? `<div class="customer-receipt-meta-item"><span>Linked Shop Order</span><strong>${escHtml(booking.linked_order_code)}</strong></div>` : ""}
           </div>
         </section>
+        ${fulfillmentMarkup}
         <section class="customer-receipt-section">
-          <h3>Selected Items</h3>
+          <h3>${booking.booking_origin === "custom_package_builder" ? "Base Package and Rentals" : "Selected Items"}</h3>
           <div class="customer-receipt-table-wrap customer-inner-scroll">
             <table class="customer-receipt-table">
               <thead><tr><th>Description</th><th>Quantity</th><th>Unit Price</th><th>Amount</th></tr></thead>
@@ -900,6 +997,8 @@ async function openCustomerBookingDetails(bookingId) {
             </table>
           </div>
         </section>
+        ${booking.is_combined_checkout && shopItems.length ? `<section class="customer-receipt-section"><h3>Shop Items</h3><div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Description</th><th>Quantity</th><th>Unit Price</th><th>Amount</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(shopItems)}</tbody></table></div></section>` : ""}
+        ${shopFulfillmentDetails}
         <section class="customer-receipt-section">
           <h3>Event Add-ons and Service Selections</h3>
           ${renderCustomerBookingReceiptAddons(booking)}
@@ -918,7 +1017,7 @@ async function openCustomerBookingDetails(bookingId) {
         ${qrData ? `<section class="customer-receipt-section customer-booking-document__qr"><h3>Booking Verification</h3><div id="customer-booking-detail-qr" class="customer-receipt-qr-box" data-qr="${escHtml(qrData)}"></div><p>Present this QR code to authorized staff when requested.</p></section>` : ""}
       </div>`;
     const actions = receipts.length
-      ? `<button type="button" class="btn btn-outline btn-sm" onclick="openCustomerBookingReceipt('${escHtml(String(realBookingId))}')"><span class="material-symbols-rounded">receipt_long</span>Receipts</button>`
+      ? `<button type="button" class="btn btn-outline btn-sm" data-csp-click="openCustomerBookingReceipt" data-csp-arg-0="${escHtml(String(realBookingId))}" data-csp-arg-0-kind="string"><span class="material-symbols-rounded">receipt_long</span>Receipt</button>`
       : "";
     const content = renderCustomerDocumentModal({
       eyebrow: "Booking details",
@@ -1082,24 +1181,24 @@ async function openCustomerBookings() {
     <h1>My Bookings</h1><p>Track and manage your rental bookings</p>
   </div>
   <div class="filter-bar">
-    ${['','pending','confirmed','completed','cancelled'].map(s=>`<span class="badge badge-${s||'pink'}" style="cursor:pointer;padding:6px 14px" onclick="filterCustBookings('${s}')">${s ? s.charAt(0).toUpperCase()+s.slice(1) : 'All'}</span>`).join('')}
+    ${['','pending','confirmed','completed','cancelled'].map(s=>`<span class="badge badge-${s||'pink'} legacy-booking-filter" data-csp-click="filterCustBookings" data-csp-arg-0="${s}" data-csp-arg-0-kind="string">${s ? s.charAt(0).toUpperCase()+s.slice(1) : 'All'}</span>`).join('')}
   </div>
-  <div class="customer-bookings-list legacy-customer-bookings-list" data-customer-booking-list style="display:flex;flex-direction:column;gap:14px">${renderCustBookingCards(bks)}</div>`;
+  <div class="customer-bookings-list legacy-customer-bookings-list" data-customer-booking-list>${renderCustBookingCards(bks)}</div>`;
 }
 
 
 function renderCustBookingCards(bks){
-  if(!bks.length)return`<div class="empty-state"><div class="empty-icon"></div><h3>No bookings found</h3><p>Book a package or service to get started.</p><button class="btn btn-primary btn-sm" onclick="custNav('packages')">Browse Packages</button></div>`;
+  if(!bks.length)return`<div class="empty-state"><div class="empty-icon"></div><h3>No bookings found</h3><p>Book a package or service to get started.</p><button class="btn btn-primary btn-sm" data-csp-click="custNav" data-csp-arg-0="packages" data-csp-arg-0-kind="string">Browse Packages</button></div>`;
   return bks.map(b=>`<div class="booking-card">
     <div class="booking-card-header">
-      <div><div class="fw-600" style="font-size:15px">${escHtml(b.pkg)}</div><div class="booking-id">${b.id} · ${b.event}</div></div>
+      <div><div class="fw-600 legacy-booking-package-name">${escHtml(b.pkg)}</div><div class="booking-id">${b.id} · ${b.event}</div></div>
       <span class="badge badge-${b.status}">${b.status.charAt(0).toUpperCase()+b.status.slice(1)}</span>
     </div>
     <div class="booking-date"> ${b.date}</div>
-    <div class="booking-total" style="margin-top:8px">${formatPesoHtml(b.amount)}</div>
-    <div style="display:flex;gap:8px;margin-top:10px">
-      ${b.status==='pending'?`<button class="btn btn-danger btn-sm" onclick="confirmCancelBooking('${b.id}')">Cancel</button>`:''}
-      <button class="btn btn-outline btn-sm" onclick="showToast('info','Booking ${b.id}: ${escHtml(b.pkg)} on ${b.date} - ${formatPesoText(b.amount)}')">View Details</button>
+    <div class="booking-total legacy-booking-total">${formatPesoHtml(b.amount)}</div>
+    <div class="legacy-booking-actions">
+      ${b.status==='pending'?`<button class="btn btn-danger btn-sm" data-csp-click="openCustomerCancelBookingPrompt" data-csp-arg-0="${b.id}" data-csp-arg-0-kind="string">Cancel</button>`:''}
+      <button class="btn btn-outline btn-sm" data-csp-click="showToast" data-csp-arg-0="info" data-csp-arg-0-kind="string" data-csp-arg-1="Booking ${b.id}: ${escHtml(b.pkg)} on ${b.date} - ${formatPesoText(b.amount)}" data-csp-arg-1-kind="string">View Details</button>
     </div>
   </div>`).join('');
 }
@@ -1108,17 +1207,6 @@ function filterCustBookings(status){
   const el=document.querySelector('[data-customer-booking-list]') || document.getElementById('cust-bk-list');
   if(el)el.innerHTML=renderCustBookingCards(bks);
 }
-function confirmCancelBooking(id){
-  showConfirm({icon:'event_busy',title:'Cancel Booking',msg:`Cancel booking ${id}? This action cannot be undone.`,btnLabel:'Cancel Booking',btnClass:'btn-danger',
-    onConfirm:()=>{
-      DB.set('bookings',DB.bookings().map(b=>b.id===id?{...b,status:'cancelled'}:b));
-      addActivity('event_busy',`Booking ${id} cancelled by customer`);
-      showToast('info',`Booking ${id} cancelled.`);
-      custNav('bookings');
-    }
-  });
-}
-
 function dateOnly(value) {
   const s = String(value || "").slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "";
@@ -1171,8 +1259,23 @@ function mapCustomerBookingsFromServer(rawBookings = []) {
     booking_id: b.id,
     booking_code: b.booking_code || b.id,
 
-    pkg: b.package_name || '',
+    pkg: b.display_title || b.package_name || '',
     package_name: b.package_name || '',
+    display_title: b.display_title || b.package_name || '',
+    booking_origin: b.booking_origin || null,
+    is_custom_package: b.is_custom_package === true,
+    is_combined_checkout: b.is_combined_checkout === true,
+    checkout_group_id: Number(b.checkout_group_id || 0) || null,
+    checkout_code: b.checkout_code || '',
+    linked_sales_order_id: Number(b.linked_sales_order_id || 0) || null,
+    linked_order_code: b.linked_order_code || '',
+    base_package_name: b.base_package_name || '',
+    selection_mode: b.selection_mode || '',
+    component_summary: Array.isArray(b.component_summary) ? b.component_summary : [],
+    selection_count: Number(b.selection_count || 0),
+    selection_preview: Array.isArray(b.selection_preview) ? b.selection_preview : [],
+    booking_subtotal: Number(b.booking_subtotal || 0),
+    shop_items_subtotal: Number(b.shop_items_subtotal || 0),
 
     event: b.event_type || '',
     event_type: b.event_type || '',

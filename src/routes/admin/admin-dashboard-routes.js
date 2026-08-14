@@ -12,78 +12,164 @@ const {
   DEBUG
 } = require("../../utils/shared/logger");
 
+const {
+  loadTrustedCollectionSummary,
+  loadTrustedCollectionBuckets
+} = require("../../services/finance/trusted-collection-ledger");
+
 const adminDashboardRoutes =
   express.Router();
+
+const DASHBOARD_MONTH_SHORT = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+];
+
+const DASHBOARD_MONTH_LONG = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"
+];
+
+const DASHBOARD_DAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DASHBOARD_SALES_PERIODS = new Set(["week", "month", "year"]);
+
+function localDateKey(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function parseDashboardSalesAnchor(value, fallback = new Date()) {
+  const match = String(value || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return new Date(fallback.getFullYear(), fallback.getMonth(), fallback.getDate());
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(year, month - 1, day);
+  if (parsed.getFullYear() !== year || parsed.getMonth() !== month - 1 || parsed.getDate() !== day) {
+    return new Date(fallback.getFullYear(), fallback.getMonth(), fallback.getDate());
+  }
+  return parsed;
+}
+
+function dashboardWeekLabel(start, end) {
+  if (start.getFullYear() !== end.getFullYear()) {
+    return `${DASHBOARD_MONTH_SHORT[start.getMonth()]} ${start.getDate()}, ${start.getFullYear()} – ${DASHBOARD_MONTH_SHORT[end.getMonth()]} ${end.getDate()}, ${end.getFullYear()}`;
+  }
+  if (start.getMonth() !== end.getMonth()) {
+    return `${DASHBOARD_MONTH_SHORT[start.getMonth()]} ${start.getDate()} – ${DASHBOARD_MONTH_SHORT[end.getMonth()]} ${end.getDate()}, ${end.getFullYear()}`;
+  }
+  return `${DASHBOARD_MONTH_SHORT[start.getMonth()]} ${start.getDate()}–${end.getDate()}, ${end.getFullYear()}`;
+}
+
+function buildDashboardSalesRange(periodValue, anchorValue, fallback = new Date()) {
+  const period = DASHBOARD_SALES_PERIODS.has(String(periodValue || "").toLowerCase())
+    ? String(periodValue).toLowerCase()
+    : "month";
+  const anchor = parseDashboardSalesAnchor(anchorValue, fallback);
+  let start;
+  let end;
+
+  if (period === "week") {
+    start = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate());
+    const mondayOffset = (start.getDay() + 6) % 7;
+    start.setDate(start.getDate() - mondayOffset);
+    end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+  } else if (period === "year") {
+    start = new Date(anchor.getFullYear(), 0, 1);
+    end = new Date(anchor.getFullYear(), 11, 31);
+  } else {
+    start = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+    end = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0);
+  }
+
+  const label = period === "week"
+    ? dashboardWeekLabel(start, end)
+    : period === "year"
+      ? String(start.getFullYear())
+      : `${DASHBOARD_MONTH_LONG[start.getMonth()]} ${start.getFullYear()}`;
+
+  return {
+    period,
+    anchor,
+    start,
+    end,
+    startKey: localDateKey(start),
+    endKey: localDateKey(end),
+    startSql: `${localDateKey(start)} 00:00:00`,
+    endSql: `${localDateKey(end)} 23:59:59`,
+    label
+  };
+}
+
+function buildDashboardSalesSeries(periodValue, anchorValue, rows = []) {
+  const range = buildDashboardSalesRange(periodValue, anchorValue);
+  const totals = new Map((rows || []).map(row => [String(row.bucket_key), row]));
+  const makePoint = (key, day, label) => {
+    const row = totals.get(String(key)) || {};
+    return {
+      day,
+      label,
+      partial_total: Number(row.partial_total || 0),
+      full_total: Number(row.full_total || 0),
+      total: Number(row.total || 0)
+    };
+  };
+
+  if (range.period === "year") {
+    return DASHBOARD_MONTH_SHORT.map((label, index) => makePoint(index + 1, index + 1, label));
+  }
+
+  const points = [];
+  const cursor = new Date(range.start.getFullYear(), range.start.getMonth(), range.start.getDate());
+  while (cursor <= range.end) {
+    const label = range.period === "week"
+      ? `${DASHBOARD_DAY_SHORT[cursor.getDay()]} ${cursor.getDate()}`
+      : `${DASHBOARD_MONTH_SHORT[cursor.getMonth()]} ${cursor.getDate()}`;
+    points.push(makePoint(localDateKey(cursor), cursor.getDate(), label));
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return points;
+}
+
+function buildDashboardFinancialResponse({
+  salesRange,
+  monthlyRange,
+  trustedSummary,
+  trustedBuckets
+}) {
+  return {
+    monthlyRevenue: Number(trustedSummary?.total || 0),
+    monthlyRevenueRangeLabel: monthlyRange.label,
+    dailySales: buildDashboardSalesSeries(
+      salesRange.period,
+      localDateKey(salesRange.anchor),
+      trustedBuckets
+    ),
+    salesRangeLabel: salesRange.label,
+    salesPeriod: salesRange.period,
+    salesRangeAnchor: localDateKey(salesRange.anchor)
+  };
+}
 
 adminDashboardRoutes.get(
   "/admin-dashboard",
   requireBackOffice,
   async (req, res) => {
     try {
-      const collectedStatuses = [
-        "paid",
-        "partial",
-        "success",
-        "completed"
-      ];
-
-      const excludedStatuses = [
-        "pending",
-        "unpaid",
-        "failed",
-        "cancelled",
-        "canceled",
-        "awaiting_payment",
-        "refunded"
-      ];
-
       const now = new Date();
-      const year = now.getFullYear();
-      const monthIndex =
-        now.getMonth();
-
-      const monthStart =
-        `${year}-` +
-        `${String(
-          monthIndex + 1
-        ).padStart(2, "0")}-` +
-        "01 00:00:00";
-
-      const monthEndDate =
-        new Date(
-          year,
-          monthIndex + 1,
-          0
-        ).getDate();
-
-      const monthEnd =
-        `${year}-` +
-        `${String(
-          monthIndex + 1
-        ).padStart(2, "0")}-` +
-        `${String(
-          monthEndDate
-        ).padStart(2, "0")} ` +
-        "23:59:59";
-
-      const monthLabels = [
-        "Jan",
-        "Feb",
-        "Mar",
-        "Apr",
-        "May",
-        "Jun",
-        "Jul",
-        "Aug",
-        "Sep",
-        "Oct",
-        "Nov",
-        "Dec"
-      ];
+      const salesRange = buildDashboardSalesRange(
+        req.query.period,
+        req.query.anchor,
+        now
+      );
+      const monthlyRange = buildDashboardSalesRange(
+        "month",
+        localDateKey(salesRange.anchor),
+        now
+      );
 
       const [
         bookingSummaryRows,
-        monthlyRevenueRows,
+        monthlyRevenueSummary,
         dailySalesRows,
         pendingRequestRows,
         customerRows,
@@ -121,230 +207,16 @@ adminDashboardRoutes.get(
           ) <> 'awaiting_payment'
         `),
 
-        dbQuery(
-          `
-            SELECT
-              COALESCE(
-                SUM(
-                  COALESCE(
-                    NULLIF(amount, 0),
-                    NULLIF(
-                      amount_paid,
-                      0
-                    ),
-                    0
-                  )
-                ),
-                0
-              ) AS monthly_revenue
-            FROM transactions t
-            WHERE
-              COALESCE(
-                t.paid_at,
-                t.transaction_date,
-                t.created_at
-              ) BETWEEN ? AND ?
-              AND
-              (
-                LOWER(
-                  COALESCE(
-                    t.status,
-                    ''
-                  )
-                ) IN (?)
-                OR LOWER(
-                  COALESCE(
-                    t.payment_status,
-                    ''
-                  )
-                ) IN (?)
-              )
-              AND LOWER(
-                COALESCE(
-                  t.status,
-                  ''
-                )
-              ) NOT IN (?)
-              AND LOWER(
-                COALESCE(
-                  t.payment_status,
-                  ''
-                )
-              ) NOT IN (?)
-          `,
-          [
-            monthStart,
-            monthEnd,
-            collectedStatuses,
-            collectedStatuses,
-            excludedStatuses,
-            excludedStatuses
-          ]
-        ),
+        loadTrustedCollectionSummary({
+          startBound: monthlyRange.startSql,
+          endBound: monthlyRange.endSql
+        }),
 
-        dbQuery(
-          `
-            SELECT
-              DAY(
-                COALESCE(
-                  t.paid_at,
-                  t.transaction_date,
-                  t.created_at
-                )
-              ) AS day_num,
-
-              COALESCE(
-                SUM(
-                  CASE
-                    WHEN
-                      LOWER(
-                        COALESCE(
-                          t.payment_type,
-                          ''
-                        )
-                      ) =
-                        'partial_payment'
-                      OR LOWER(
-                        COALESCE(
-                          t.status,
-                          ''
-                        )
-                      ) = 'partial'
-                      OR LOWER(
-                        COALESCE(
-                          t.payment_status,
-                          ''
-                        )
-                      ) = 'partial'
-                    THEN COALESCE(
-                      NULLIF(
-                        t.amount,
-                        0
-                      ),
-                      NULLIF(
-                        t.amount_paid,
-                        0
-                      ),
-                      0
-                    )
-                    ELSE 0
-                  END
-                ),
-                0
-              ) AS partial_total,
-
-              COALESCE(
-                SUM(
-                  CASE
-                    WHEN
-                      LOWER(
-                        COALESCE(
-                          t.payment_type,
-                          ''
-                        )
-                      ) =
-                        'partial_payment'
-                      OR LOWER(
-                        COALESCE(
-                          t.status,
-                          ''
-                        )
-                      ) = 'partial'
-                      OR LOWER(
-                        COALESCE(
-                          t.payment_status,
-                          ''
-                        )
-                      ) = 'partial'
-                    THEN 0
-                    ELSE COALESCE(
-                      NULLIF(
-                        t.amount,
-                        0
-                      ),
-                      NULLIF(
-                        t.amount_paid,
-                        0
-                      ),
-                      0
-                    )
-                  END
-                ),
-                0
-              ) AS full_total,
-
-              COALESCE(
-                SUM(
-                  COALESCE(
-                    NULLIF(
-                      t.amount,
-                      0
-                    ),
-                    NULLIF(
-                      t.amount_paid,
-                      0
-                    ),
-                    0
-                  )
-                ),
-                0
-              ) AS total
-
-            FROM transactions t
-
-            WHERE
-              COALESCE(
-                t.paid_at,
-                t.transaction_date,
-                t.created_at
-              ) BETWEEN ? AND ?
-              AND
-              (
-                LOWER(
-                  COALESCE(
-                    t.status,
-                    ''
-                  )
-                ) IN (?)
-                OR LOWER(
-                  COALESCE(
-                    t.payment_status,
-                    ''
-                  )
-                ) IN (?)
-              )
-              AND LOWER(
-                COALESCE(
-                  t.status,
-                  ''
-                )
-              ) NOT IN (?)
-              AND LOWER(
-                COALESCE(
-                  t.payment_status,
-                  ''
-                )
-              ) NOT IN (?)
-
-            GROUP BY DAY(
-              COALESCE(
-                t.paid_at,
-                t.transaction_date,
-                t.created_at
-              )
-            )
-
-            ORDER BY day_num ASC
-          `,
-          [
-            monthStart,
-            monthEnd,
-            collectedStatuses,
-            collectedStatuses,
-            excludedStatuses,
-            excludedStatuses
-          ]
-        ),
+        loadTrustedCollectionBuckets({
+          bucket: salesRange.period === "year" ? "month_number" : "day",
+          startBound: salesRange.startSql,
+          endBound: salesRange.endSql
+        }),
 
         dbQuery(`
           SELECT
@@ -454,63 +326,12 @@ adminDashboardRoutes.get(
         `)
       ]);
 
-      const dayTotals = new Map(
-        (dailySalesRows || []).map(
-          (row) => [
-            Number(row.day_num),
-            Number(row.total || 0)
-          ]
-        )
-      );
-
-      const dailySales =
-        Array.from(
-          {
-            length: monthEndDate
-          },
-          (_, index) => {
-            const day =
-              index + 1;
-
-            const row =
-              (
-                dailySalesRows || []
-              ).find(
-                (item) =>
-                  Number(
-                    item.day_num
-                  ) === day
-              ) || {};
-
-            return {
-              day,
-
-              label:
-                `${monthLabels[
-                  monthIndex
-                ]} ${day}`,
-
-              partial_total:
-                Number(
-                  row.partial_total ||
-                    0
-                ),
-
-              full_total:
-                Number(
-                  row.full_total ||
-                    0
-                ),
-
-              total:
-                Number(
-                  dayTotals.get(
-                    day
-                  ) || 0
-                )
-            };
-          }
-        );
+      const dashboardFinancials = buildDashboardFinancialResponse({
+        salesRange,
+        monthlyRange,
+        trustedSummary: monthlyRevenueSummary,
+        trustedBuckets: dailySalesRows
+      });
 
       const dashboard = {
         totalBookings:
@@ -525,11 +346,7 @@ adminDashboardRoutes.get(
               ?.upcoming_events || 0
           ),
 
-        monthlyRevenue:
-          Number(
-            monthlyRevenueRows[0]
-              ?.monthly_revenue || 0
-          ),
+        ...dashboardFinancials,
 
         pendingRequests:
           Number(
@@ -548,13 +365,6 @@ adminDashboardRoutes.get(
             inventoryRows[0]
               ?.total || 0
           ),
-
-        dailySales,
-
-        salesRangeLabel:
-          `${monthLabels[
-            monthIndex
-          ]} ${year}`,
 
         bookingDistribution:
           (
@@ -602,5 +412,8 @@ adminDashboardRoutes.get(
 );
 
 module.exports = {
-  adminDashboardRoutes
+  adminDashboardRoutes,
+  buildDashboardSalesRange,
+  buildDashboardSalesSeries,
+  buildDashboardFinancialResponse
 };

@@ -1,5 +1,9 @@
 const express = require("express");
 
+const {
+  normalizeOptionalPhone
+} = require("../../utils/shared/phone");
+
 function createSalesOrderCheckoutRoutes({
   requireCustomer,
 
@@ -67,10 +71,21 @@ function createSalesOrderCheckoutRoutes({
               )
             : null;
 
+        if (aiCheckout) {
+          throw Object.assign(
+            new Error(
+              "Custom Packages must use the unified checkout."
+            ),
+            {
+              statusCode: 409,
+              code:
+                "CUSTOM_PACKAGE_UNIFIED_CHECKOUT_REQUIRED"
+            }
+          );
+        }
+
         const submittedOrderItems =
-          aiCheckout
-            ? aiCheckout.salesItems
-            : req.body?.order_items;
+          req.body?.order_items;
 
         const fulfillmentMethod =
           String(
@@ -90,13 +105,16 @@ function createSalesOrderCheckoutRoutes({
             req.body?.fulfillment_time
           );
 
+        const contactPhone = normalizeOptionalPhone(req.body?.contact_phone);
+
         if (
           !customerId ||
           !["pickup", "delivery"].includes(
             fulfillmentMethod
           ) ||
           !fulfillmentDate ||
-          !fulfillmentTime
+          !fulfillmentTime ||
+          !contactPhone
         ) {
           throw Object.assign(
             new Error(
@@ -316,6 +334,9 @@ function createSalesOrderCheckoutRoutes({
 
                       fulfillment_time:
                         fulfillmentTime,
+
+                      contact_phone:
+                        contactPhone,
 
                       delivery_address:
                         deliveryAddress,

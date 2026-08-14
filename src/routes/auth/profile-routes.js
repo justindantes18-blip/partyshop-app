@@ -4,8 +4,14 @@ const db = require("../../../db");
 
 const {
   requireAuth,
+  requireCustomer,
   requireSelf
 } = require("../../middleware/auth");
+
+const {
+  isValidPhone,
+  normalizePhone
+} = require("../../utils/shared/phone");
 
 const {
   secureSingleImageUpload
@@ -15,8 +21,20 @@ const profileRoutes =
   express.Router();
 
 profileRoutes.put(
-  "/profile/:id",
+  [
+    "/profile/me",
+    "/profile/:id"
+  ],
   requireAuth,
+  (req, res, next) => {
+    if (req.params.id === undefined) {
+      req.params.id = String(
+        req.authUser.id
+      );
+    }
+
+    next();
+  },
   requireSelf,
   secureSingleImageUpload(
     "profile_image"
@@ -29,10 +47,13 @@ profileRoutes.put(
     const {
       full_name,
       email,
-      phone,
+      phone: rawPhone,
       address,
       remove_profile_image
     } = req.body;
+
+    const phone = normalizePhone(rawPhone);
+    const role = String(req.authUser.role || "").trim().toLowerCase();
 
     if (
       !full_name ||
@@ -45,6 +66,12 @@ profileRoutes.put(
           message:
             "Full name, email, and address are required"
         });
+    }
+
+    if ((role === "customer" || phone) && !isValidPhone(phone)) {
+      return res.status(400).json({
+        message: "Enter a valid phone number containing 7 to 15 digits."
+      });
     }
 
     db.query(
@@ -173,6 +200,61 @@ profileRoutes.put(
                 });
               }
             );
+          }
+        );
+      }
+    );
+  }
+);
+
+profileRoutes.patch(
+  "/profile/me/phone",
+  requireCustomer,
+  (req, res) => {
+    const id = Number(req.authUser.id);
+    const phone = normalizePhone(req.body?.phone);
+
+    if (!isValidPhone(phone)) {
+      return res.status(400).json({
+        message: "Enter a valid phone number containing 7 to 15 digits."
+      });
+    }
+
+    db.query(
+      `UPDATE users
+       SET phone = ?
+       WHERE id = ?
+         AND role = 'customer'`,
+      [phone, id],
+      (updateError, result) => {
+        if (updateError) {
+          return res.status(500).json({
+            message: "Unable to update the phone number right now."
+          });
+        }
+
+        if (!Number(result.affectedRows || 0)) {
+          return res.status(404).json({ message: "Customer account not found." });
+        }
+
+        db.query(
+          `SELECT id, full_name, email, phone, address, profile_image, role
+           FROM users
+           WHERE id = ?
+             AND role = 'customer'
+           LIMIT 1`,
+          [id],
+          (fetchError, rows) => {
+            if (fetchError || !rows.length) {
+              return res.status(500).json({
+                message: "Unable to load the updated profile right now."
+              });
+            }
+
+            return res.json({
+              message: "Phone number updated successfully.",
+              user: rows[0]
+            });
           }
         );
       }

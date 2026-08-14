@@ -1045,12 +1045,16 @@ async function syncServiceOptionGroups(
       : []
   ).filter(
     group =>
-      String(
-        group.group_name || ""
+      ![
+        "special program requests",
+        "supported event types"
+      ].includes(
+        String(
+          group.group_name || ""
+        )
+          .trim()
+          .toLowerCase()
       )
-        .trim()
-        .toLowerCase() !==
-      "special program requests"
   );
 
   const submittedGroups =
@@ -1255,12 +1259,16 @@ async function syncServiceOptionGroups(
           group.id
         )
       ) &&
-      String(
-        group.group_name || ""
+      ![
+        "special program requests",
+        "supported event types"
+      ].includes(
+        String(
+          group.group_name || ""
+        )
+          .trim()
+          .toLowerCase()
       )
-        .trim()
-        .toLowerCase() !==
-      "special program requests"
     ) {
       await transactionQuery(
         connection,

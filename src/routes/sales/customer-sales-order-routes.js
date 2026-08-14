@@ -40,6 +40,10 @@ customerSalesOrderRoutes.get("/customer-sales-orders", requireCustomer, async (r
         DATE_FORMAT(so.created_at, '%Y-%m-%d %h:%i %p') AS created_at,
         DATE_FORMAT(so.paid_at, '%Y-%m-%d %h:%i %p') AS paid_at,
         DATE_FORMAT(so.completed_at, '%Y-%m-%d %h:%i %p') AS completed_at,
+        cg.id AS checkout_group_id,
+        cg.checkout_code,
+        b.id AS linked_booking_id,
+        b.booking_code AS linked_booking_code,
         COALESCE(item_summary.item_count, 0) AS item_count,
         COALESCE(item_summary.items_text, '') AS items_text
       FROM sales_orders so
@@ -73,8 +77,15 @@ customerSalesOrderRoutes.get("/customer-sales-orders", requireCustomer, async (r
         FROM sales_order_items
         GROUP BY order_id
       ) item_summary ON item_summary.order_id = so.id
+      LEFT JOIN checkout_groups cg
+        ON cg.sales_order_id = so.id
+       AND cg.customer_id = so.customer_id
+      LEFT JOIN bookings b
+        ON b.id = cg.booking_id
+       AND b.customer_id = so.customer_id
       WHERE so.customer_id = ?
         AND so.status <> 'awaiting_payment'
+        AND b.id IS NULL
       ORDER BY so.id DESC
       `,
       [customerId]
@@ -148,28 +159,39 @@ customerSalesOrderRoutes.get("/customer-sales-orders/:id", requireCustomer, asyn
     const orders = await dbQuery(
       `
       SELECT
-        id,
-        order_code,
-        customer_id,
-        customer_name,
-        fulfillment_method,
-        delivery_address,
-        DATE_FORMAT(pickup_date, '%Y-%m-%d') AS pickup_date,
-        DATE_FORMAT(pickup_time, '%H:%i') AS pickup_time,
-        notes,
-        total_amount,
-        amount_paid,
-        payment_status,
-        status,
-        receipt_code,
-        receipt_qr_token,
-        DATE_FORMAT(created_at, '%Y-%m-%d %h:%i %p') AS created_at,
-        DATE_FORMAT(paid_at, '%Y-%m-%d %h:%i %p') AS paid_at,
-        DATE_FORMAT(completed_at, '%Y-%m-%d %h:%i %p') AS completed_at
-      FROM sales_orders
-      WHERE id = ?
-        AND customer_id = ?
-        AND status <> 'awaiting_payment'
+        so.id,
+        so.order_code,
+        so.customer_id,
+        so.customer_name,
+        so.fulfillment_method,
+        so.delivery_address,
+        DATE_FORMAT(so.pickup_date, '%Y-%m-%d') AS pickup_date,
+        DATE_FORMAT(so.pickup_time, '%H:%i') AS pickup_time,
+        so.notes,
+        so.total_amount,
+        so.amount_paid,
+        so.payment_status,
+        so.status,
+        so.receipt_code,
+        so.receipt_qr_token,
+        DATE_FORMAT(so.created_at, '%Y-%m-%d %h:%i %p') AS created_at,
+        DATE_FORMAT(so.paid_at, '%Y-%m-%d %h:%i %p') AS paid_at,
+        DATE_FORMAT(so.completed_at, '%Y-%m-%d %h:%i %p') AS completed_at,
+        cg.id AS checkout_group_id,
+        cg.checkout_code,
+        b.id AS linked_booking_id,
+        b.booking_code AS linked_booking_code
+      FROM sales_orders so
+      LEFT JOIN checkout_groups cg
+        ON cg.sales_order_id = so.id
+       AND cg.customer_id = so.customer_id
+      LEFT JOIN bookings b
+        ON b.id = cg.booking_id
+       AND b.customer_id = so.customer_id
+      WHERE so.id = ?
+        AND so.customer_id = ?
+        AND so.status <> 'awaiting_payment'
+        AND b.id IS NULL
       LIMIT 1
       `,
       [orderId, customerId]

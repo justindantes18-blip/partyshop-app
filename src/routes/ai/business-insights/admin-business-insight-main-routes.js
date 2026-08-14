@@ -3,6 +3,15 @@ const express = require("express");
 const { dbQuery } = require("../../../database/query");
 const { requireBackOffice } = require("../../../middleware/auth");
 const { logServerError } = require("../../../utils/shared/logger");
+const { resolveAiRequestActor } = require("../../../services/ai/runtime/ai-request-attribution");
+
+const {
+  loadTrustedCollectionSummary,
+  loadTrustedMonthlyCollectionSeries
+} = require("../../../services/finance/trusted-collection-ledger");
+const {
+  loadTrustedMonthlyBookingSeries
+} = require("../../../services/booking/trusted-booking-analytics");
 
 const {
   loadBusinessInsightSettings
@@ -12,7 +21,6 @@ const {
   BUSINESS_SQL_UTC_OFFSET,
   BUSINESS_SQL_LOCAL_OFFSET,
   getBusinessDateKey,
-  getBusinessMonthUtcRange,
   dateToMonthKey,
   dateToMonthLabel,
   addMonths,
@@ -75,23 +83,32 @@ async function handleAdminBusinessInsights(
   { generateAi = false } = {}
 ) {
   const insights = {
+    analysisContractVersion: "2.0",
     summary: {},
     settingsUsed: null,
     businessHealth: null,
+    revenueForecast: null,
     salesForecast: null,
     bookingDemandForecast: null,
     packageDemandForecast: null,
+    nextMonthOutlook: null,
     currentMonthToDate: null,
     bestSellingItems: [],
     peakBookingMonths: [],
     topPackages: [],
     topShopProducts: [],
+    serviceDemand: [],
+    serviceCategoryDemand: [],
+    eventTypeTrends: [],
+    preferredEventDays: [],
     lowStockItems: [],
     risks: [],
+    aiRisks: [],
     seasonalContext: [],
     monthlyRevenue: [],
     bookingTrends: [],
     recommendations: [],
+    verifiedReviewRecommendations: [],
     aiSummary: "",
     aiInsights: [],
     aiRecommendations: [],
@@ -103,7 +120,9 @@ async function handleAdminBusinessInsights(
         businessInsightsModel,
 
       generated_at: null,
-      cached: false
+      cached: false,
+      usageLogId: null,
+      analysis_available: false
     }
   };
 
@@ -118,11 +137,14 @@ try {
         insightSettings.localTimezone
       );
 
-    const businessMonthRange =
-      getBusinessMonthUtcRange(
-        new Date(),
-        insightSettings.localTimezone
-      );
+    const [collectionYear, collectionMonth] =
+      businessToday.split("-").map(Number);
+    const collectionMonthLastDay =
+      new Date(collectionYear, collectionMonth, 0).getDate();
+    const currentCollectionMonthRange = {
+      startBound: `${businessToday.slice(0, 7)}-01 00:00:00`,
+      endBound: `${businessToday.slice(0, 7)}-${String(collectionMonthLastDay).padStart(2, "0")} 23:59:59`
+    };
 
     const seasonalOccasionRows =
     await dbQuery(`
@@ -158,12 +180,8 @@ try {
       WHERE status <> 'awaiting_payment'
     `);
 
-    const revenueRows = await dbQuery(`
-      SELECT
-        COALESCE(SUM(amount), 0) AS paid_revenue
-      FROM transactions
-      WHERE LOWER(status) IN ('paid', 'partial')
-    `);
+    const revenueSummary =
+      await loadTrustedCollectionSummary();
 
     const topPackageRows = await dbQuery(`
       SELECT
@@ -269,112 +287,10 @@ try {
         ORDER BY quantity ASC, item_name ASC
       `);
 
-   const monthlyRevenueRows = await dbQuery(`
-  SELECT
-    DATE_FORMAT(
-      CONVERT_TZ(
-        COALESCE(
-          t.created_at,
-          b.created_at
-        ),
-        '${BUSINESS_SQL_UTC_OFFSET}',
-        '${BUSINESS_SQL_LOCAL_OFFSET}'
-      ),
-      '%Y-%m'
-    ) AS month_key,
+    const monthlyRevenueRows =
+      await loadTrustedMonthlyCollectionSeries();
 
-    DATE_FORMAT(
-      CONVERT_TZ(
-        COALESCE(
-          t.created_at,
-          b.created_at
-        ),
-        '${BUSINESS_SQL_UTC_OFFSET}',
-        '${BUSINESS_SQL_LOCAL_OFFSET}'
-      ),
-      '%b %Y'
-    ) AS month_label,
-
-    COALESCE(
-      SUM(t.amount),
-      0
-    ) AS revenue
-
-  FROM transactions t
-
-  LEFT JOIN bookings b
-    ON t.booking_id = b.id
-
-  WHERE LOWER(
-    COALESCE(t.status, '')
-  ) IN (
-    'paid',
-    'partial'
-  )
-
-    AND COALESCE(
-      t.created_at,
-      b.created_at
-    ) IS NOT NULL
-
-  GROUP BY
-    YEAR(
-      CONVERT_TZ(
-        COALESCE(
-          t.created_at,
-          b.created_at
-        ),
-        '${BUSINESS_SQL_UTC_OFFSET}',
-        '${BUSINESS_SQL_LOCAL_OFFSET}'
-      )
-    ),
-
-    MONTH(
-      CONVERT_TZ(
-        COALESCE(
-          t.created_at,
-          b.created_at
-        ),
-        '${BUSINESS_SQL_UTC_OFFSET}',
-        '${BUSINESS_SQL_LOCAL_OFFSET}'
-      )
-    )
-
-  ORDER BY
-    YEAR(
-      CONVERT_TZ(
-        COALESCE(
-          t.created_at,
-          b.created_at
-        ),
-        '${BUSINESS_SQL_UTC_OFFSET}',
-        '${BUSINESS_SQL_LOCAL_OFFSET}'
-      )
-    ),
-
-    MONTH(
-      CONVERT_TZ(
-        COALESCE(
-          t.created_at,
-          b.created_at
-        ),
-        '${BUSINESS_SQL_UTC_OFFSET}',
-        '${BUSINESS_SQL_LOCAL_OFFSET}'
-      )
-    )
-`);
-
-    const bookingTrendRows = await dbQuery(`
-      SELECT
-        DATE_FORMAT(event_date, '%Y-%m') AS month_key,
-        DATE_FORMAT(event_date, '%b %Y') AS month_label,
-        COUNT(*) AS total_bookings
-      FROM bookings
-      WHERE LOWER(status) NOT IN ('awaiting_payment', 'cancelled')
-        AND event_date IS NOT NULL
-      GROUP BY YEAR(event_date), MONTH(event_date)
-      ORDER BY YEAR(event_date), MONTH(event_date)
-    `);
+    const bookingTrendRows = await loadTrustedMonthlyBookingSeries();
 
     const salesItemRows = await dbQuery(`
       SELECT
@@ -453,27 +369,9 @@ try {
       LIMIT 5
     `);
 
-    const currentMonthRevenueRows =
-      await dbQuery(
-        `SELECT
-          COALESCE(
-            SUM(t.amount),
-            0
-          ) AS monthly_revenue
-
-        FROM transactions t
-
-        WHERE LOWER(t.status) IN (
-          'paid',
-          'partial'
-        )
-
-          AND t.created_at >= ?
-          AND t.created_at < ?`,
-        [
-          businessMonthRange.start,
-          businessMonthRange.end
-        ]
+    const currentMonthRevenueSummary =
+      await loadTrustedCollectionSummary(
+        currentCollectionMonthRange
       );
 
       const upcomingEventRows =
@@ -723,8 +621,8 @@ try {
     );
 
     const bookingSummary = bookingSummaryRows[0] || {};
-    const paidRevenue = toNumber(revenueRows[0]?.paid_revenue);
-    const monthlyRevenueTotal = toNumber(currentMonthRevenueRows[0]?.monthly_revenue);
+    const paidRevenue = toNumber(revenueSummary.total);
+    const monthlyRevenueTotal = toNumber(currentMonthRevenueSummary.total);
     const upcomingEvents = toNumber(upcomingEventRows[0]?.upcoming_events);
     const pendingInquiries = toNumber(pendingInquiryRows[0]?.pending_inquiries);
 
@@ -827,7 +725,16 @@ try {
         };
       });
 
-    const now = new Date();
+    const [businessYear, businessMonth, businessDay] =
+      businessToday.split("-").map(Number);
+
+    // Use the configured Asia/Manila business date even if the Node process
+    // itself is hosted in another system timezone.
+    const now = new Date(
+      businessYear,
+      businessMonth - 1,
+      businessDay
+    );
 
     const currentMonthStart =
       getMonthStart(now);
@@ -895,7 +802,7 @@ try {
       is_partial: true
     };
 
-    const salesForecast =
+    const revenueForecast =
       buildMonthlyForecast(
         monthlyRevenue,
         "revenue",
@@ -924,6 +831,47 @@ try {
         insightSettings
           .minimumForecastHistoryMonths
       );
+
+    const revenueNextMonth =
+      revenueForecast.points?.[0] || null;
+
+    const bookingNextMonth =
+      bookingDemandForecast.points?.[0] || null;
+
+    const nextMonthSource =
+      bookingNextMonth || revenueNextMonth;
+
+    const nextMonthOutlook = nextMonthSource
+      ? {
+          monthKey:
+            nextMonthSource.monthKey ||
+            nextMonthSource.month_key,
+
+          monthLabel:
+            nextMonthSource.monthLabel ||
+            nextMonthSource.month_label,
+
+          bookings: bookingNextMonth
+            ? {
+                expected: bookingNextMonth.expected,
+                lowerEstimate:
+                  bookingNextMonth.lowerEstimate,
+                upperEstimate:
+                  bookingNextMonth.upperEstimate
+              }
+            : null,
+
+          revenue: revenueNextMonth
+            ? {
+                expected: revenueNextMonth.expected,
+                lowerEstimate:
+                  revenueNextMonth.lowerEstimate,
+                upperEstimate:
+                  revenueNextMonth.upperEstimate
+              }
+            : null
+        }
+      : null;
 
               /*
         * Build the forecast-month list
@@ -1038,6 +986,30 @@ try {
       total_quantity: toNumber(row.total_quantity),
       attributed_revenue: toNumber(row.attributed_revenue)
     }));
+
+    const serviceCategoryDemand = Array.from(
+      serviceDemand.reduce((categories, service) => {
+        const category = service.category || "Uncategorized";
+        const current = categories.get(category) || {
+          category,
+          service_count: 0,
+          booking_occurrences: 0,
+          total_quantity: 0,
+          attributed_revenue: 0
+        };
+
+        current.service_count += 1;
+        current.booking_occurrences += service.booking_count;
+        current.total_quantity += service.total_quantity;
+        current.attributed_revenue += service.attributed_revenue;
+        categories.set(category, current);
+        return categories;
+      }, new Map()).values()
+    ).sort(
+      (left, right) =>
+        right.booking_occurrences - left.booking_occurrences ||
+        right.total_quantity - left.total_quantity
+    );
 
     const eventTypeTrends = (eventTypeRows || []).map(row => ({
       event_type: String(row.event_type || "Unspecified").trim(),
@@ -1779,8 +1751,12 @@ try {
         businessHealth.status
     };
 
+    insights.revenueForecast =
+      revenueForecast;
+
+    // Compatibility alias for older clients and saved snapshots.
     insights.salesForecast =
-      salesForecast;
+      revenueForecast;
 
     insights.bookingDemandForecast =
       bookingDemandForecast;
@@ -1790,6 +1766,9 @@ try {
     // reference has been updated.
     insights.packageDemandForecast =
       bookingDemandForecast;
+
+    insights.nextMonthOutlook =
+      nextMonthOutlook;
 
     insights.currentMonthToDate =
       currentMonthToDate;
@@ -1819,11 +1798,19 @@ try {
       monthlyRevenue;
     insights.bookingTrends = bookingTrends;
     insights.serviceDemand = serviceDemand;
+    insights.serviceCategoryDemand =
+      serviceCategoryDemand;
     insights.eventTypeTrends = eventTypeTrends;
     insights.preferredEventDays = preferredEventDays;
-    insights.recommendations = metricRecommendations;
+    // These deterministic items are retained as verified review inputs, not
+    // presented as AI recommendations or used as the primary intelligence.
+    insights.recommendations = [];
+    insights.verifiedReviewRecommendations =
+      metricRecommendations;
 
-        const aiPayload = {
+    const aiPayload = {
+      analysisContractVersion: "2.0",
+
       settingsUsed:
         insights.settingsUsed,
 
@@ -1833,11 +1820,14 @@ try {
       businessHealth:
         insights.businessHealth,
 
-      salesForecast:
-        insights.salesForecast,
+      revenueForecast:
+        insights.revenueForecast,
 
       bookingDemandForecast:
         insights.bookingDemandForecast,
+
+      nextMonthOutlook:
+        insights.nextMonthOutlook,
 
       currentMonthToDate:
         insights.currentMonthToDate,
@@ -1854,6 +1844,33 @@ try {
       serviceDemand:
         insights.serviceDemand.slice(0, 12),
 
+      serviceCategoryDemand:
+        insights.serviceCategoryDemand.slice(0, 12),
+
+      eventTypeTrends:
+        insights.eventTypeTrends.slice(0, 12),
+
+      preferredEventDays:
+        insights.preferredEventDays.slice(0, 7),
+
+      customerSignals: [
+        {
+          key: "repeatCustomers",
+          value: repeatCustomers
+        },
+        {
+          key: "averageLeadTimeDays",
+          value: averageLeadTimeDays
+        }
+      ],
+
+      paymentSignals: [
+        {
+          key: "delayedPayments",
+          value: delayedPayments
+        }
+      ],
+
       lowStockItems:
         insights.lowStockItems,
 
@@ -1863,7 +1880,7 @@ try {
         ),
 
       seasonalContext:
-        insights.seasonalContext.slice(
+        seasonalContext.slice(
           0,
           24
         ),
@@ -1887,15 +1904,15 @@ try {
         bookingTrendRecords:
           insights.bookingTrends.length,
 
-        salesForecastConfidence:
-          insights.salesForecast
-            ?.confidence ||
-          "limited",
+        revenueForecastReliability:
+          insights.revenueForecast
+            ?.reliability?.label ||
+          "Lower reliability",
 
-        bookingDemandForecastConfidence:
+        bookingDemandForecastReliability:
           insights.bookingDemandForecast
-            ?.confidence ||
-          "limited",
+            ?.reliability?.label ||
+          "Lower reliability",
 
         currentMonthRevenueIsPartial:
           true,
@@ -1909,6 +1926,9 @@ try {
         serviceDemandCount:
           insights.serviceDemand.length,
 
+        serviceCategoryDemandCount:
+          insights.serviceCategoryDemand.length,
+
         riskCount:
           insights.risks.length,
 
@@ -1918,7 +1938,7 @@ try {
               risk.severity === "critical"
           ).length,
         seasonalContextCount:
-          insights.seasonalContext.length,
+          seasonalContext.length,
 
         businessHealthScore:
           insights.businessHealth?.score ??
@@ -1932,7 +1952,7 @@ try {
           insights.peakBookingMonths.length
       },
 
-      metricRecommendations:
+      verifiedReviewRecommendations:
         metricRecommendations.slice(0, 15)
     };
 
@@ -1956,14 +1976,23 @@ try {
     ) {
       insights.aiSummary =
         String(
-          aiResult?.summary || ""
+          aiResult?.executive_summary ||
+          aiResult?.summary ||
+          ""
         ).trim();
 
       insights.aiInsights =
         Array.isArray(
-          aiResult?.insights
+          aiResult?.findings
         )
-          ? aiResult.insights
+          ? aiResult.findings
+          : Array.isArray(aiResult?.insights)
+            ? aiResult.insights
+            : [];
+
+      insights.aiRisks =
+        Array.isArray(aiResult?.risks)
+          ? aiResult.risks
           : [];
 
       insights.aiRecommendations =
@@ -1974,10 +2003,7 @@ try {
           : [];
 
       insights.ai = {
-        mode:
-          aiResult?.mock
-            ? "disabled"
-            : "llm_generated",
+        mode: "llm_generated",
 
         model: aiModel,
 
@@ -1991,7 +2017,10 @@ try {
       usageLogId:
         cached
           ? null
-          : Number(usageLogId) || null
+          : Number(usageLogId) || null,
+
+      analysis_available: true,
+      availabilityMessage: "AI analysis is available."
             };
     }
 
@@ -2041,11 +2070,7 @@ try {
                   aiPayload,
                   {
                     model: aiModel,
-
-                    actorUserId:
-                      req.authUser?.id ||
-                      req.session?.user?.id ||
-                      null
+                    actor: resolveAiRequestActor(req)
                   }
                 );
 
@@ -2066,17 +2091,22 @@ try {
               * could incorrectly inherit the old request.
               */
               const cacheableAiResult = {
-                mock:
-                  Boolean(aiResult.mock),
-
-                summary:
+                executive_summary:
+                  aiResult.executive_summary ||
                   aiResult.summary || "",
 
-                insights:
+                findings:
                   Array.isArray(
-                    aiResult.insights
+                    aiResult.findings
                   )
-                    ? aiResult.insights
+                    ? aiResult.findings
+                    : Array.isArray(aiResult.insights)
+                      ? aiResult.insights
+                    : [],
+
+                risks:
+                  Array.isArray(aiResult.risks)
+                    ? aiResult.risks
                     : [],
 
                 recommendations:
@@ -2087,8 +2117,7 @@ try {
                     : []
               };
 
-              if (!cacheableAiResult.mock) {
-                await writeAiResponseCache({
+              await writeAiResponseCache({
                   cacheKey: aiCacheKey,
 
                   feature:
@@ -2098,7 +2127,6 @@ try {
 
                   data: cacheableAiResult
                 });
-              }
 
               return {
                 aiResult:
@@ -2134,7 +2162,11 @@ try {
             model: aiModel,
             generated_at:
               new Date().toISOString(),
-            cached: false
+            cached: false,
+            usageLogId: null,
+            analysis_available: false,
+            availabilityMessage:
+              "AI analysis is unavailable. Verified database metrics remain available."
           };
         }
       } else {
@@ -2146,7 +2178,13 @@ try {
 
           model: aiModel,
           generated_at: null,
-          cached: false
+          cached: false,
+          usageLogId: null,
+          analysis_available: false,
+          availabilityMessage:
+            aiEnabled
+              ? "AI analysis has not been generated. Verified database metrics are available."
+              : "AI analysis is disabled. Verified database metrics remain available."
         };
       }
     } catch (aiError) {
@@ -2157,6 +2195,7 @@ try {
 
       insights.aiSummary = "";
       insights.aiInsights = [];
+      insights.aiRisks = [];
       insights.aiRecommendations = [];
 
       insights.ai = {
@@ -2164,7 +2203,11 @@ try {
         model: aiModel,
         generated_at:
           new Date().toISOString(),
-        cached: false
+        cached: false,
+        usageLogId: null,
+        analysis_available: false,
+        availabilityMessage:
+          "AI analysis is unavailable. Verified database metrics remain available."
       };
     }
 
@@ -2215,7 +2258,12 @@ try {
       }
     }
 
-    return res.json(insights);
+    // Seasonal rows remain available to the AI and snapshot evidence layers,
+    // but are intentionally not a standalone customer-facing response section.
+    const responseInsights = { ...insights };
+    delete responseInsights.seasonalContext;
+
+    return res.json(responseInsights);
   } catch (error) {
     logServerError(
       "load admin business insights",

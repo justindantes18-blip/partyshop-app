@@ -3,8 +3,19 @@ const express = require("express");
 const db = require("../../../db");
 
 const {
-  dbQuery
+  dbQuery,
+  transactionQuery
 } = require("../../database/query");
+
+const {
+  withDbTransaction
+} = require("../../database/transaction");
+
+const {
+  releaseBookingEventDatesInTransaction
+} = require(
+  "../../services/booking/event-date-reservations"
+);
 
 const {
   requireCustomer,
@@ -289,37 +300,50 @@ function createBookingCancellationRoutes({
         const finishApprove =
           async () => {
             await restoreBookingSaleProducts(
-              booking.id,
-              booking.booking_code
-            );
+            booking.id,
+            booking.booking_code
+          );
 
-            await dbQuery(
-              `UPDATE bookings
-               SET
-                 status = 'cancelled',
+          await withDbTransaction(
+            async (connection) => {
+              await transactionQuery(
+                connection,
+                `UPDATE bookings
+                SET
+                  status = 'cancelled',
 
-                 stock_deducted =
-                   CASE
-                     WHEN stock_deducted = 1
-                     THEN 0
-                     ELSE stock_deducted
-                   END,
+                  stock_deducted =
+                    CASE
+                      WHEN stock_deducted = 1
+                      THEN 0
+                      ELSE stock_deducted
+                    END,
 
-                 cancellation_status =
-                   'approved',
+                  cancellation_status =
+                    'approved',
 
-                 cancellation_reviewed_at =
-                   NOW(),
+                  cancellation_reviewed_at =
+                    NOW(),
 
-                 cancellation_reviewed_by =
-                   ?
+                  cancellation_reviewed_by =
+                    ?
 
-               WHERE id = ?`,
-              [
-                adminName,
-                booking.id
-              ]
-            );
+                WHERE id = ?`,
+                [
+                  adminName,
+                  booking.id
+                ]
+              );
+
+              await releaseBookingEventDatesInTransaction(
+                connection,
+                {
+                  bookingId:
+                    booking.id
+                }
+              );
+            }
+          );
 
             await Promise.allSettled([
               createNotification({

@@ -1,0 +1,11 @@
+@page { size: A4; margin: 14mm; }
+          html, body { margin: 0; background: #fff; color: #17191d; }
+          body { padding: 0; font-family: "DM Sans", Arial, sans-serif; }
+          .customer-payment-receipt-modal .customer-receipt-sheet {
+            width: 100%; max-width: none; margin: 0; padding: 0;
+            border: 0; border-radius: 0; box-shadow: none;
+          }
+          .customer-receipt-section, .customer-receipt-total,
+          .customer-receipt-qr, .customer-receipt-paper-footer {
+            break-inside: avoid; page-break-inside: avoid;
+          }

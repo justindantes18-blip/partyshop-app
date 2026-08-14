@@ -148,6 +148,24 @@ function createAiRateLimiters() {
         "Too many package recommendation requests. Please try again later."
     });
 
+const aiPackageAvailabilityLimiter =
+  createBoundedRequestLimiter({
+    windowMs:
+      60 * 1000,
+
+    maxRequests: 30,
+
+    keyForRequest:
+      req =>
+        aiActorRateLimitKey(
+          req,
+          "ai-package-availability"
+        ),
+
+    message:
+      "Too many availability checks. Please wait a moment and try again."
+  });
+
   const aiPackageModificationLimiter =
     createBoundedRequestLimiter({
       windowMs:
@@ -202,13 +220,33 @@ function createAiRateLimiters() {
         "Too many AI Business Insights generation requests. Please try again later."
     });
 
+  const aiWorkspaceLimiter =
+    createBoundedRequestLimiter({
+      windowMs:
+        AI_RATE_LIMIT_WINDOW_MS,
+
+      maxRequests: 24,
+
+      keyForRequest:
+        req =>
+          aiActorRateLimitKey(
+            req,
+            "ai-workspace"
+          ),
+
+      message:
+        "Too many AI Workspace requests. Please try again later."
+    });
+
   return {
     aiChatLimiter,
     aiBudgetEstimateLimiter,
     aiPackageBuilderLimiter,
+    aiPackageAvailabilityLimiter,
     aiPackageModificationLimiter,
     aiPackageConfigurationLimiter,
-    aiBusinessInsightsLimiter
+    aiBusinessInsightsLimiter,
+    aiWorkspaceLimiter
   };
 }
 

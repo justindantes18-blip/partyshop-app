@@ -519,8 +519,20 @@ authEntryRoutes.post(
 );
 
 authPasswordRoutes.put(
-  "/change-password/:id",
+  [
+    "/change-password",
+    "/change-password/:id"
+  ],
   requireAuth,
+  (req, res, next) => {
+    if (req.params.id === undefined) {
+      req.params.id = String(
+        req.authUser.id
+      );
+    }
+
+    next();
+  },
   requireSelf,
   changePasswordIpLimiter,
   changePasswordUserLimiter,

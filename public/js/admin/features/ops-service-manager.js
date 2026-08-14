@@ -3,6 +3,41 @@
 
 const serviceDishObjectUrls = new Map();
 
+
+function renderServiceEventAvailability(service = null) {
+  const isNew = !service;
+  const appliesToAll = isNew || isEnabledFlag(firstValue(service, ["applies_to_all_events"], 0));
+  const selected = new Set(Array.isArray(service?.event_types) ? service.event_types : []);
+  return `<section class="management-form-section service-form-section service-event-availability" data-service-event-availability>
+    ${renderServiceSectionHeading("event_available", "Event Availability", "Choose the event types for which customers may book this Service.")}
+    <label class="host-switch-card service-all-events-card">
+      <input type="checkbox" name="applies_to_all_events" value="1" ${appliesToAll ? "checked" : ""} data-service-all-events>
+      <span class="switch-control" aria-hidden="true"></span>
+      <span class="host-switch-copy"><strong>Available for all event types</strong><small>Use this when the Service can be booked for every supported event type.</small></span>
+    </label>
+    <div class="service-event-type-heading">Service Event Types <span class="required-marker" aria-hidden="true" data-service-event-required-marker${appliesToAll ? " hidden" : ""}>*</span><span class="sr-only"> required when availability is restricted</span></div>
+    <div class="service-event-type-grid" data-service-event-grid>
+      ${ADMIN_EVENT_TYPE_OPTIONS.map(eventType => `<label class="service-choice-card service-event-type-card">
+        <input type="checkbox" name="service_event_type" value="${esc(eventType)}" ${selected.has(eventType) ? "checked" : ""}>
+        <span class="service-event-type-copy"><strong>${esc(eventType)}</strong><small>Click to toggle</small></span>
+        <span class="service-choice-status" aria-hidden="true"><span class="material-symbols-rounded">check</span>Available</span>
+      </label>`).join("")}
+    </div>
+    <p class="management-form-error service-event-type-error" data-service-event-error hidden>Select at least one event type or make this Service available for all events.</p>
+  </section>`;
+}
+
+function syncServiceEventAvailability(form = $("#serviceForm")) {
+  const section = form?.querySelector("[data-service-event-availability]");
+  const allEvents = section?.querySelector("[data-service-all-events]");
+  const specificInputs = [...(section?.querySelectorAll('[name="service_event_type"]') || [])];
+  const disabled = Boolean(allEvents?.checked);
+  section?.querySelector("[data-service-event-grid]")?.classList.toggle("is-disabled", disabled);
+  section?.querySelector("[data-service-event-required-marker]")?.toggleAttribute("hidden", disabled);
+  specificInputs.forEach(input => { input.disabled = disabled; });
+  section?.querySelector("[data-service-event-error]")?.toggleAttribute("hidden", true);
+}
+
 function revokeServiceImageObjectUrl() {
   if (!appState.serviceImageObjectUrl) return;
   URL.revokeObjectURL(appState.serviceImageObjectUrl);
@@ -25,6 +60,7 @@ function openServiceView(id) {
     ["Description", esc(firstValue(service, ["description"], "—"))],
     ["Price / Rate", `${formatPeso(firstValue(service, ["price"], 0))} ${esc(firstValue(service, ["price_unit"], ""))}`],
     ["Status", badge(firstValue(service, ["status"], "active"))],
+    ["Event Availability", isEnabledFlag(firstValue(service, ["applies_to_all_events"], 0)) ? "All event types" : esc((Array.isArray(service.event_types) ? service.event_types : []).join(", ") || "No event types configured")],
     ["Customizable", boolLabel(firstValue(service, ["is_customizable"], false))],
     ["Created", esc(formatDate(firstValue(service, ["created_at"], "")))],
     ["Updated", esc(formatDate(firstValue(service, ["updated_at"], "")))]
@@ -503,10 +539,10 @@ function renderHostOptionGroup(group = {}) {
   const isAddon = key === "optional add-ons";
   const options = asArray(firstValue(group, ["options"], []));
   const presets = hostOptionPresets[key] || [];
-  const icon = { "supported event types": "event", "hosting styles": "record_voice_over", languages: "translate", "optional add-ons": "add_circle" }[key] || "tune";
-  const description = { "supported event types": "Enable the event types this Host / Emcee can handle. The booking uses the existing Event Type.", "hosting styles": "Select all hosting styles this Host / Emcee can offer. The customer will choose one during booking.", languages: "Enable the languages this Host / Emcee can use. The customer will choose one during booking.", "optional add-ons": "Add optional hosting upgrades customers may select." }[key] || "";
+  const icon = { "hosting styles": "record_voice_over", languages: "translate", "optional add-ons": "add_circle" }[key] || "tune";
+  const description = { "hosting styles": "Select all hosting styles this Host / Emcee can offer. The customer will choose one during booking.", languages: "Enable the languages this Host / Emcee can use. The customer will choose one during booking.", "optional add-ons": "Add optional hosting upgrades customers may select." }[key] || "";
   const required = key === "hosting styles" || key === "languages";
-  const mode = isAddon || key === "supported event types" ? "multiple" : "single";
+  const mode = isAddon ? "multiple" : "single";
   return `<article class="structured-option-group host-fixed-option-group${key === "hosting styles" ? " host-hosting-styles-group" : ""}" data-structured-group data-group-id="${esc(firstValue(group, ["id"], ""))}"><div class="section-title-row"><h5><span class="material-symbols-rounded">${icon}</span>${esc(displayName)}${required ? '<span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span>' : ""}</h5></div><p class="host-section-description">${esc(description)}</p><input type="hidden" class="structured-group-name" value="${esc(name)}"><input type="hidden" class="structured-group-code" value="${esc(firstValue(group, ["group_code"], hostCodeFromName(name)))}"><input type="hidden" class="structured-group-mode" value="${mode}"><input type="hidden" class="structured-group-required" value="${required ? 1 : 0}"><input type="hidden" class="structured-group-min" value="${required ? 1 : ""}"><input type="hidden" class="structured-group-max" value="${required ? 1 : ""}"><input type="hidden" class="structured-group-status" value="active"><div class="host-option-preset-chips" data-host-option-preset-group="${esc(key)}" aria-label="Predefined choices">${presets.map(value => `<button type="button" class="host-preset-chip" data-host-option-preset-value="${esc(value)}">${esc(value)}</button>`).join("")}</div><div class="structured-options-list">${options.map(option => renderHostSimpleOption(option, name)).join("")}</div><button type="button" class="row-action host-add-option-button" data-add-structured-option><span class="material-symbols-rounded">add</span>${isAddon ? "Add Optional Add-on" : "Add Option"}</button></article>`;
 }
 
@@ -536,32 +572,55 @@ function renderHostSimpleOption(option = {}, groupName = "") {
   const savedCode = firstValue(option, ["option_code"], "");
   const key = normalize(groupName);
   if (key === "optional add-ons") return renderHostAddonOption(option);
-  const label = key === "supported event types" ? "Event Type" : key === "languages" ? "Language Name" : "Hosting Style";
+  const label = key === "languages" ? "Language Name" : "Hosting Style";
   return `<div class="structured-option-row host-simple-option-row${firstValue(option, ["status"], "active") === "inactive" ? " is-inactive" : ""}" data-structured-option data-option-id="${esc(firstValue(option, ["id"], ""))}"><div class="structured-option-fields host-simple-option-fields"><label>${hostRequiredLabel(label)}<input class="structured-option-name" value="${esc(name)}" required></label><input type="hidden" class="structured-option-description" value="${esc(firstValue(option, ["description"], ""))}"><input type="hidden" class="structured-option-quantity" value="${esc(firstValue(option, ["default_quantity"], ""))}"><input type="hidden" class="structured-option-unit" value="${esc(firstValue(option, ["unit"], ""))}"><input type="hidden" class="structured-option-default" value="${firstValue(option, ["is_default"], false) ? "1" : "0"}"><input type="hidden" class="structured-option-included" value="${firstValue(option, ["is_included"], true) ? "1" : "0"}"><input type="hidden" class="structured-option-addon" value="0"><input type="hidden" class="structured-option-price" value="${esc(firstValue(option, ["addon_price"], ""))}"><input type="hidden" class="structured-option-code" value="${esc(savedCode || hostCodeFromName(name))}" data-manual-code="${savedCode ? "1" : "0"}"><label>Status<select class="structured-option-status"><option value="active"${firstValue(option, ["status"], "active") === "active" ? " selected" : ""}>Active</option><option value="inactive"${firstValue(option, ["status"], "active") === "inactive" ? " selected" : ""}>Inactive</option></select></label></div><div class="row-actions structured-option-actions"><button type="button" class="row-action danger" data-remove-structured-option aria-label="Remove option">Remove</button></div></div>`;
 }
 function isHostSimpleOptionGroup(groupName = "") {
-  return ["hosting styles", "languages", "supported event types", "optional add-ons"].includes(normalize(groupName));
+  return ["hosting styles", "languages", "optional add-ons"].includes(normalize(groupName));
 }
 function renderHostOptionManager(service = {}) {
-  const savedGroups = asArray(firstValue(service, ["option_groups"], [])).filter(group => normalize(firstValue(group, ["group_name"], "")) !== "special program requests");
+  const savedGroups = asArray(firstValue(service, ["option_groups"], [])).filter(group => !["special program requests", "supported event types"].includes(normalize(firstValue(group, ["group_name"], ""))));
   const groupDefinitions = [
-    ["Supported Event Types", "supported event types", "supported-event-types"],
     ["Available Hosting Styles", "hosting styles", "hosting-styles"],
     ["Available Languages", "languages", "languages"],
     ["Optional Add-ons", "optional add-ons", "optional-addons"]
   ];
   const groups = groupDefinitions.map(([displayName, key, code]) => {
     const saved = savedGroups.find(group => { const savedName = normalize(firstValue(group, ["group_name"], "")); return savedName === key || (key === "hosting styles" && savedName === "available hosting styles") || (key === "languages" && savedName === "available languages"); });
-    return { ...(saved || {}), host_display_name: displayName, group_name: key === "hosting styles" ? "Hosting Styles" : key === "languages" ? "Languages" : key === "optional add-ons" ? "Optional Add-ons" : "Supported Event Types", group_code: firstValue(saved || {}, ["group_code"], code), selection_mode: ["supported event types", "optional add-ons"].includes(key) ? "multiple" : "single", is_required: ["hosting styles", "languages"].includes(key) ? 1 : 0, min_selections: ["hosting styles", "languages"].includes(key) ? 1 : null, max_selections: ["hosting styles", "languages"].includes(key) ? 1 : null, status: "active", options: asArray(firstValue(saved || {}, ["options"], [])) };
+    return { ...(saved || {}), host_display_name: displayName, group_name: key === "hosting styles" ? "Hosting Styles" : key === "languages" ? "Languages" : "Optional Add-ons", group_code: firstValue(saved || {}, ["group_code"], code), selection_mode: key === "optional add-ons" ? "multiple" : "single", is_required: ["hosting styles", "languages"].includes(key) ? 1 : 0, min_selections: ["hosting styles", "languages"].includes(key) ? 1 : null, max_selections: ["hosting styles", "languages"].includes(key) ? 1 : null, status: "active", options: asArray(firstValue(saved || {}, ["options"], [])) };
   });
-  return `<div class="management-form-subsection host-option-manager"><div class="section-title-row"><h5>Host / Emcee Customer Choices</h5></div><p class="field-help">Configure supported event types, available hosting styles, available languages, and optional add-ons. Customers choose their style and language during booking.</p><div id="hostOptionGroupList" class="structured-option-groups">${groups.map(renderHostOptionGroup).join("")}</div></div>`;
+  return `<div class="management-form-subsection host-option-manager"><div class="section-title-row"><h5>Host / Emcee Customer Choices</h5></div><p class="field-help">Configure available hosting styles, languages, and optional add-ons. Event compatibility is controlled only by Event Availability above.</p><div id="hostOptionGroupList" class="structured-option-groups">${groups.map(renderHostOptionGroup).join("")}</div></div>`;
 }
 
 const hostOptionPresets = {
-  "supported event types": ["Birthday Party", "Wedding", "Debut", "Corporate Event", "Kids Party", "Baptism / Christening", "Anniversary", "School Event", "Community Event", "Other"],
-  "hosting styles": ["Formal", "Professional / Corporate", "Energetic / Masigla", "Interactive", "Kids-Friendly", "Casual / Relaxed", "Custom Style"],
-  languages: ["Filipino / Tagalog", "English", "Taglish", "Bilingual: English and Filipino", "Cebuano", "Ilocano", "Custom Language"],
-  "optional add-ons": ["Additional Host", "Extended Hosting Hours", "Custom Script Preparation", "Program Rehearsal", "Games and Activity Materials", "On-site Program Coordination"],
+  "hosting styles": [
+    "Formal",
+    "Professional / Corporate",
+    "Energetic / Masigla",
+    "Interactive",
+    "Kids-Friendly",
+    "Casual / Relaxed",
+    "Custom Style"
+  ],
+
+  languages: [
+    "Filipino / Tagalog",
+    "English",
+    "Taglish",
+    "Bilingual: English and Filipino",
+    "Cebuano",
+    "Ilocano",
+    "Custom Language"
+  ],
+
+  "optional add-ons": [
+    "Additional Host",
+    "Extended Hosting Hours",
+    "Custom Script Preparation",
+    "Program Rehearsal",
+    "Games and Activity Materials",
+    "On-site Program Coordination"
+  ]
 };
 
 function hostPresetKey(value = "") {
@@ -574,8 +633,8 @@ function syncHostOptionPresetChips(formRoot = $("#serviceForm")) {
     const name = hostPresetKey($(".structured-group-name", group)?.value);
     const presets = hostOptionPresets[name];
     const sectionTitle = group.querySelector(".section-title-row h5");
-    const groupIcons = { "supported event types": "event", "hosting styles": "record_voice_over", languages: "translate", "optional add-ons": "add_circle" };
-    if (sectionTitle && groupIcons[name]) { const heading = { "supported event types": "Supported Event Types", "hosting styles": "Available Hosting Styles", languages: "Available Languages", "optional add-ons": "Optional Add-ons" }[name] || $(".structured-group-name", group)?.value || name; sectionTitle.innerHTML = `<span class="material-symbols-rounded">${groupIcons[name]}</span>${esc(heading)}${["hosting styles", "languages"].includes(name) ? '<span class="required-marker" aria-hidden="true">*</span>' : ""}`; }
+    const groupIcons = { "hosting styles": "record_voice_over", languages: "translate", "optional add-ons": "add_circle" };
+    if (sectionTitle && groupIcons[name]) { const heading = { "hosting styles": "Available Hosting Styles", languages: "Available Languages", "optional add-ons": "Optional Add-ons" }[name] || $(".structured-group-name", group)?.value || name; sectionTitle.innerHTML = `<span class="material-symbols-rounded">${groupIcons[name]}</span>${esc(heading)}${["hosting styles", "languages"].includes(name) ? '<span class="required-marker" aria-hidden="true">*</span>' : ""}`; }
     group.querySelector(".host-option-preset-chips")?.remove();
     if (presets) {
       const title = group.querySelector(".section-title-row");
@@ -586,7 +645,6 @@ function syncHostOptionPresetChips(formRoot = $("#serviceForm")) {
     list?.querySelector("[data-host-group-empty]")?.remove();
     if (!options.length && presets) {
       const empty = {
-        "supported event types": ["No supported event types added", "Choose the event types this Host / Emcee can handle."],
         "hosting styles": ["No hosting styles selected", "Choose a predefined style above or add a custom hosting style."],
         languages: ["No languages added", "Choose the languages available for this Host / Emcee service."],
         "optional add-ons": ["No optional add-ons added", "Add paid or free hosting upgrades customers may select."],
@@ -653,7 +711,7 @@ function validateHostServiceForm(groups, details, status) {
   if (numbers.some(field => details[field] != null && (!Number.isFinite(details[field]) || details[field] < 0))) return "Host numeric fields must be non-negative.";
   if (details.personnel_count != null && details.personnel_count < 1) return "Number of hosts must be at least 1 when provided.";
   if (details.min_coverage_hours != null && details.max_coverage_hours != null && details.min_coverage_hours > details.max_coverage_hours) return "Minimum hosting hours cannot exceed maximum hosting hours.";
-  const names = new Set(); const codes = new Set(); let styles; let languages; let eventTypes;
+  const names = new Set(); const codes = new Set(); let styles; let languages;
   for (const group of groups) {
     const name = normalize(group.group_name); const code = normalize(group.group_code);
     if (!name || names.has(name)) return "Option group names must be unique."; names.add(name);
@@ -666,12 +724,10 @@ function validateHostServiceForm(groups, details, status) {
     if (active.filter(option => option.is_default).length > 1 && group.selection_mode === "single") return "Single-selection groups may have only one active default option.";
     const optionNames = new Set();
     for (const option of group.options) { const optionName = normalize(option.option_name); if (!optionName) continue; if (optionNames.has(optionName)) return "Option names must be unique within each group."; optionNames.add(optionName); if (option.default_quantity != null && option.default_quantity < 0) return "Option quantities cannot be negative."; if (option.is_optional_addon && (option.addon_price == null || option.addon_price < 0)) return "Optional add-ons require a non-negative price."; if (option.is_optional_addon && option.is_included && option.addon_price > 0) return "Paid optional add-ons cannot also be included."; }
-    if (group.status === "active" && name === "supported event types") eventTypes = group;
     if (group.status === "active" && name === "hosting styles") styles = group;
     if (group.status === "active" && name === "languages") languages = group;
   }
   if (normalize(status) === "active") {
-    if (!eventTypes || !eventTypes.options.some(option => option.status === "active" && normalize(option.option_name))) return "Add at least one active Supported Event Type.";
     if (!styles || !styles.is_required || styles.selection_mode !== "single" || styles.min_selections !== 1 || styles.max_selections !== 1 || !styles.options.some(option => option.status === "active" && normalize(option.option_name))) return "Add at least one active Hosting Style and keep it as a required single selection.";
     if (!languages || !languages.is_required || languages.selection_mode !== "single" || languages.min_selections !== 1 || languages.max_selections !== 1 || !languages.options.some(option => option.status === "active" && normalize(option.option_name))) return "Add at least one active Language and keep it as a required single selection.";
   }
@@ -729,7 +785,7 @@ function renderClownDetailsForm(service = {}) {
   const details = schema.performance_details || schema.details || {};
   const duration = details.base_duration_hours ?? firstValue(service, ["min_coverage_hours"], "");
   const performers = details.performers_included ?? firstValue(service, ["personnel_count"], "");
-  return `<fieldset class="management-form-section service-category-panel clown-fields service-category-fieldset" data-service-category-section data-service-category="Clown / Magician" data-clown-schema="${esc(JSON.stringify(schema))}" hidden disabled>${renderServiceSectionHeading("theater_comedy", "Clown / Magician Details", "Configure the performance setup and optional customer preparation notes.")}<section class="service-form-subsection">${renderServiceSectionHeading("theater_comedy", "Performance Details", "Set the included performance, audience, venue, equipment, and travel details.", "", "h5")}<div class="management-form-grid host-detail-grid clown-detail-grid">${renderClownChoiceField("base_duration_hours", "Base Performance Duration", duration, { type: "number", unit: "hours", placeholder: "Example: 1.5" })}${renderClownChoiceField("performers_included", "Performers Included", performers, { type: "number", unit: "people", placeholder: "Example: 2" })}${renderClownChoiceField("main_performer_type", "Main Performer Type", details.main_performer_type || "", { placeholder: "Describe the performer type." })}${renderClownChoiceField("recommended_audience", "Recommended Audience", details.recommended_audience || "", { placeholder: "Describe the recommended audience." })}${renderClownChoiceField("minimum_performance_space", "Minimum Performance Space", details.minimum_performance_space ?? firstValue(service, ["location_limit"], ""), { placeholder: "Describe the minimum performance area." })}${renderClownChoiceField("sound_microphone_requirement", "Sound / Microphone Requirement", details.sound_microphone_requirement ?? firstValue(service, ["equipment_notes"], ""), { placeholder: "Describe the sound or microphone requirement." })}${renderClownChoiceField("venue_suitability", "Venue Suitability", details.venue_suitability ?? firstValue(service, ["venue_requirements"], ""), { placeholder: "Describe the venue requirement." })}${renderClownChoiceField("transportation_policy", "Transportation Policy", details.transportation_policy ?? firstValue(service, ["transportation_policy"], ""), { placeholder: "Describe the transportation policy." })}<label><span class="field-label-text">Out-of-Area Charge</span><span class="input-with-unit currency-input"><span>PHP</span><input type="number" name="clown_out_of_area_charge" min="0" step="0.01" value="${esc(details.out_of_area_charge ?? "")}"></span></label><label><span class="field-label-text">Overtime Rate</span><span class="input-with-unit currency-input"><span>PHP</span><input type="number" name="clown_overtime_rate" min="0" step="0.01" value="${esc(details.overtime_rate ?? firstValue(service, ["overtime_rate"], ""))}"><span>per hour</span></span></label></div></section>${renderClownEventAvailability()}<section class="service-form-subsection clown-reference-settings">${renderServiceSectionHeading("upload_file", "Customer Notes and Reference", "The customer preparation information for this category is always optional.", "", "h5")}<div class="host-switch-card clown-reference-info-card"><span class="material-symbols-rounded" aria-hidden="true">upload_file</span><span class="host-switch-copy"><strong>Optional customer preparation details</strong><small>Customers may optionally send performance instructions, an inspiration image, both, or neither.</small></span></div></section></fieldset>`;
+  return `<fieldset class="management-form-section service-category-panel clown-fields service-category-fieldset" data-service-category-section data-service-category="Clown / Magician" data-clown-schema="${esc(JSON.stringify(schema))}" hidden disabled>${renderServiceSectionHeading("theater_comedy", "Clown / Magician Details", "Configure the performance setup and optional customer preparation notes.")}<section class="service-form-subsection">${renderServiceSectionHeading("theater_comedy", "Performance Details", "Set the included performance, audience, venue, equipment, and travel details.", "", "h5")}<div class="management-form-grid host-detail-grid clown-detail-grid">${renderClownChoiceField("base_duration_hours", "Base Performance Duration", duration, { type: "number", unit: "hours", placeholder: "Example: 1.5" })}${renderClownChoiceField("performers_included", "Performers Included", performers, { type: "number", unit: "people", placeholder: "Example: 2" })}${renderClownChoiceField("main_performer_type", "Main Performer Type", details.main_performer_type || "", { placeholder: "Describe the performer type." })}${renderClownChoiceField("recommended_audience", "Recommended Audience", details.recommended_audience || "", { placeholder: "Describe the recommended audience." })}${renderClownChoiceField("minimum_performance_space", "Minimum Performance Space", details.minimum_performance_space ?? firstValue(service, ["location_limit"], ""), { placeholder: "Describe the minimum performance area." })}${renderClownChoiceField("sound_microphone_requirement", "Sound / Microphone Requirement", details.sound_microphone_requirement ?? firstValue(service, ["equipment_notes"], ""), { placeholder: "Describe the sound or microphone requirement." })}${renderClownChoiceField("venue_suitability", "Venue Suitability", details.venue_suitability ?? firstValue(service, ["venue_requirements"], ""), { placeholder: "Describe the venue requirement." })}${renderClownChoiceField("transportation_policy", "Transportation Policy", details.transportation_policy ?? firstValue(service, ["transportation_policy"], ""), { placeholder: "Describe the transportation policy." })}<label><span class="field-label-text">Out-of-Area Charge</span><span class="input-with-unit currency-input"><span>PHP</span><input type="number" name="clown_out_of_area_charge" min="0" step="0.01" value="${esc(details.out_of_area_charge ?? "")}"></span></label><label><span class="field-label-text">Overtime Rate</span><span class="input-with-unit currency-input"><span>PHP</span><input type="number" name="clown_overtime_rate" min="0" step="0.01" value="${esc(details.overtime_rate ?? firstValue(service, ["overtime_rate"], ""))}"><span>per hour</span></span></label></div></section><section class="service-form-subsection clown-reference-settings">${renderServiceSectionHeading("upload_file", "Customer Notes and Reference", "The customer preparation information for this category is always optional.", "", "h5")}<div class="host-switch-card clown-reference-info-card"><span class="material-symbols-rounded" aria-hidden="true">upload_file</span><span class="host-switch-copy"><strong>Optional customer preparation details</strong><small>Customers may optionally send performance instructions, an inspiration image, both, or neither.</small></span></div></section></fieldset>`;
 }
 
 function clownFormValue(formData, name) {
@@ -1337,6 +1393,7 @@ function openServiceForm(service = null) {
           <label class="switch-field"><input type="checkbox" name="ai_builder_enabled" ${isEnabledFlag(firstValue(service, ["ai_builder_enabled"], 0)) ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Allow AI Builder Recommendation</span></label>
         </div>
       </section>
+      ${renderServiceEventAvailability(service)}
       ${renderPhotographyDetailsForm(service || {})}
       <fieldset class="management-form-section service-category-panel catering-fields service-category-fieldset" data-service-category-section data-service-category="Catering" hidden disabled>
         ${renderServiceSectionHeading("room_service", "Catering Details", "Configure guest capacity, inclusions, serving styles, and menu dishes.")}
@@ -1389,6 +1446,7 @@ function openServiceForm(service = null) {
   const serviceCategoryInput = $("#serviceCategoryInput");
   syncServiceCategorySections(serviceForm);
   syncServiceImageSection(serviceForm);
+  syncServiceEventAvailability(serviceForm);
   serviceCategoryInput?.addEventListener("change", () => {
     syncServiceCategorySections(serviceForm);
     syncServiceImageSection(serviceForm);
@@ -1462,6 +1520,10 @@ function openServiceForm(service = null) {
     if (event.target.closest(".dish-category-rule-custom-name")) refreshDishCategoryOptions(event.currentTarget);
   });
   $("#serviceForm")?.addEventListener("change", event => {
+    if (event.target.matches("[data-service-all-events], [name=\"service_event_type\"]")) {
+      syncServiceEventAvailability(event.currentTarget);
+      return;
+    }
     const cateringInclusion = event.target.closest(".catering-inclusion-check");
     if (cateringInclusion) {
       applyCateringInclusionExclusion(cateringInclusion);
@@ -1869,6 +1931,19 @@ async function saveService(event, id = "") {
   const data = new FormData(form);
   data.set("is_customizable", form.elements.is_customizable?.checked ? "1" : "0");
   data.set("ai_builder_enabled", form.elements.ai_builder_enabled?.checked ? "1" : "0");
+  const allEvents = Boolean(form.querySelector("[data-service-all-events]")?.checked);
+  const eventTypes = [...form.querySelectorAll('[name="service_event_type"]:checked')].map(input => input.value);
+  data.set("applies_to_all_events", allEvents ? "1" : "0");
+  data.set("event_types", JSON.stringify(allEvents ? [] : eventTypes));
+  if (!allEvents && !eventTypes.length) {
+    const message = "Select at least one event type or make this Service available for all events.";
+    const inlineError = form.querySelector("[data-service-event-error]");
+    if (inlineError) { inlineError.textContent = message; inlineError.hidden = false; }
+    showFormError(message);
+    form.querySelector("[data-service-event-availability]")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    showToast(message, "error");
+    return;
+  }
   if (appState.serviceRemoveImage) data.set("remove_image", "1");
   const isCatering = normalizeAdminServiceCategory(data.get("category")) === "Catering";
   const priceText = String(data.get("price") || "").trim();

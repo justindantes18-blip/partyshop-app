@@ -1,5 +1,18 @@
 // Operational DOM, toast, and modal infrastructure.
 
+const ADMIN_EVENT_TYPE_OPTIONS = Object.freeze([
+  "Birthday",
+  "Wedding",
+  "Debut",
+  "Christening / Baptism",
+  "Corporate",
+  "Graduation",
+  "Anniversary",
+  "Kids Party",
+  "Others"
+]);
+
+
 function $(selector, root = document) {
   return root.querySelector(selector);
 }
@@ -61,13 +74,12 @@ function showToast(message, type = "info") {
     clearTimeout(timer);
     timer = null;
     remaining = Math.max(0, remaining - (Date.now() - startedAt));
-    progress.style.animationPlayState = "paused";
+    progress.classList.add("is-paused");
   };
   const resume = () => {
     if (dismissed || timer) return;
     startedAt = Date.now();
-    progress.style.animationDuration = `${remaining}ms`;
-    progress.style.animationPlayState = "running";
+    progress.classList.remove("is-paused");
     timer = setTimeout(dismiss, remaining);
   };
   close.addEventListener("click", dismiss);
@@ -75,7 +87,6 @@ function showToast(message, type = "info") {
   toast.addEventListener("mouseleave", resume);
   toast.addEventListener("focusin", pause);
   toast.addEventListener("focusout", event => { if (!toast.contains(event.relatedTarget)) resume(); });
-  progress.style.animationDuration = `${duration}ms`;
   resume();
 }
 

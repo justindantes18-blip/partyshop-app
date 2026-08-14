@@ -12,6 +12,12 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  buildTrustedCollectionLedgerQuery,
+  loadTrustedCollectionSummary,
+  loadTrustedCollectionBuckets
+} = require("../../services/finance/trusted-collection-ledger");
+
 const adminTransactionCollectionRoutes = express.Router();
 
 adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBackOffice, async (req, res) => {
@@ -19,8 +25,6 @@ adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBa
     const now = new Date();
     const monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const monthLongLabels = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    const collectedStatuses = ["paid", "partial", "success", "completed"];
-    const excludedStatuses = ["pending", "unpaid", "failed", "cancelled", "canceled", "awaiting_payment", "refunded"];
     const clean = value => String(value || "").trim();
     const pad = value => String(value).padStart(2, "0");
     const parseDateRange = () => {
@@ -127,159 +131,41 @@ adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBa
         ? `${monthLabels[start.getMonth()]}${start.getMonth() === end.getMonth() ? "" : `-${monthLabels[end.getMonth()]}`} ${start.getFullYear()}`
         : `${monthLabels[start.getMonth()]} ${start.getFullYear()}-${monthLabels[end.getMonth()]} ${end.getFullYear()}`;
 
-    const baseRowsSql = `
-      SELECT *
-      FROM (
+    const trustedOptions = {
+      startBound,
+      endBound,
+      paymentType,
+      source,
+      status,
+      search
+    };
+    const {
+      sql: trustedLedgerSql,
+      params
+    } = buildTrustedCollectionLedgerQuery(trustedOptions);
+
+    const [transactionRows, categoryRows, trustedSummary] = await Promise.all([
+      loadTrustedCollectionBuckets({
+        bucket: "month",
+        ...trustedOptions
+      }),
+      dbQuery(
+        `
         SELECT
-          t.id,
-          t.receipt_no,
-          t.booking_id,
-          t.sales_order_id,
-          t.payment_type,
-          t.method,
-          t.payment_method,
-          t.status,
-          t.payment_status,
-          t.balance_after,
-          b.booking_code,
-          b.customer_name,
-          b.package_id,
-          b.package_name,
-          b.event_type,
-          COALESCE(t.paid_at, t.transaction_date, t.created_at) AS paid_date,
-          COALESCE(NULLIF(t.amount, 0), NULLIF(t.amount_paid, 0), 0) AS collected_amount,
-          CASE
-            WHEN t.sales_order_id IS NOT NULL THEN 'sales_order'
-            WHEN t.booking_id IS NOT NULL THEN 'booking'
-            ELSE 'manual'
-          END AS source,
-          CASE
-            WHEN t.sales_order_id IS NOT NULL THEN 'Sales Orders'
-            WHEN t.booking_id IS NOT NULL AND (
-              b.package_id IS NOT NULL
-              OR NULLIF(TRIM(COALESCE(b.package_name, '')), '') IS NOT NULL
-            ) THEN 'Packages'
-            WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('service', 'services') THEN 'Services'
-            WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('catering') THEN 'Catering'
-            WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('photography', 'photography & video', 'photography/video') THEN 'Photography & Video'
-            WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('host/emcee', 'host / emcee', 'host', 'emcee') THEN 'Host / Emcee'
-            WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('clown', 'magician', 'mascot', 'magic') THEN 'Clown / Magician'
-            WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('sound', 'sound operator', 'sounds operator', 'audio operator') THEN 'Sound Operator'
-            WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('light', 'light operator', 'lights operator', 'lighting operator') THEN 'Light Operator'
-            WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('styling & decoration', 'styling/decoration', 'styling and decoration') THEN 'Others'
-            WHEN t.booking_id IS NOT NULL THEN 'Bookings'
-            ELSE 'Others'
-          END AS category_label
-        FROM transactions t
-        LEFT JOIN bookings b ON t.booking_id = b.id
-        UNION ALL
-        SELECT
-          so.id,
-          so.receipt_code AS receipt_no,
-          NULL AS booking_id,
-          so.id AS sales_order_id,
-          'sales_order' AS payment_type,
-          '' AS method,
-          '' AS payment_method,
-          so.status,
-          so.payment_status,
-          0 AS balance_after,
-          so.order_code AS booking_code,
-          so.customer_name,
-          NULL AS package_id,
-          NULL AS package_name,
-          NULL AS event_type,
-          COALESCE(so.paid_at, so.created_at) AS paid_date,
-          COALESCE(NULLIF(so.amount_paid, 0), 0) AS collected_amount,
-          'sales_order' AS source,
-          'Sales Orders' AS category_label
-        FROM sales_orders so
-        WHERE NOT EXISTS (
-          SELECT 1
-          FROM transactions t2
-          WHERE t2.sales_order_id = so.id
-        )
-      ) x
-      WHERE x.paid_date IS NOT NULL
-        AND x.paid_date BETWEEN ? AND ?
-        AND (
-          LOWER(COALESCE(x.status, '')) IN (?)
-          OR LOWER(COALESCE(x.payment_status, '')) IN (?)
-        )
-        AND LOWER(COALESCE(x.status, '')) NOT IN (?)
-        AND LOWER(COALESCE(x.payment_status, '')) NOT IN (?)
-    `;
-    const baseParams = [startBound, endBound, collectedStatuses, collectedStatuses, excludedStatuses, excludedStatuses];
-    const filtersSql = [];
-    const filterParams = [];
-    if (paymentType) {
-      filtersSql.push("x.payment_type = ?");
-      filterParams.push(paymentType);
-    }
-    if (source) {
-      filtersSql.push("x.category_label = ?");
-      filterParams.push(source);
-    }
-    if (status) {
-      filtersSql.push("(x.status = ? OR x.payment_status = ?)");
-      filterParams.push(status, status);
-    }
-    if (search) {
-      filtersSql.push(`LOWER(CONCAT_WS(' ', x.receipt_no, x.booking_code, x.customer_name, x.payment_type, x.method, x.payment_method, x.source, x.category_label, x.status, x.payment_status)) LIKE ?`);
-      filterParams.push(`%${search}%`);
-    }
-    const whereSuffix = filtersSql.length ? ` AND ${filtersSql.join(" AND ")}` : "";
-    const params = [...baseParams, ...filterParams];
-
-    const transactionRows = await dbQuery(
-      `
-      SELECT
-        YEAR(paid_date) AS year_num,
-        MONTH(paid_date) AS month_num,
-        COALESCE(SUM(collected_amount), 0) AS total
-      FROM (${baseRowsSql}${whereSuffix}) filtered_rows
-      GROUP BY YEAR(paid_date), MONTH(paid_date)
-      ORDER BY month_num ASC
-      `,
-      params
-    );
-
-    const categoryRows = await dbQuery(
-      `
-      SELECT
-        COALESCE(NULLIF(TRIM(category_label), ''), 'Others') AS label,
-        COALESCE(SUM(collected_amount), 0) AS total
-      FROM (${baseRowsSql}${whereSuffix}) filtered_rows
-      GROUP BY COALESCE(NULLIF(TRIM(category_label), ''), 'Others')
-      ORDER BY total DESC, label ASC
-      `,
-      params
-    );
-
-    const kpiRows = await dbQuery(
-      `
-      SELECT
-        COUNT(*) AS total_transactions,
-        COALESCE(SUM(collected_amount), 0) AS selected_period_collections,
-        SUM(CASE
-          WHEN (
-            LOWER(COALESCE(payment_type, '')) = 'partial_payment'
-            OR LOWER(COALESCE(payment_status, '')) = 'partial'
-            OR LOWER(COALESCE(status, '')) = 'partial'
-          )
-          AND COALESCE(balance_after, 1) > 0
-          THEN 1 ELSE 0
-        END) AS partial_payments,
-        SUM(CASE WHEN LOWER(COALESCE(status, payment_status, payment_type, '')) IN ('paid', 'success', 'completed', 'full', 'full payment', 'full_payment') THEN 1 ELSE 0 END) AS full_payments
-      FROM (${baseRowsSql}${whereSuffix}) filtered_rows
-      `,
-      params
-    );
+          COALESCE(NULLIF(TRIM(category_label), ''), 'Others') AS label,
+          COALESCE(SUM(collected_amount), 0) AS total
+        FROM (${trustedLedgerSql}) filtered_rows
+        GROUP BY COALESCE(NULLIF(TRIM(category_label), ''), 'Others')
+        ORDER BY total DESC, label ASC
+        `,
+        params
+      ),
+      loadTrustedCollectionSummary(trustedOptions)
+    ]);
 
     const totals = new Map();
     (transactionRows || []).forEach(row => {
-      const rowYear = Number(row.year_num || 0);
-      const month = Number(row.month_num || 0);
+      const [rowYear, month] = String(row.bucket_key || "").split("-").map(Number);
       if (month < 1 || month > 12) return;
       const key = `${rowYear}-${month}`;
       totals.set(key, (totals.get(key) || 0) + Number(row.total || 0));
@@ -302,7 +188,12 @@ adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBa
       cursor.setMonth(cursor.getMonth() + 1);
     }
 
-    const kpis = kpiRows[0] || {};
+    const kpis = {
+      total_transactions: trustedSummary.total_transactions,
+      selected_period_collections: trustedSummary.total,
+      partial_payments: trustedSummary.partial_payments,
+      full_payments: trustedSummary.full_payments
+    };
     const currentMonthKey = `${now.getFullYear()}-${now.getMonth() + 1}`;
     const currentMonthCollections = Number(totals.get(currentMonthKey) || 0);
     const selectedPeriodCollections = Number(kpis.selected_period_collections || 0);

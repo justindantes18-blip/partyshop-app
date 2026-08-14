@@ -24,7 +24,7 @@ function renderSettings() {
         <div class="settings-section-head">
           <div>
             <h4>Appearance</h4>
-            <p>Choose the admin console theme used across the login page and dashboard.</p>
+            <p>Choose the management console theme used across the login page and dashboard.</p>
           </div>
         </div>
         <input type="hidden" id="settingsThemeInput" value="${esc(currentTheme)}">

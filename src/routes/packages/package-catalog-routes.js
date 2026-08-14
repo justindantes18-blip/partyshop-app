@@ -26,6 +26,10 @@ const {
   resolveTrustedPackageAvailability
 } = require("../../services/packages/package-availability");
 
+const {
+  packageEventTypesFromRow
+} = require("../../services/packages/package-event-compatibility");
+
 function createPackageCatalogRoutes({
   packageSetup,
   servicesSetup,
@@ -58,7 +62,8 @@ router.get("/packages", loadOptionalSessionUser, async (req, res) => {
   db.query(
     `SELECT
       p.*,
-      demand.booking_count
+      demand.booking_count,
+      suitable_events.event_types_text
      FROM packages p
      LEFT JOIN (
        SELECT
@@ -74,6 +79,11 @@ router.get("/packages", loadOptionalSessionUser, async (req, res) => {
          AND LOWER(b.status) IN ('confirmed', 'completed')
        GROUP BY p2.id
      ) demand ON p.id = demand.package_id
+     LEFT JOIN (
+       SELECT package_id, GROUP_CONCAT(event_type ORDER BY event_type SEPARATOR '|||') AS event_types_text
+       FROM package_event_types
+       GROUP BY package_id
+     ) suitable_events ON suitable_events.package_id = p.id
      WHERE (? = 1 OR p.status = 'active')
      ORDER BY p.id DESC`,
     [hasBackOfficeAccess ? 1 : 0],
@@ -277,6 +287,8 @@ router.get("/packages", loadOptionalSessionUser, async (req, res) => {
                       desc: pkg.description || "Custom event package",
                       description: pkg.description || "",
                       event_type: pkg.event_type || "",
+                      applies_to_all_events: Boolean(normalizeStrictDatabaseFlag(pkg.applies_to_all_events)),
+                      event_types: packageEventTypesFromRow(pkg),
                       price: Number(pkg.price || 0),
                       min_pax: pkg.min_pax || "",
                       max_pax: pkg.max_pax || "",

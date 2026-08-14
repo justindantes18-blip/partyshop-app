@@ -237,7 +237,7 @@ async function addSelectedProductToCart() {
       if (referenceFile) hostReferenceFiles.set(Number(item.id), referenceFile);
       else if (productDetailState.referenceCleared) hostReferenceFiles.delete(Number(item.id));
       const specialRequest = (document.querySelector("[data-host-notes]")?.value || "").slice(0, 1000).trim();
-      const structured = { service_id: Number(item.id), service_name: item.service_name || item.item_name, category: operatorConfig.category, duration_hours: duration, groups: [], supported_event_types: [], service_details: { ...details, operators_included: details.operators_included ?? item.personnel_count ?? null }, special_hosting_requests: "", special_performance_requests: "", special_sound_requests: operatorConfig.key === "sound_operator" ? specialRequest : "", special_lighting_requests: operatorConfig.key === "light_operator" ? specialRequest : "", custom_preference: "", customer_notes: specialRequest, reference_images: getServiceReferenceImagesForCart(referenceFile), additional_charge: 0 };
+      const structured = { service_id: Number(item.id), service_name: item.service_name || item.item_name, category: operatorConfig.category, duration_hours: duration, groups: [], service_details: { ...details, operators_included: details.operators_included ?? item.personnel_count ?? null }, special_hosting_requests: "", special_performance_requests: "", special_sound_requests: operatorConfig.key === "sound_operator" ? specialRequest : "", special_lighting_requests: operatorConfig.key === "light_operator" ? specialRequest : "", custom_preference: "", customer_notes: specialRequest, reference_images: getServiceReferenceImagesForCart(referenceFile), additional_charge: 0 };
       await addConfiguredStandaloneService(item, structured, 0, { referenceFile });
       return;
     }
@@ -289,10 +289,8 @@ async function addSelectedProductToCart() {
     const customChoice = isClown ? "" : document.querySelector(".host-custom-choice-field:not([hidden]) [data-host-custom-choice-input]")?.value.trim() || "";
     const specialRequest = (document.querySelector("[data-host-notes]")?.value || "").slice(0, 1000).trim();
     const customerNotes = [specialRequest, customChoice ? `Custom preference: ${customChoice}` : ""].filter(Boolean).join("\n");
-    const supportedEventGroup = isClown ? null : (item.option_groups || []).find(group => normalize(group.status) === "active" && normalize(group.group_name) === "supported event types");
-    const supportedEventTypes = isClown ? ["Birthday"] : (supportedEventGroup?.options || []).filter(option => normalize(option.status) === "active" && String(option.option_name || "").trim()).map(option => option.option_name);
     const category = isClown ? "Clown / Magician" : "Host / Emcee";
-    const structured = { service_id: Number(item.id), service_name: item.service_name || item.item_name, category, duration_hours: duration, groups: selectedGroups, supported_event_types: supportedEventTypes, service_details: { personnel_count: item.personnel_count ?? null, max_audience: item.max_audience ?? null }, special_hosting_requests: isClown ? "" : specialRequest, special_performance_requests: isClown ? specialRequest : "", custom_preference: customChoice, customer_notes: customerNotes, reference_images: getServiceReferenceImagesForCart(referenceFile), additional_charge: additionalCharge };
+    const structured = { service_id: Number(item.id), service_name: item.service_name || item.item_name, category, duration_hours: duration, groups: selectedGroups, service_details: { personnel_count: item.personnel_count ?? null, max_audience: item.max_audience ?? null }, special_hosting_requests: isClown ? "" : specialRequest, special_performance_requests: isClown ? specialRequest : "", custom_preference: customChoice, customer_notes: customerNotes, reference_images: getServiceReferenceImagesForCart(referenceFile), additional_charge: additionalCharge };
     await addConfiguredStandaloneService(item, structured, additionalCharge, { referenceFile });
     return;
   }
@@ -301,7 +299,7 @@ async function addSelectedProductToCart() {
     const category = normalizeServiceCategoryName(item.category || item.item_name || "Others");
     const configuredDuration = Number(item.min_coverage_hours || 0);
     const hasDurationConfiguration = category !== "Catering" && configuredDuration > 0;
-    const structured = { service_id: Number(item.id), service_name: item.service_name || item.item_name, category, ...(hasDurationConfiguration ? { duration_hours: configuredDuration } : {}), groups: [], supported_event_types: [], service_details: hasDurationConfiguration ? { duration: configuredDuration } : {}, customer_notes: "", reference_images: [], additional_charge: 0 };
+    const structured = { service_id: Number(item.id), service_name: item.service_name || item.item_name, category, ...(hasDurationConfiguration ? { duration_hours: configuredDuration } : {}), groups: [], service_details: hasDurationConfiguration ? { duration: configuredDuration } : {}, customer_notes: "", reference_images: [], additional_charge: 0 };
     await addToCart({ id: `service-${item.id}`, name: item.item_name, base_name: item.item_name, price: Number(item.price || 0), qty: 1, stock_limit: 1, type: "service", item_type: "event_service", service_id: Number(item.id), category, host_selection: structured, image: item.image || "", price_unit: item.price_unit || "per service", description: item.description || "" });
     closeProductDetailModal();
     openCartPanel();
@@ -358,7 +356,7 @@ async function addSelectedProductToCart() {
 
   closeProductDetailModal();
   openCartPanel();
-  if (currentUser !== "customer") {
+  if (!getLoggedInCustomer()) {
     showToast("info", "Log in when you are ready to checkout.");
   }
 }
@@ -790,7 +788,7 @@ async function updateCartUI({ stockAlreadyRefreshed = false } = {}) {
       ch.textContent = lineCount ? `(${lineCount} ${lineCount === 1 ? "item" : "items"})` : "";
     }
   }
-  const authenticatedCart = document.getElementById("view-customer")?.classList.contains("active") || currentUser === "customer";
+  const authenticatedCart = document.getElementById("view-customer")?.classList.contains("active") || Boolean(getLoggedInCustomer());
   document.getElementById('cart-title-label')?.replaceChildren(document.createTextNode(authenticatedCart ? "Cart" : labels.title));
   document.getElementById('cart-checkout-label')?.replaceChildren(document.createTextNode(authenticatedCart ? "Continue to Checkout" : labels.checkout));
 
@@ -869,7 +867,7 @@ async function updateCartUI({ stockAlreadyRefreshed = false } = {}) {
         </div>
         <div class="cart-item-actions">
           ${isEventService ? "" : `<div class="qty-ctrl">
-          <button type="button" class="qty-btn" onclick="changeQty('${c.id}',-1)" aria-label="Decrease quantity"><span class="material-symbols-rounded">remove</span></button>
+          <button type="button" class="qty-btn" data-csp-click="changeQty" data-csp-arg-0="${c.id}" data-csp-arg-0-kind="string" data-csp-arg-1="-1" data-csp-arg-1-kind="number" aria-label="Decrease quantity"><span class="material-symbols-rounded">remove</span></button>
 
           <input
             type="number"
@@ -881,10 +879,10 @@ async function updateCartUI({ stockAlreadyRefreshed = false } = {}) {
             aria-label="Quantity for ${escHtml(c.name)}"
           >
 
-          <button type="button" class="qty-btn" onclick="changeQty('${c.id}',1)" aria-label="Increase quantity"><span class="material-symbols-rounded">add</span></button>
+          <button type="button" class="qty-btn" data-csp-click="changeQty" data-csp-arg-0="${c.id}" data-csp-arg-0-kind="string" data-csp-arg-1="1" data-csp-arg-1-kind="number" aria-label="Increase quantity"><span class="material-symbols-rounded">add</span></button>
         </div>`}
           ${hasEditableOptions ? `<button type="button" class="cart-edit js-summary-edit-item" data-cart-id="${escHtml(c.id)}">${getCartEditActionLabel(c)}</button>` : ""}
-          <button type="button" class="cart-remove" onclick="removeFromCart('${c.id}')" aria-label="Remove ${escHtml(c.name)} from cart">
+          <button type="button" class="cart-remove" data-csp-click="removeFromCart" data-csp-arg-0="${c.id}" data-csp-arg-0-kind="string" aria-label="Remove ${escHtml(c.name)} from cart">
             <span class="material-symbols-rounded">close</span>
           </button>
         </div>

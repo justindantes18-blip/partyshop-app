@@ -138,7 +138,8 @@ function createCheckoutAttemptService({
             connection,
             `UPDATE checkout_attempts
              SET status = 'processing',
-                 last_error = NULL
+                 last_error = NULL,
+                 updated_at = NOW()
              WHERE id = ?`,
             [attempt.id]
           );
@@ -193,6 +194,7 @@ function createCheckoutAttemptService({
             `${key} = ?`
         )
         .join(", ") +
+      `, updated_at = NOW()` +
       ` WHERE id = ?`;
 
     const values =

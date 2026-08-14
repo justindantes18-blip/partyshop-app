@@ -38,6 +38,16 @@ const {
 } = require("../../services/admin/admin-activity");
 
 const {
+  normalizePackageEventSelection
+} = require("../../services/packages/package-event-compatibility");
+
+const {
+  SERVICE_EVENT_TYPE_LABELS,
+  attachServiceEventTypes,
+  serviceSupportsEvent
+} = require("../../services/services/service-event-compatibility");
+
+const {
   DEBUG
 } = require("../../utils/shared/logger");
 
@@ -48,6 +58,35 @@ function createPackageWriteRoutes({
   packageDiagnostics
 }) {
   const router = express.Router();
+
+  async function validateIncludedServiceEventCoverage(connection, services, appliesToAllEvents, eventTypes) {
+    const includedIds = [...new Set((services || [])
+      .filter(service => service.is_included !== false && String(service.is_included ?? "1") !== "0")
+      .map(service => Number(service.service_id || 0))
+      .filter(Boolean))];
+    if (!includedIds.length) return;
+    const serviceRows = await transactionQuery(
+      connection,
+      `SELECT id, service_name, category, applies_to_all_events
+       FROM services
+       WHERE id IN (?)`,
+      [includedIds]
+    );
+    const servicesWithEvents = await attachServiceEventTypes(
+      serviceRows,
+      (sql, params) => transactionQuery(connection, sql, params)
+    );
+    const supportedPackageEvents = appliesToAllEvents ? SERVICE_EVENT_TYPE_LABELS : eventTypes;
+    for (const service of servicesWithEvents) {
+      const unsupportedEvent = supportedPackageEvents.find(eventType => !serviceSupportsEvent(service, eventType));
+      if (unsupportedEvent) {
+        throw Object.assign(
+          new Error(`This Package cannot support ${unsupportedEvent} because ${service.service_name} is not available for ${unsupportedEvent} events.`),
+          { statusCode: 400 }
+        );
+      }
+    }
+  }
 
   async function auditExistingPackageMappings(connection, packageId) {
   const [services, inventoryItems] = await Promise.all([
@@ -91,7 +130,9 @@ async function savePackageTransaction(connection, payload) {
     packagePrice,
     cleanStatus,
     image,
-    event_type,
+    appliesToAllEvents,
+    eventTypes,
+    legacyEventType,
     minPax,
     maxPax,
     is_customizable,
@@ -105,6 +146,7 @@ async function savePackageTransaction(connection, payload) {
   let oldImagePaths = [];
   const validatedItems = await validatePackageInventoryRelations(connection, items);
   const validatedServices = await validatePackageCateringRelations(connection, services, packageId);
+  await validateIncludedServiceEventCoverage(connection, validatedServices, appliesToAllEvents, eventTypes);
 
   if (isEdit) {
     const existing = await transactionQuery(connection, `SELECT image FROM packages WHERE id = ? FOR UPDATE`, [packageId]);
@@ -117,22 +159,26 @@ async function savePackageTransaction(connection, payload) {
     await transactionQuery(connection, `DELETE FROM package_service_serving_styles WHERE package_id = ?`, [packageId]);
     await transactionQuery(connection, `DELETE FROM package_items WHERE package_id = ?`, [packageId]);
     await transactionQuery(connection, `DELETE FROM package_services WHERE package_id = ?`, [packageId]);
+    await transactionQuery(connection, `DELETE FROM package_event_types WHERE package_id = ?`, [packageId]);
     if (imagePaths) await transactionQuery(connection, `DELETE FROM package_images WHERE package_id = ?`, [packageId]);
     await transactionQuery(
       connection,
-      `UPDATE packages SET name = ?, description = ?, price = ?, image = ?, event_type = ?, min_pax = ?, max_pax = ?, status = ?, is_customizable = ?, ai_builder_enabled = ? WHERE id = ?`,
-      [name, description || null, packagePrice, savedImage, event_type || null, minPax, maxPax, cleanStatus, normalizeStrictDatabaseFlag(is_customizable), normalizeStrictDatabaseFlag(ai_builder_enabled), packageId]
+      `UPDATE packages SET name = ?, description = ?, price = ?, image = ?, event_type = ?, applies_to_all_events = ?, min_pax = ?, max_pax = ?, status = ?, is_customizable = ?, ai_builder_enabled = ? WHERE id = ?`,
+      [name, description || null, packagePrice, savedImage, legacyEventType, appliesToAllEvents ? 1 : 0, minPax, maxPax, cleanStatus, normalizeStrictDatabaseFlag(is_customizable), normalizeStrictDatabaseFlag(ai_builder_enabled), packageId]
     );
   } else {
     const result = await transactionQuery(
       connection,
-      `INSERT INTO packages (name, description, price, status, image, event_type, min_pax, max_pax, is_customizable, is_featured, ai_builder_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [name, description || null, packagePrice, cleanStatus, image, event_type || null, minPax, maxPax, normalizeStrictDatabaseFlag(is_customizable), 0, normalizeStrictDatabaseFlag(ai_builder_enabled)]
+      `INSERT INTO packages (name, description, price, status, image, event_type, applies_to_all_events, min_pax, max_pax, is_customizable, is_featured, ai_builder_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [name, description || null, packagePrice, cleanStatus, image, legacyEventType, appliesToAllEvents ? 1 : 0, minPax, maxPax, normalizeStrictDatabaseFlag(is_customizable), 0, normalizeStrictDatabaseFlag(ai_builder_enabled)]
     );
     payload.id = result.insertId;
   }
 
   const savedPackageId = Number(payload.id);
+  if (!appliesToAllEvents && eventTypes.length) {
+    await transactionQuery(connection, `INSERT INTO package_event_types (package_id, event_type) VALUES ?`, [eventTypes.map(eventType => [savedPackageId, eventType])]);
+  }
   const itemValues = validatedItems.map(item => [
     savedPackageId, Number(item.inventory_id), Number(item.qty_needed || item.qty),
     item.is_included === false || String(item.is_included) === "0" ? 0 : 1,
@@ -195,10 +241,11 @@ router.post("/packages", requireBackOffice, secureImageUploadFields([
     if (cateringSetup.error) {
     throw cateringSetup.error;
     }
-    const { name, description, price, event_type, min_pax, max_pax, status, is_customizable, ai_builder_enabled } = req.body;
+    const { name, description, price, min_pax, max_pax, status, is_customizable, ai_builder_enabled } = req.body;
     const actor = getBackOfficeActor(req);
     const items = parsePackagePayloadArray(req.body.items, "package items");
     const services = parsePackagePayloadArray(req.body.services, "package services");
+    const eventSelection = normalizePackageEventSelection({ appliesToAllEvents: req.body.applies_to_all_events, eventTypes: req.body.event_types, legacyEventType: req.body.event_type });
     if (!name || price === undefined) throw Object.assign(new Error("Package name and price are required"), { statusCode: 400 });
     if (!items.length && !services.length) throw Object.assign(new Error("Add at least one included inventory item or included service"), { statusCode: 400 });
     const packagePrice = Number(price);
@@ -209,9 +256,9 @@ router.post("/packages", requireBackOffice, secureImageUploadFields([
     const imagePaths = uploadedPaths;
     const image = imagePaths[0] || null;
     const cleanStatus = ["active", "inactive", "archived"].includes(String(status || "").toLowerCase()) ? String(status).toLowerCase() : "active";
-    const result = await withDbTransaction(connection => savePackageTransaction(connection, { name, description, packagePrice, cleanStatus, image, event_type, minPax, maxPax, is_customizable, ai_builder_enabled, items, services, imagePaths }));
+    const result = await withDbTransaction(connection => savePackageTransaction(connection, { name, description, packagePrice, cleanStatus, image, ...eventSelection, minPax, maxPax, is_customizable, ai_builder_enabled, items, services, imagePaths }));
     logAdminActivity({ admin_id: actor.id, admin_name: actor.name, action_type: "add", module: "package", target_id: result.packageId, target_name: name, details: "Created package " + name });
-    return res.json({ message: "Package added successfully", packageId: result.packageId, image, images: imagePaths });
+    return res.json({ message: "Package added successfully", packageId: result.packageId, image, images: imagePaths, applies_to_all_events: eventSelection.appliesToAllEvents, event_types: eventSelection.eventTypes });
   } catch (error) {
     cleanupFailedUploads();
     const schemaUnavailable = error.code === "SCHEMA_NOT_READY";
@@ -247,10 +294,11 @@ router.put("/packages/:id", requireBackOffice, secureImageUploadFields([
     throw cateringSetup.error;
     }
     const { id } = req.params;
-    const { name, description, price, event_type, min_pax, max_pax, status, is_customizable, ai_builder_enabled, remove_image, existing_images } = req.body;
+    const { name, description, price, min_pax, max_pax, status, is_customizable, ai_builder_enabled, remove_image, existing_images } = req.body;
     const actor = getBackOfficeActor(req);
     const items = parsePackagePayloadArray(req.body.items, "package items");
     const services = parsePackagePayloadArray(req.body.services, "package services");
+    const eventSelection = normalizePackageEventSelection({ appliesToAllEvents: req.body.applies_to_all_events, eventTypes: req.body.event_types, legacyEventType: req.body.event_type });
     if (!name || price === undefined || (!items.length && !services.length)) throw Object.assign(new Error("Name, price, and at least one included item or service are required"), { statusCode: 400 });
     let keptExistingImages = [];
     if (existing_images !== undefined) keptExistingImages = parsePackagePayloadArray(existing_images, "existing package images").filter(pathName => typeof pathName === "string" && pathName.trim()).map(pathName => pathName.trim());
@@ -263,10 +311,10 @@ router.put("/packages/:id", requireBackOffice, secureImageUploadFields([
     const finalImagePaths = shouldSyncImages ? (remove_image === "1" ? [] : [...keptExistingImages, ...uploadedPaths]) : null;
     const image = shouldSyncImages ? (finalImagePaths[0] || null) : undefined;
     const cleanStatus = ["active", "inactive", "archived"].includes(String(status || "").toLowerCase()) ? String(status).toLowerCase() : "active";
-    const result = await withDbTransaction(connection => savePackageTransaction(connection, { id, name, description, packagePrice, cleanStatus, image, event_type, minPax, maxPax, is_customizable, ai_builder_enabled, items, services, imagePaths: finalImagePaths, isEdit: true }));
+    const result = await withDbTransaction(connection => savePackageTransaction(connection, { id, name, description, packagePrice, cleanStatus, image, ...eventSelection, minPax, maxPax, is_customizable, ai_builder_enabled, items, services, imagePaths: finalImagePaths, isEdit: true }));
     if (result.oldImagePaths.length) result.oldImagePaths.filter(pathName => !finalImagePaths?.includes(pathName)).forEach(safeDeleteUploadFile);
     logAdminActivity({ admin_id: actor.id, admin_name: actor.name, action_type: "edit", module: "package", target_id: id, target_name: name, details: "Updated package " + name });
-    return res.json({ message: "Package updated successfully", image: image === undefined ? null : image, images: finalImagePaths || [] });
+    return res.json({ message: "Package updated successfully", image: image === undefined ? null : image, images: finalImagePaths || [], applies_to_all_events: eventSelection.appliesToAllEvents, event_types: eventSelection.eventTypes });
   } catch (error) {
     cleanupFailedUploads();
     const schemaUnavailable = error.code === "SCHEMA_NOT_READY";

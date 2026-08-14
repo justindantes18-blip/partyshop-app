@@ -16,8 +16,6 @@ const {
 );
 
 const {
-  verifyStaffScanPin,
-  normalizeStaffActorName,
   createQrActionError,
   createBookingQrToken
 } = require(
@@ -252,12 +250,6 @@ const {
 const {
   withDbTransaction
 } = require("./src/database/transaction");
-
-const {
-  createAutomaticBookingCompletion
-} = require(
-  "./src/services/booking/booking-completion"
-);
 
 const {
   saveBookingServiceSelections
@@ -687,6 +679,18 @@ const {
 );
 
 const {
+  createAiWorkspaceRoutes
+} = require(
+  "./src/routes/ai/workspace/ai-workspace-routes"
+);
+
+const {
+  createWorkspaceService
+} = require(
+  "./src/services/ai/workspace/workspace-service"
+);
+
+const {
   createAiPackageBuilderPlanRoutes
 } = require(
   "./src/routes/ai/package-builder/ai-package-builder-plan-routes"
@@ -696,6 +700,12 @@ const {
   createAiPackageBuilderConfigureRoutes
 } = require(
   "./src/routes/ai/package-builder/ai-package-builder-configure-routes"
+);
+
+const {
+  createAiPackageBuilderConfigurationCompositionRoutes
+} = require(
+  "./src/routes/ai/package-builder/ai-package-builder-configuration-composition-routes"
 );
 
 const {
@@ -750,6 +760,12 @@ const {
   bookingVerificationRoutes
 } = require(
   "./src/routes/booking/booking-verification-routes"
+);
+
+const {
+  createBookingFulfillmentRoutes
+} = require(
+  "./src/routes/booking/booking-fulfillment-routes"
 );
 
 const {
@@ -1059,18 +1075,46 @@ let checkoutGroupStorageError = null;
 let checkoutAttemptStorageError = null;
 let paymongoWebhookStorageError = null;
 
-const checkoutStorageReady = verifyRequiredSchemaStructures({
-  checkout_attempts: ["attempt_key", "customer_id", "checkout_mode", "request_hash", "status"],
-  checkout_groups: ["checkout_code", "customer_id", "booking_id", "sales_order_id", "payment_required_now", "payment_status"],
-  paymongo_webhook_events: ["event_key", "event_type", "status", "processed_at"],
-  bookings: ["checkout_group_id"],
-  sales_orders: ["checkout_group_id"]
-}, "Checkout storage").catch((err) => {
-  logServerError("verify checkout storage", err);
-  checkoutGroupStorageError = err;
-  checkoutAttemptStorageError = err;
-  paymongoWebhookStorageError = err;
-});
+const checkoutStorageReady =
+  verifyRequiredSchemaStructures({
+    checkout_attempts: [
+      "attempt_key",
+      "customer_id",
+      "checkout_mode",
+      "request_hash",
+      "status"
+    ],
+
+    checkout_groups: [
+      "checkout_code",
+      "customer_id",
+      "booking_id",
+      "sales_order_id",
+      "payment_required_now",
+      "payment_status"
+    ],
+
+    paymongo_webhook_events: [
+      "event_key",
+      "event_type",
+      "status",
+      "processed_at"
+    ],
+
+    business_code_sequences: [
+      "code_type",
+      "code_year",
+      "last_number"
+    ],
+
+    bookings: [
+      "checkout_group_id"
+    ],
+
+    sales_orders: [
+      "checkout_group_id"
+    ]
+  }, "Checkout storage")
 
 const checkoutGroupStorageReady = checkoutStorageReady;
 const checkoutAttemptStorageReady = checkoutStorageReady;
@@ -1112,9 +1156,11 @@ const {
   aiChatLimiter,
   aiBudgetEstimateLimiter,
   aiPackageBuilderLimiter,
+  aiPackageAvailabilityLimiter,
   aiPackageModificationLimiter,
   aiPackageConfigurationLimiter,
-  aiBusinessInsightsLimiter
+  aiBusinessInsightsLimiter,
+  aiWorkspaceLimiter
 } = createAiRateLimiters();
 
 function trimAiText(value, maxLength, fallback = "") {
@@ -1185,9 +1231,7 @@ app.use("/api", shopSettingsRoutes);
 
 app.use("/api", adminDashboardRoutes);
 
-const runAutomaticBookingCompletion = createAutomaticBookingCompletion({logAdminActivity});
-
-const bookingRoutes =createBookingRoutes({runAutomaticBookingCompletion});
+const bookingRoutes = createBookingRoutes();
 
 app.use("/api", bookingRoutes);
 
@@ -1225,7 +1269,7 @@ async function deductBookingSaleProducts(bookingId, bookingCode = "") {
     return results;
   });
   for (const movement of movements) {
-    await logInventoryMovement({ inventory_id: movement.inventory_id, movement_type: "sold", quantity: movement.quantity, stock_before: movement.before, stock_after: movement.after, reference_type: "booking", reference_id: bookingId, notes: `Included product consumed by booking ${bookingCode || bookingId}` });
+    await logInventoryMovement({ inventory_id: movement.inventory_id, movement_type: "stock_out", quantity: movement.quantity, stock_before: movement.before, stock_after: movement.after, reference_type: "booking", reference_id: bookingId, notes: `Included product consumed by booking ${bookingCode || bookingId}` });
   }
 }
 
@@ -1349,10 +1393,15 @@ app.use("/api", bookingDateRoutes);
 
 app.use("/api", bookingVerificationRoutes);
 
+const bookingFulfillmentRoutes =
+  createBookingFulfillmentRoutes({
+    logAdminActivity
+  });
+
+app.use("/api", bookingFulfillmentRoutes);
+
 const bookingDeliveryRoutes =
   createBookingDeliveryRoutes({
-    normalizeStaffActorName,
-    verifyStaffScanPin,
     createQrActionError,
     logInventoryMovement,
     logAdminActivity
@@ -1362,8 +1411,6 @@ app.use("/api", bookingDeliveryRoutes);
 
 const bookingManualPaymentRoutes =
   createBookingManualPaymentRoutes({
-    normalizeStaffActorName,
-    verifyStaffScanPin,
     createQrActionError,
     logAdminActivity
   });
@@ -1372,8 +1419,6 @@ app.use("/api",bookingManualPaymentRoutes);
 
 const bookingReturnRoutes =
   createBookingReturnRoutes({
-    normalizeStaffActorName,
-    verifyStaffScanPin,
     createQrActionError,
     logInventoryMovement,
     logAdminActivity
@@ -1771,6 +1816,7 @@ const {
 
 const {
   sanitizeBusinessInsightRisksForAi,
+  buildTrustedBusinessDataset,
   generateAiBusinessInsights
 } = createBusinessInsightAi({
   aiEnabled: AI_ENABLED,
@@ -1791,6 +1837,7 @@ const {
   parseBusinessSnapshotJson
 } = createBusinessInsightSnapshots({
   sanitizeBusinessInsightRisksForAi,
+  buildTrustedBusinessDataset,
   businessInsightsModel:
     OPENAI_BUSINESS_INSIGHTS_MODEL
 });
@@ -1819,6 +1866,21 @@ const adminBusinessInsightSnapshotRoutes =
   createAdminBusinessInsightSnapshotRoutes({
     formatBusinessSnapshotDateOnly,
     parseBusinessSnapshotJson
+  });
+
+const {
+  answerWorkspaceQuestion
+} = createWorkspaceService({
+  callOpenAI,
+  extractJsonObjectFromText,
+  workspaceModel: OPENAI_WORKSPACE_MODEL
+});
+
+const aiWorkspaceRoutes =
+  createAiWorkspaceRoutes({
+    aiEnabled: AI_ENABLED,
+    aiWorkspaceLimiter,
+    answerWorkspaceQuestion
   });
 
 const {
@@ -1857,7 +1919,13 @@ const {
   purgeAiBuilderSessionPlans,
   storeAiBuilderSessionPlan,
   buildAiBuilderResponseData,
-  safeAiConfigurationError
+  buildAiBuilderRecommendedResponseData,
+  safeAiConfigurationError,
+  normalizeAiBuilderAvailabilityRequest,
+  buildAiBuilderRequirementAvailability,
+  buildTrustedRequestedFallbackSelection,
+  getTrustedAiBuilderComponentAlternatives,
+  resolveTrustedAiBuilderCandidateChanges
 } = createAiPackageBuilderCore({
   aiEnabled: AI_ENABLED,
   callOpenAI,
@@ -1891,6 +1959,8 @@ app.use("/api", adminBusinessInsightUsageRoutes);
 
 app.use("/api", adminBusinessInsightSnapshotRoutes);
 
+app.use("/api", aiWorkspaceRoutes);
+
 const {
   loadAiBuilderConfigurationManifest,
   getAiBuilderSessionConfiguration,
@@ -1908,20 +1978,26 @@ const {
 const aiPackageBuilderPlanRoutes =
   createAiPackageBuilderPlanRoutes({
     aiPackageBuilderLimiter,
+    aiPackageAvailabilityLimiter,
     aiPackageModificationLimiter,
     AI_BUILDER_PLAN_TTL_MS,
     isPlainObject,
     cleanAiBuilderText,
     hasMeaningfulAiBuilderText,
     normalizeAiBuilderRequest,
+    normalizeAiBuilderAvailabilityRequest,
     loadAiBuilderCandidates,
+    buildAiBuilderRequirementAvailability,
+    buildTrustedRequestedFallbackSelection,
+    resolveTrustedAiBuilderCandidateChanges,
     generateAiBuilderStage,
+    validateAiBuilderPlanSelection,
     buildTrustedAiBuilderPlan,
     compactAiBuilderSelection,
     calculateAiBuilderAdjustments,
     purgeAiBuilderSessionPlans,
     storeAiBuilderSessionPlan,
-    buildAiBuilderResponseData,
+    buildAiBuilderRecommendedResponseData,
     interpretAiBuilderModification
   });
 
@@ -1932,6 +2008,24 @@ const aiPackageBuilderConfigureRoutes =
     isPlainObject,
     purgeAiBuilderSessionPlans,
     loadAiBuilderConfigurationManifest,
+    safeAiConfigurationError
+  });
+
+const aiPackageBuilderConfigurationCompositionRoutes =
+  createAiPackageBuilderConfigurationCompositionRoutes({
+    aiPackageConfigurationLimiter,
+    AI_BUILDER_PLAN_TTL_MS,
+    isPlainObject,
+    purgeAiBuilderSessionPlans,
+    getAiBuilderSessionConfiguration,
+    loadAiBuilderCandidates,
+    getTrustedAiBuilderComponentAlternatives,
+    buildTrustedRequestedFallbackSelection,
+    validateAiBuilderPlanSelection,
+    buildTrustedAiBuilderPlan,
+    compactAiBuilderSelection,
+    loadAiBuilderConfigurationManifest,
+    validateTrustedAiConfiguration,
     safeAiConfigurationError
   });
 
@@ -1964,6 +2058,8 @@ const aiPackageBuilderConfigureRoutes =
 app.use("/api", aiPackageBuilderPlanRoutes);
 
 app.use("/api", aiPackageBuilderConfigureRoutes);
+
+app.use("/api", aiPackageBuilderConfigurationCompositionRoutes);
 
 app.use("/api", aiPackageBuilderConfigurationSaveRoutes);
 
@@ -2004,7 +2100,21 @@ async function deriveTrustedAiCheckoutPayload(req, body) {
     configuredTotal += Number(variant?.price_adjustment || 0) * quantity;
     if (["rental", "shop_item", "package_item_addon"].includes(component.kind)) {
       const itemType = component.kind === "rental" ? "for_rent" : component.kind === "shop_item" ? "for_sale" : String(config.item_type || "for_rent").toLowerCase();
-      const line = { inventory_id: Number(component.id), variant_id: variantId, qty: quantity, item_name: component.name, item_type: itemType, customization_message: saved.customizationMessage || "" };
+      const line = {
+        inventory_id: Number(component.id),
+        variant_id: variantId,
+        qty: quantity,
+        item_name: component.name,
+        item_type: itemType,
+        customization_message: saved.customizationMessage || "",
+        requested_quantity: Number(config.requested_quantity || quantity),
+        billing_quantity: Number(config.billing_quantity || quantity),
+        coverage_quantity: Number(config.coverage_quantity || quantity),
+        billing_unit_label: String(config.billing_unit_label || "items"),
+        price_unit: String(config.price_unit || "per item"),
+        pieces_per_pack: Number(config.pieces_per_pack || 0) || null,
+        capacity_per_set: Number(config.capacity_per_set || 0) || null
+      };
       if (itemType === "for_sale") salesItems.push(line); else { bookingItems.push(line); if (!packageId) bookingSummaryNames.push(component.name); }
       continue;
     }

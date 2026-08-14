@@ -12,14 +12,14 @@ async function doForgotPassword() {
   const err = document.getElementById('forgot-email-error');
   const genericMessage = 'If an account exists for that email, a password reset link has been sent.';
   if (err) {
-    err.style.display = 'none';
+    err.hidden = true;
     err.textContent = '';
   }
 
   if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     if (err) {
       err.textContent = 'Enter a valid email address.';
-      err.style.display = 'block';
+      err.hidden = false;
     }
     showCustomAlert('Enter a valid email address.', 'Password Reset');
     return;
@@ -45,7 +45,7 @@ async function doForgotPassword() {
         : 'Unable to process the password reset request right now.';
       if (err) {
         err.textContent = message;
-        err.style.display = 'block';
+        err.hidden = false;
       }
       showCustomAlert(message, 'Password Reset');
       return;
@@ -70,21 +70,9 @@ async function doResetPassword() {
   const submitButton = document.getElementById('manual-reset-submit');
   if (submitButton?.disabled) return;
 
-  if (!token || !newPassword || !confirmPassword) {
-    showCustomAlert('Please fill in all reset password fields.', 'Missing Fields');
-    return;
-  }
+  if (!validateManualResetForm({ focusInvalid: true })) return;
 
-  if (newPassword.length < 8 || newPassword.length > 128 || !/\S/.test(newPassword)) {
-    showCustomAlert('Password must be between 8 and 128 characters and contain at least one non-whitespace character.', 'Weak Password');
-    return;
-  }
-
-  if (newPassword !== confirmPassword) {
-    showCustomAlert('Passwords do not match.', 'Password Mismatch');
-    return;
-  }
-
+  customerManualResetSubmitting = true;
   submitButton.disabled = true;
   submitButton.textContent = 'Resetting...';
 
@@ -117,8 +105,9 @@ async function doResetPassword() {
   } catch {
     showCustomAlert('Unable to reset the password right now.', 'Password Reset');
   } finally {
-    submitButton.disabled = false;
+    customerManualResetSubmitting = false;
     submitButton.textContent = 'Reset Password';
+    updateManualResetPasswordUx();
   }
 }
 
@@ -145,11 +134,8 @@ function setAuthenticatedCustomer(user) {
     }
   }
   authenticatedCustomer = nextCustomer;
-  checkoutAuthenticatedCustomer = authenticatedCustomer;
   customerProtectedRequestsEnabled = true;
   customerUnauthorizedHandled = false;
-  localStorage.setItem("user", JSON.stringify(authenticatedCustomer));
-  localStorage.setItem("loggedInUser", JSON.stringify(authenticatedCustomer));
   return authenticatedCustomer;
 }
 
@@ -157,9 +143,7 @@ function clearCustomerAuthenticationState() {
   invalidateCustomerDashboardLoads();
   invalidateCustomerNotificationState();
   authenticatedCustomer = null;
-  checkoutAuthenticatedCustomer = null;
   customerProtectedRequestsEnabled = false;
-  currentUser = null;
   localStorage.removeItem("user");
   localStorage.removeItem("loggedInUser");
   DB.set("bookings", []);
@@ -197,6 +181,7 @@ let customerLogoutSubmitting = false;
 let customerSignupSubmitting = false;
 let customerLoginSubmitting = false;
 let customerPasswordChangeSubmitting = false;
+let customerManualResetSubmitting = false;
 
 async function doLogout(){
   if (customerLogoutSubmitting) return;
@@ -220,6 +205,9 @@ async function doLogout(){
       clearDirectPackageBooking();
       clearCheckoutSelectionSource();
       clearPendingCustomerCheckout();
+      if (typeof clearCheckoutAttemptMetadata === "function") {
+        clearCheckoutAttemptMetadata();
+      }
       [
         "checkout_mode",
         "checkout_event_addons",
@@ -292,6 +280,170 @@ function isValidCustomerNewPassword(value) {
     && /\S/.test(value);
 }
 
+function updateCustomerPasswordExperience({
+  password = "",
+  confirmPassword = "",
+  barId,
+  labelId,
+  lengthId,
+  contentId,
+  matchId,
+  confirmInputId,
+  showMatch = false
+}) {
+  const lengthMet = password.length >= 8 && password.length <= 128;
+  const contentMet = /\S/.test(password);
+  const valid = lengthMet && contentMet;
+  const matches = confirmPassword.length > 0 && password === confirmPassword;
+  const score = Number(lengthMet) + Number(contentMet);
+  const strength = password.length === 0 ? "empty" : score === 2 ? "strong" : score === 1 ? "medium" : "weak";
+  const label = document.getElementById(labelId);
+  const bar = document.getElementById(barId);
+  const lengthRequirement = document.getElementById(lengthId);
+  const contentRequirement = document.getElementById(contentId);
+  const matchFeedback = document.getElementById(matchId);
+  const confirmInput = document.getElementById(confirmInputId);
+
+  if (bar) bar.dataset.strength = strength;
+  if (label) {
+    label.textContent = strength === "strong" ? "Strong" : strength === "medium" ? "Medium" : "Weak";
+    label.dataset.strength = strength;
+  }
+  lengthRequirement?.classList.toggle("is-met", lengthMet);
+  contentRequirement?.classList.toggle("is-met", contentMet);
+
+  if (matchFeedback) {
+    matchFeedback.classList.toggle("is-match", showMatch && matches);
+    matchFeedback.classList.toggle("is-mismatch", showMatch && !matches);
+    matchFeedback.textContent = !showMatch
+      ? ""
+      : confirmPassword.length === 0
+        ? "Confirm your password."
+        : matches
+          ? "Passwords match."
+          : "Passwords do not match.";
+  }
+  if (confirmInput) {
+    if (showMatch && !matches) {
+      confirmInput.dataset.validationInvalid = "1";
+      confirmInput.setAttribute("aria-invalid", "true");
+    } else {
+      delete confirmInput.dataset.validationInvalid;
+      confirmInput.removeAttribute("aria-invalid");
+    }
+  }
+
+  return { valid, matches };
+}
+
+function updateSignupPasswordUx(password, confirmPassword) {
+  const confirmInput = document.getElementById("su-confirm-pass");
+  return updateCustomerPasswordExperience({
+    password,
+    confirmPassword,
+    barId: "pwd-bar",
+    labelId: "signup-password-strength-label",
+    lengthId: "signup-password-length",
+    contentId: "signup-password-content",
+    matchId: "su-confirm-pass-feedback",
+    confirmInputId: "su-confirm-pass",
+    showMatch: confirmInput?.dataset.validationTouched === "1"
+      || confirmInput?.dataset.validationInvalid === "1"
+  });
+}
+
+function updateManualResetPasswordUx() {
+  const password = document.getElementById("reset-new-pass")?.value || "";
+  const confirmPassword = document.getElementById("reset-confirm-pass")?.value || "";
+  const confirmInput = document.getElementById("reset-confirm-pass");
+  updateCustomerPasswordExperience({
+    password,
+    confirmPassword,
+    barId: "manual-reset-password-strength-bar",
+    labelId: "manual-reset-password-strength-label",
+    lengthId: "manual-reset-password-length",
+    contentId: "manual-reset-password-content",
+    matchId: "manual-reset-password-match",
+    confirmInputId: "reset-confirm-pass",
+    showMatch: confirmInput?.dataset.validationTouched === "1"
+      || confirmInput?.dataset.validationInvalid === "1"
+  });
+  const submitButton = document.getElementById("manual-reset-submit");
+  if (submitButton) submitButton.disabled = customerManualResetSubmitting;
+}
+
+function setInlineFieldValidation(inputId, feedbackId, message = "") {
+  const input = document.getElementById(inputId);
+  const feedback = document.getElementById(feedbackId);
+  if (!input || !feedback) return !message;
+  feedback.textContent = message;
+  if (message) {
+    input.dataset.validationInvalid = "1";
+    input.setAttribute("aria-invalid", "true");
+  } else {
+    delete input.dataset.validationInvalid;
+    input.removeAttribute("aria-invalid");
+  }
+  return !message;
+}
+
+function focusFirstInvalidField(ids) {
+  const input = ids.map(id => document.getElementById(id)).find(element => element?.getAttribute("aria-invalid") === "true");
+  if (!input) return;
+  input.scrollIntoView({ behavior: "smooth", block: "center" });
+  input.focus({ preventScroll: true });
+}
+
+function validateManualResetField(id, force = false) {
+  const input = document.getElementById(id);
+  if (!input) return true;
+  const shouldValidate = force || input.dataset.validationTouched === "1" || input.dataset.validationInvalid === "1";
+  if (!shouldValidate) return true;
+  const password = document.getElementById("reset-new-pass")?.value || "";
+  const confirmPassword = document.getElementById("reset-confirm-pass")?.value || "";
+  if (id === "reset-token") {
+    return setInlineFieldValidation(id, "reset-token-feedback", input.value.trim() ? "" : "Enter your reset token.");
+  }
+  if (id === "reset-new-pass") {
+    return setInlineFieldValidation(id, "reset-new-pass-feedback", isValidCustomerNewPassword(password) ? "" : "Password does not meet the requirements.");
+  }
+  updateManualResetPasswordUx();
+  return confirmPassword.length > 0 && password === confirmPassword;
+}
+
+function validateManualResetForm({ focusInvalid = false } = {}) {
+  const ids = ["reset-token", "reset-new-pass", "reset-confirm-pass"];
+  ids.forEach(id => {
+    const input = document.getElementById(id);
+    if (input) input.dataset.validationTouched = "1";
+    validateManualResetField(id, true);
+  });
+  const valid = ids.every(id => document.getElementById(id)?.getAttribute("aria-invalid") !== "true");
+  if (!valid && focusInvalid) focusFirstInvalidField(ids);
+  return valid;
+}
+
+function bindManualResetPasswordUx() {
+  ["reset-token", "reset-new-pass", "reset-confirm-pass"].forEach(id => {
+    const input = document.getElementById(id);
+    if (!input || input.dataset.passwordUxBound === "1") return;
+    input.addEventListener("input", () => {
+      updateManualResetPasswordUx();
+      if (input.dataset.validationInvalid === "1") validateManualResetField(id, true);
+      if (id === "reset-new-pass" && document.getElementById("reset-confirm-pass")?.dataset.validationTouched === "1") {
+        validateManualResetField("reset-confirm-pass", true);
+      }
+    });
+    input.addEventListener("blur", () => {
+      input.dataset.validationTouched = "1";
+      validateManualResetField(id, true);
+      updateManualResetPasswordUx();
+    });
+    input.dataset.passwordUxBound = "1";
+  });
+  updateManualResetPasswordUx();
+}
+
 function setSignupFieldFeedback(fieldId, message, state = "neutral") {
   const input = document.getElementById(fieldId);
   const feedback = document.getElementById(`${fieldId}-feedback`);
@@ -307,55 +459,49 @@ function setSignupFieldFeedback(fieldId, message, state = "neutral") {
   }
 }
 
-function updateSignupValidationFeedback({ name, email, password, confirmPassword }) {
-  const nameTouched = document.getElementById("su-name")?.dataset.signupTouched === "1";
-  const emailTouched = document.getElementById("su-email")?.dataset.signupTouched === "1";
-  const confirmTouched = document.getElementById("su-confirm-pass")?.dataset.signupTouched === "1";
-  const nameIsValid = isValidCustomerAuthFullName(name);
-  const emailIsValid = isValidCustomerAuthEmail(email);
+function updateSignupValidationFeedback() {
+  return ["su-name", "su-email", "su-pass", "su-confirm-pass"]
+    .map(id => validateSignupField(id))
+    .every(Boolean);
+}
 
-  setSignupFieldFeedback(
-    "su-name",
-    nameTouched && !nameIsValid ? "Enter a valid full name." : "",
-    nameTouched && !nameIsValid ? "error" : "neutral"
-  );
-  setSignupFieldFeedback(
-    "su-email",
-    emailTouched && !emailIsValid ? "Enter a valid email address." : "",
-    emailTouched && !emailIsValid ? "error" : "neutral"
-  );
-
-  if (!password) {
-    setSignupFieldFeedback("su-pass", "Use 8–128 characters.");
-  } else if (!/\S/.test(password)) {
-    setSignupFieldFeedback(
-      "su-pass",
-      "Password must contain at least one non-whitespace character.",
-      "error"
-    );
-  } else if (password.length < 8) {
-    setSignupFieldFeedback(
-      "su-pass",
-      `Password needs at least 8 characters. ${password.length}/8`,
-      "error"
-    );
-  } else if (password.length > 128) {
-    setSignupFieldFeedback(
-      "su-pass",
-      "Password must not exceed 128 characters.",
-      "error"
-    );
-  } else {
-    setSignupFieldFeedback("su-pass", "Password length is valid.");
+function validateSignupField(id, force = false) {
+  const input = document.getElementById(id);
+  if (!input) return true;
+  const shouldValidate = force || input.dataset.validationTouched === "1" || input.dataset.validationInvalid === "1";
+  if (!shouldValidate) return true;
+  const value = input.value || "";
+  let message = "";
+  if (id === "su-name") {
+    message = !value.trim()
+      ? "Enter your full name."
+      : isValidCustomerAuthFullName(value) ? "" : "Enter a valid full name.";
+  } else if (id === "su-email") {
+    message = !value.trim()
+      ? "Enter your email address."
+      : isValidCustomerAuthEmail(value) ? "" : "Enter a valid email address.";
+  } else if (id === "su-pass") {
+    message = isValidCustomerNewPassword(value) ? "" : "Password does not meet the requirements.";
+  } else if (id === "su-confirm-pass") {
+    const password = document.getElementById("su-pass")?.value || "";
+    message = !value ? "Confirm your password." : value === password ? "" : "Passwords do not match.";
   }
+  setSignupFieldFeedback(id, message, message ? "error" : "neutral");
+  if (message) input.dataset.validationInvalid = "1";
+  else delete input.dataset.validationInvalid;
+  return !message;
+}
 
-  if (!confirmPassword) {
-    setSignupFieldFeedback("su-confirm-pass", "");
-  } else if (confirmTouched && password !== confirmPassword) {
-    setSignupFieldFeedback("su-confirm-pass", "Passwords do not match.", "error");
-  } else if (confirmTouched && password === confirmPassword) {
-    setSignupFieldFeedback("su-confirm-pass", "Passwords match.");
-  }
+function validateSignupForm({ focusInvalid = false } = {}) {
+  const ids = ["su-name", "su-email", "su-pass", "su-confirm-pass"];
+  ids.forEach(id => {
+    const input = document.getElementById(id);
+    if (input) input.dataset.validationTouched = "1";
+    validateSignupField(id, true);
+  });
+  const valid = ids.every(id => document.getElementById(id)?.getAttribute("aria-invalid") !== "true");
+  if (!valid && focusInvalid) focusFirstInvalidField(ids);
+  return valid;
 }
 
 function updateSignupButtonState() {
@@ -374,8 +520,8 @@ function updateSignupButtonState() {
   const formIsValid = nameIsValid && emailIsValid && passwordIsValid && passwordsMatch;
   const status = document.getElementById("signup-form-status");
 
-  btn.disabled = customerSignupSubmitting || !formIsValid;
-  updateSignupValidationFeedback({ name, email, password, confirmPassword });
+  btn.disabled = customerSignupSubmitting;
+  updateSignupPasswordUx(password, confirmPassword);
 
   if (!status) return;
   status.classList.remove("field-error");
@@ -392,10 +538,16 @@ function bindSignupValidation() {
     if (!el || el.dataset.signupBound === "1") return;
 
     el.addEventListener("input", () => {
-      el.dataset.signupTouched = "1";
-      if (id === "su-pass") {
-        checkPwdStrength(el.value);
+      if (el.dataset.validationInvalid === "1") validateSignupField(id, true);
+      if (id === "su-pass" && document.getElementById("su-confirm-pass")?.dataset.validationTouched === "1") {
+        validateSignupField("su-confirm-pass", true);
       }
+      updateSignupButtonState();
+    });
+
+    el.addEventListener("blur", () => {
+      el.dataset.validationTouched = "1";
+      validateSignupField(id, true);
       updateSignupButtonState();
     });
 
@@ -432,7 +584,7 @@ function confirmLogout(){
 function showAuthSection(s){
   ['login','signup','forgot','reset'].forEach(x=>{
     const el = document.getElementById('auth-' + x);
-    if (el) el.style.display = (x === s) ? 'block' : 'none';
+    if (el) el.hidden = x !== s;
   });
 
   if (s === "login") {
@@ -441,6 +593,9 @@ function showAuthSection(s){
   if (s === "signup") {
     bindSignupValidation();
     updateSignupButtonState();
+  }
+  if (s === "reset") {
+    bindManualResetPasswordUx();
   }
 }
 
@@ -462,10 +617,10 @@ function resetAuthForms(){
     const el = document.getElementById(id);
     if (el) {
       el.value = "";
-      if (id.startsWith("su-")) {
-        delete el.dataset.signupTouched;
-        el.removeAttribute("aria-invalid");
-      }
+      delete el.dataset.signupTouched;
+      delete el.dataset.validationTouched;
+      delete el.dataset.validationInvalid;
+      el.removeAttribute("aria-invalid");
     }
   });
 
@@ -476,7 +631,14 @@ function resetAuthForms(){
   });
 
   checkPwdStrength("");
+  updateManualResetPasswordUx();
   updateSignupButtonState();
+  ["su-name", "su-email", "su-pass", "su-confirm-pass", "reset-token", "reset-new-pass"].forEach(id => {
+    const feedback = document.getElementById(`${id}-feedback`);
+    if (feedback) feedback.textContent = "";
+  });
+  const manualMatch = document.getElementById("manual-reset-password-match");
+  if (manualMatch) manualMatch.textContent = "";
 }
 
 function requestGuestCatalogueLogin({ section, itemId = null, action = "continue", message = "" } = {}) {
@@ -514,31 +676,10 @@ function requestGuestCatalogueLogin({ section, itemId = null, action = "continue
 // -- CART -----------------------------------------------------
 
 function checkPwdStrength(val){
-  const bar = document.getElementById("pwd-bar");
-  if (!bar) return;
-
-  if (!val) {
-    bar.style.width = "0%";
-    bar.style.background = "#e2e8f0";
-    return;
-  }
-
-  if (val.length < 8 || val.length > 128 || !/\S/.test(val)) {
-    bar.style.width = "33%";
-    bar.style.background = "#ef4444";
-    return;
-  }
-
-  const strengthSignals = [
-    val.length >= 12,
-    /[A-Z]/.test(val) && /[a-z]/.test(val),
-    /[0-9]/.test(val),
-    /[^A-Za-z0-9]/.test(val)
-  ].filter(Boolean).length;
-  const isStrong = strengthSignals >= 2;
-
-  bar.style.width = isStrong ? "100%" : "66%";
-  bar.style.background = isStrong ? "#22c55e" : "#f59e0b";
+  updateSignupPasswordUx(
+    String(val || ""),
+    document.getElementById("su-confirm-pass")?.value || ""
+  );
 }
 
 async function doSignup() {
@@ -553,29 +694,7 @@ async function doSignup() {
   const confirmPassword = document.getElementById("su-confirm-pass")?.value;
   const submitButton = document.getElementById("signup-btn");
 
-  if (!full_name || !email || !password || !confirmPassword) {
-    showCustomAlert("All fields are required.", "Missing Fields");
-    return;
-  }
-  if (!isValidCustomerAuthFullName(full_name)) {
-    showCustomAlert("Enter a valid full name.", "Invalid Name");
-    return;
-  }
-  if (!isValidCustomerAuthEmail(email)) {
-    showCustomAlert("Please enter a valid email address.", "Invalid Email");
-    return;
-  }
-  if (!isValidCustomerNewPassword(password)) {
-    showCustomAlert(
-      "Password must be between 8 and 128 characters and contain at least one non-whitespace character.",
-      "Invalid Password"
-    );
-    return;
-  }
-  if (password !== confirmPassword) {
-    showCustomAlert("Passwords do not match.", "Password Mismatch");
-    return;
-  }
+  if (!validateSignupForm({ focusInvalid: true })) return;
 
   customerSignupSubmitting = true;
   if (submitButton) {
@@ -619,14 +738,7 @@ async function doSignup() {
 }
 
 function getLoggedInUser() {
-  try {
-    const storedUser = JSON.parse(localStorage.getItem("loggedInUser")) ||
-      JSON.parse(localStorage.getItem("user")) ||
-      null;
-    return storedUser?.role === "customer" ? authenticatedCustomer : storedUser;
-  } catch {
-    return null;
-  }
+  return getLoggedInCustomer();
 }
 
 function getUserDisplayName() {
@@ -723,8 +835,6 @@ async function doLogin() {
         sessionStorage.removeItem("redirect_after_login");
 
         if (redirectAfterLogin === "products_cart") {
-          currentUser = "customer";
-
           switchView("customer", "products");
           updateCustomerHeaderUI();
           custNav("products");
@@ -746,7 +856,6 @@ async function doLogin() {
           };
           const pendingItemId = Number(sessionStorage.getItem(pendingKeys[redirectAfterLogin]) || 0);
           Object.values(pendingKeys).forEach(key => sessionStorage.removeItem(key));
-          currentUser = "customer";
           switchView("customer", redirectAfterLogin);
           updateCustomerHeaderUI();
           custNav(redirectAfterLogin);
@@ -811,15 +920,96 @@ function clearAuthFields(){
       el.value = '';
       if (id.startsWith("su-")) {
         delete el.dataset.signupTouched;
+        delete el.dataset.validationTouched;
+        delete el.dataset.validationInvalid;
         el.removeAttribute("aria-invalid");
       }
     }
   });
 
   const pwdBar = document.getElementById('pwd-bar');
-  if(pwdBar) pwdBar.style.width = '0%';
+  if(pwdBar) pwdBar.dataset.strength = 'empty';
 
   updateSignupButtonState();
+}
+
+function updateCustomerPasswordChangeUx() {
+  const password = document.getElementById("cs-newpw")?.value || "";
+  const confirmPassword = document.getElementById("cs-conpw")?.value || "";
+  const confirmInput = document.getElementById("cs-conpw");
+  updateCustomerPasswordExperience({
+    password,
+    confirmPassword,
+    barId: "customer-change-password-strength-bar",
+    labelId: "customer-change-password-strength-label",
+    lengthId: "customer-change-password-length",
+    contentId: "customer-change-password-content",
+    matchId: "customer-change-password-match",
+    confirmInputId: "cs-conpw",
+    showMatch: confirmInput?.dataset.validationTouched === "1"
+      || confirmInput?.dataset.validationInvalid === "1"
+  });
+  const submitButton = document.getElementById("customer-password-submit");
+  if (submitButton) submitButton.disabled = customerPasswordChangeSubmitting;
+}
+
+function validateCustomerPasswordChangeField(id, force = false) {
+  const input = document.getElementById(id);
+  if (!input) return true;
+  const shouldValidate = force || input.dataset.validationTouched === "1" || input.dataset.validationInvalid === "1";
+  if (!shouldValidate) return true;
+  const currentPassword = document.getElementById("cs-oldpw")?.value || "";
+  const password = document.getElementById("cs-newpw")?.value || "";
+  const confirmPassword = document.getElementById("cs-conpw")?.value || "";
+  if (id === "cs-oldpw") {
+    return setInlineFieldValidation(id, "cs-oldpw-feedback", currentPassword ? "" : "Enter your current password.");
+  }
+  if (id === "cs-newpw") {
+    const message = !isValidCustomerNewPassword(password)
+      ? "Password does not meet the requirements."
+      : currentPassword && password === currentPassword
+        ? "Choose a password different from your current password."
+        : "";
+    return setInlineFieldValidation(id, "cs-newpw-feedback", message);
+  }
+  updateCustomerPasswordChangeUx();
+  return confirmPassword.length > 0 && password === confirmPassword;
+}
+
+function validateCustomerPasswordChangeForm({ focusInvalid = false } = {}) {
+  const ids = ["cs-oldpw", "cs-newpw", "cs-conpw"];
+  ids.forEach(id => {
+    const input = document.getElementById(id);
+    if (input) input.dataset.validationTouched = "1";
+    validateCustomerPasswordChangeField(id, true);
+  });
+  const valid = ids.every(id => document.getElementById(id)?.getAttribute("aria-invalid") !== "true");
+  if (!valid && focusInvalid) focusFirstInvalidField(ids);
+  return valid;
+}
+
+function bindCustomerPasswordChangeUx() {
+  ["cs-oldpw", "cs-newpw", "cs-conpw"].forEach(id => {
+    const input = document.getElementById(id);
+    if (!input || input.dataset.passwordUxBound === "1") return;
+    input.addEventListener("input", () => {
+      updateCustomerPasswordChangeUx();
+      if (input.dataset.validationInvalid === "1") validateCustomerPasswordChangeField(id, true);
+      if (id === "cs-newpw" && document.getElementById("cs-conpw")?.dataset.validationTouched === "1") {
+        validateCustomerPasswordChangeField("cs-conpw", true);
+      }
+      if (id === "cs-oldpw" && document.getElementById("cs-newpw")?.dataset.validationTouched === "1") {
+        validateCustomerPasswordChangeField("cs-newpw", true);
+      }
+    });
+    input.addEventListener("blur", () => {
+      input.dataset.validationTouched = "1";
+      validateCustomerPasswordChangeField(id, true);
+      updateCustomerPasswordChangeUx();
+    });
+    input.dataset.passwordUxBound = "1";
+  });
+  updateCustomerPasswordChangeUx();
 }
 
 async function changePassword() {
@@ -835,32 +1025,7 @@ async function changePassword() {
   const confirmPassword = document.getElementById("cs-conpw")?.value;
   const submitButton = document.getElementById("customer-password-submit");
 
-  if (!currentPassword || !newPassword || !confirmPassword) {
-    showCustomAlert("All password fields are required.", "Missing Fields");
-    return;
-  }
-  if (currentPassword.length > 128) {
-    showCustomAlert("Current password is incorrect.", "Password Error");
-    return;
-  }
-  if (!isValidCustomerNewPassword(newPassword)) {
-    showCustomAlert(
-      "Password must be between 8 and 128 characters and contain at least one non-whitespace character.",
-      "Invalid Password"
-    );
-    return;
-  }
-  if (newPassword !== confirmPassword) {
-    showCustomAlert("New passwords do not match.", "Password Mismatch");
-    return;
-  }
-  if (newPassword === currentPassword) {
-    showCustomAlert(
-      "Choose a password different from your current password.",
-      "Password Unchanged"
-    );
-    return;
-  }
+  if (!validateCustomerPasswordChangeForm({ focusInvalid: true })) return;
 
   customerPasswordChangeSubmitting = true;
   if (submitButton) {
@@ -869,7 +1034,7 @@ async function changePassword() {
   }
 
   try {
-    const response = await fetch(`/api/change-password/${user.id}`, {
+    const response = await fetch("/api/change-password", {
       method: "PUT",
       headers: {
         "Content-Type": "application/json"
@@ -914,9 +1079,9 @@ async function changePassword() {
   } finally {
     customerPasswordChangeSubmitting = false;
     if (submitButton) {
-      submitButton.disabled = false;
       submitButton.textContent = "Update Password";
     }
+    updateCustomerPasswordChangeUx();
   }
 }
 
@@ -927,23 +1092,10 @@ function getLoggedInCustomer() {
 }
 
 async function restoreSessionOnLoad() {
-  let savedUser = null;
-  try {
-    savedUser =
-      JSON.parse(localStorage.getItem("loggedInUser") || "null") ||
-      JSON.parse(localStorage.getItem("user") || "null");
-  } catch {
-    localStorage.removeItem("loggedInUser");
-    localStorage.removeItem("user");
-  }
-
-  if (savedUser?.role === "admin") {
-    localStorage.removeItem("loggedInUser");
-    localStorage.removeItem("user");
-    showCustomAlert("Admin accounts must sign in through the admin page.", "Access Denied");
-    switchView("auth", "login");
-    return false;
-  }
+  // Remove legacy identity caches. Only the authenticated server session may
+  // restore Customer identity on page load.
+  localStorage.removeItem("loggedInUser");
+  localStorage.removeItem("user");
 
   try {
     const response = await fetch("/api/auth/me", { credentials: "same-origin" });
@@ -953,10 +1105,6 @@ async function restoreSessionOnLoad() {
       switchView("customer");
       updateCustomerHeaderUI();
       return true;
-    }
-    if (response.status === 401 && savedUser?.role === "customer") {
-      handleCustomerUnauthorized();
-      return false;
     }
     clearCustomerAuthenticationState();
   } catch (error) {

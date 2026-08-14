@@ -1,12 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="light">
 <head>
-<script>
-  (() => {
-    const theme = localStorage.getItem('customerTheme') || 'light';
-    document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
-  })();
-</script>
+<script src="./js/customer/core/preload.js"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Yus Party Shop</title>
@@ -26,44 +21,44 @@
 ==================================== -->
 <div id="view-guest" class="view active public-layout">
   <nav class="guest-nav lp-nav public-navbar" aria-label="Public navigation">
-    <button type="button" class="nav-logo lp-brand" onclick="showSection('guest','home')" aria-label="Yus Party Shop home">
+    <button type="button" class="nav-logo lp-brand" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="home" data-csp-arg-1-kind="string" aria-label="Yus Party Shop home">
       <span class="lp-brand-mark">Y</span>
       <span class="lp-brand-copy">
         <strong>Yus Party Shop</strong>
       </span>
     </button>
 
-    <button type="button" class="guest-mobile-nav-toggle" id="guest-mobile-nav-toggle" aria-label="Open public navigation" aria-expanded="false" aria-controls="guest-nav-menu" onclick="toggleGuestMobileNav()">
+    <button type="button" class="guest-mobile-nav-toggle" id="guest-mobile-nav-toggle" aria-label="Open public navigation" aria-expanded="false" aria-controls="guest-nav-menu" data-csp-click="toggleGuestMobileNav">
       <span class="material-symbols-rounded" aria-hidden="true">menu</span>
     </button>
 
     <div class="guest-nav-menu" id="guest-nav-menu" role="group" aria-label="Public navigation menu">
       <div class="nav-links lp-nav-links">
-        <button type="button" class="nav-link active" id="gnav-home" onclick="showSection('guest','home')"><span class="material-symbols-rounded">home</span>Home</button>
+        <button type="button" class="nav-link active" id="gnav-home" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="home" data-csp-arg-1-kind="string"><span class="material-symbols-rounded">home</span>Home</button>
 
         <div class="guest-explore">
-          <button type="button" class="nav-link guest-explore-trigger" id="guest-explore-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="guest-explore-menu" onclick="toggleGuestExplore()">
+          <button type="button" class="nav-link guest-explore-trigger" id="guest-explore-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="guest-explore-menu" data-csp-click="toggleGuestExplore">
             <span class="material-symbols-rounded">apps</span>
             Explore
             <span class="material-symbols-rounded guest-explore-chevron" aria-hidden="true">keyboard_arrow_down</span>
           </button>
           <div class="guest-explore-menu" id="guest-explore-menu" role="menu" aria-hidden="true" aria-labelledby="guest-explore-trigger">
-            <button type="button" class="guest-explore-item" id="gnav-packages" role="menuitem" onclick="showSection('guest','packages')">
+            <button type="button" class="guest-explore-item" id="gnav-packages" role="menuitem" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="packages" data-csp-arg-1-kind="string">
               <span class="material-symbols-rounded">featured_seasonal_and_gifts</span>
               <span><strong>Packages</strong><small>Curated event bundles</small></span>
               <span class="material-symbols-rounded guest-explore-arrow">arrow_forward</span>
             </button>
-            <button type="button" class="guest-explore-item" id="gnav-services" role="menuitem" onclick="showSection('guest','services')">
+            <button type="button" class="guest-explore-item" id="gnav-services" role="menuitem" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="services" data-csp-arg-1-kind="string">
               <span class="material-symbols-rounded">design_services</span>
               <span><strong>Services</strong><small>Professional event support</small></span>
               <span class="material-symbols-rounded guest-explore-arrow">arrow_forward</span>
             </button>
-            <button type="button" class="guest-explore-item" id="gnav-rentals" role="menuitem" onclick="showSection('guest','rentals')">
+            <button type="button" class="guest-explore-item" id="gnav-rentals" role="menuitem" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="rentals" data-csp-arg-1-kind="string">
               <span class="material-symbols-rounded">event_seat</span>
               <span><strong>Rentals</strong><small>Furniture and event assets</small></span>
               <span class="material-symbols-rounded guest-explore-arrow">arrow_forward</span>
             </button>
-            <button type="button" class="guest-explore-item" id="gnav-products" role="menuitem" onclick="showSection('guest','products')">
+            <button type="button" class="guest-explore-item" id="gnav-products" role="menuitem" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="products" data-csp-arg-1-kind="string">
               <span class="material-symbols-rounded">shopping_bag</span>
               <span><strong>Shop Items</strong><small>Party products for purchase</small></span>
               <span class="material-symbols-rounded guest-explore-arrow">arrow_forward</span>
@@ -71,13 +66,13 @@
           </div>
         </div>
 
-        <button type="button" class="nav-link" id="gnav-budget" onclick="showSection('guest','budget')"><span class="material-symbols-rounded">auto_awesome</span>AI Helper</button>
-        <button type="button" class="nav-link" onclick="showSection('guest','home'); setTimeout(() => document.getElementById('lp-about')?.scrollIntoView({ behavior: 'smooth' }), 120)"><span class="material-symbols-rounded">info</span>About</button>
+        <button type="button" class="nav-link" id="gnav-budget" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="budget" data-csp-arg-1-kind="string"><span class="material-symbols-rounded">auto_awesome</span>AI Helper</button>
+        <button type="button" class="nav-link" data-csp-click="showGuestHomeAndScroll"><span class="material-symbols-rounded">info</span>About</button>
       </div>
 
       <div class="lp-nav-actions">
-        <button type="button" class="btn btn-outline btn-sm lp-login-btn" onclick="switchView('auth','login')">Log In</button>
-        <button type="button" class="btn btn-primary btn-sm" onclick="switchView('auth','signup')">
+        <button type="button" class="btn btn-outline btn-sm lp-login-btn" data-csp-click="switchView" data-csp-arg-0="auth" data-csp-arg-0-kind="string" data-csp-arg-1="login" data-csp-arg-1-kind="string">Log In</button>
+        <button type="button" class="btn btn-primary btn-sm" data-csp-click="switchView" data-csp-arg-0="auth" data-csp-arg-0-kind="string" data-csp-arg-1="signup" data-csp-arg-1-kind="string">
           Sign Up
           <span class="material-symbols-rounded">arrow_forward</span>
         </button>
@@ -95,11 +90,11 @@
           <p class="lp-hero-copy">Browse complete packages, professional services, event rentals, and party items through one organized planning experience.</p>
 
           <div class="lp-hero-actions">
-            <button class="btn btn-primary js-guest-packages" type="button" onclick="showSection('guest','packages')">
+            <button class="btn btn-primary js-guest-packages" type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="packages" data-csp-arg-1-kind="string">
               Explore Packages
               <span class="material-symbols-rounded" aria-hidden="true">arrow_forward</span>
             </button>
-            <button class="btn btn-outline" type="button" onclick="showSection('guest','budget')">
+            <button class="btn btn-outline" type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="budget" data-csp-arg-1-kind="string">
               Estimate Your Budget
               <span class="material-symbols-rounded" aria-hidden="true">auto_awesome</span>
             </button>
@@ -305,8 +300,8 @@
             <h2 id="lp-ai-title">Turn a target budget into a clearer starting point</h2>
             <p>Use the Budget Estimator to organize an initial event plan before creating an account.</p>
             <div class="lp-ai-promo-actions">
-              <button class="btn btn-primary" type="button" onclick="showSection('guest','budget')">Try Budget Estimator<span class="material-symbols-rounded" aria-hidden="true">arrow_forward</span></button>
-              <button class="btn btn-outline" type="button" onclick="switchView('auth','signup')">Create Account</button>
+              <button class="btn btn-primary" type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="budget" data-csp-arg-1-kind="string">Try Budget Estimator<span class="material-symbols-rounded" aria-hidden="true">arrow_forward</span></button>
+              <button class="btn btn-outline" type="button" data-csp-click="switchView" data-csp-arg-0="auth" data-csp-arg-0-kind="string" data-csp-arg-1="signup" data-csp-arg-1-kind="string">Create Account</button>
             </div>
           </div>
           <div class="lp-ai-estimate-preview" aria-hidden="true">
@@ -340,7 +335,7 @@
       <div class="lp-container">
         <div class="lp-final-cta lp-reveal">
           <div><span class="lp-section-kicker">Your celebration starts here</span><h2 id="lp-final-cta-title">Ready to start planning your celebration?</h2><p>Create an account to manage your event, or browse complete packages first.</p></div>
-          <div class="lp-final-cta-actions"><button class="btn" type="button" onclick="switchView('auth','signup')">Create Account<span class="material-symbols-rounded" aria-hidden="true">person_add</span></button><button class="btn" type="button" onclick="showSection('guest','packages')">Explore Packages<span class="material-symbols-rounded" aria-hidden="true">arrow_forward</span></button></div>
+          <div class="lp-final-cta-actions"><button class="btn" type="button" data-csp-click="switchView" data-csp-arg-0="auth" data-csp-arg-0-kind="string" data-csp-arg-1="signup" data-csp-arg-1-kind="string">Create Account<span class="material-symbols-rounded" aria-hidden="true">person_add</span></button><button class="btn" type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="packages" data-csp-arg-1-kind="string">Explore Packages<span class="material-symbols-rounded" aria-hidden="true">arrow_forward</span></button></div>
         </div>
       </div>
     </section>
@@ -349,14 +344,14 @@
       <div class="lp-container">
         <div class="lp-footer-grid">
           <div class="lp-footer-brand"><span class="lp-footer-mark">Y</span><div><h3>Yus Party Shop</h3><p>An organized online planning experience for event packages, professional services, rentals, party items, and budget guidance.</p></div></div>
-          <div class="lp-footer-col"><strong>Explore</strong><button type="button" onclick="showSection('guest','packages')">Packages</button><button type="button" onclick="showSection('guest','services')">Services</button><button type="button" onclick="showSection('guest','rentals')">Rentals</button><button type="button" onclick="showSection('guest','products')">Shop Items</button><button type="button" onclick="showSection('guest','budget')">AI Helper</button></div>
-          <div class="lp-footer-col"><strong>Company</strong><button type="button" onclick="document.getElementById('lp-about')?.scrollIntoView({ behavior: 'smooth' })">About</button></div>
-          <div class="lp-footer-col"><strong>Account</strong><button type="button" onclick="switchView('auth','login')">Log In</button><button type="button" onclick="switchView('auth','signup')">Sign Up</button></div>
+          <div class="lp-footer-col"><strong>Explore</strong><button type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="packages" data-csp-arg-1-kind="string">Packages</button><button type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="services" data-csp-arg-1-kind="string">Services</button><button type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="rentals" data-csp-arg-1-kind="string">Rentals</button><button type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="products" data-csp-arg-1-kind="string">Shop Items</button><button type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="budget" data-csp-arg-1-kind="string">AI Helper</button></div>
+          <div class="lp-footer-col"><strong>Company</strong><button type="button" data-csp-click="scrollElement" data-csp-arg-0="lp-about" data-csp-arg-0-kind="string">About</button></div>
+          <div class="lp-footer-col"><strong>Account</strong><button type="button" data-csp-click="switchView" data-csp-arg-0="auth" data-csp-arg-0-kind="string" data-csp-arg-1="login" data-csp-arg-1-kind="string">Log In</button><button type="button" data-csp-click="switchView" data-csp-arg-0="auth" data-csp-arg-0-kind="string" data-csp-arg-1="signup" data-csp-arg-1-kind="string">Sign Up</button></div>
         </div>
       </div>
     </footer>
   </main>
-  <div id="guest-products" class="guest-catalog-page" style="display:none;">
+  <div id="guest-products" class="guest-catalog-page" hidden>
     <div class="section public-catalog-page">
       <div class="page-header guest-catalog-header">
         <div class="page-header-row">
@@ -376,7 +371,7 @@
             <input
               class="form-input"
               placeholder="Search shop items..."
-              oninput="filterGuestProducts(this.value)"
+              data-csp-input="filterGuestProducts" data-csp-arg-0="" data-csp-arg-0-kind="value"
               id="prod-search"
             >
           </div>
@@ -384,7 +379,7 @@
           <select
             class="form-input"
             id="prod-cat-filter"
-            onchange="filterGuestProducts(document.getElementById('prod-search').value)"
+            data-csp-change="filterGuestProducts" data-csp-arg-0="prod-search" data-csp-arg-0-kind="source-value"
           >
             <option value="">All Categories</option>
             <option>Decoration</option>
@@ -400,7 +395,7 @@
     
      </div>
 
-  <div id="guest-rentals" class="guest-rentals-page guest-catalog-page" style="display:none;">
+  <div id="guest-rentals" class="guest-rentals-page guest-catalog-page" hidden>
     <div class="section public-catalog-page">
       <div class="page-header public-page-header rental-catalog-header customer-modern-page-head guest-catalog-header">
         <div class="page-header-row">
@@ -421,7 +416,7 @@
             <input
               class="form-input"
               placeholder="Search rentals..."
-              oninput="filterGuestRentals(this.value)"
+              data-csp-input="filterGuestRentals" data-csp-arg-0="" data-csp-arg-0-kind="value"
               id="rental-search"
             >
           </div>
@@ -429,11 +424,11 @@
           <select
             class="form-input"
             id="rental-cat-filter"
-            onchange="filterGuestRentals(document.getElementById('rental-search').value)"
+            data-csp-change="filterGuestRentals" data-csp-arg-0="rental-search" data-csp-arg-0-kind="source-value"
           >
             <option value="">All Rental Categories</option>
           </select>
-          <select class="form-input" id="rental-sort" onchange="applyRentalFilters('guest')" aria-label="Sort rentals">
+          <select class="form-input" id="rental-sort" data-csp-change="applyRentalFilters" data-csp-arg-0="guest" data-csp-arg-0-kind="string" aria-label="Sort rentals">
             <option value="recommended">Recommended</option>
             <option value="name">Name: A to Z</option>
             <option value="price-low">Price: Low to High</option>
@@ -448,7 +443,7 @@
     </div>
   </div>
 
-  <div id="guest-services" class="guest-catalog-page" style="display:none;">
+  <div id="guest-services" class="guest-catalog-page" hidden>
     <div class="section public-catalog-page">
       <div class="page-header guest-catalog-header">
         <div class="page-header-row">
@@ -468,7 +463,7 @@
             <input
               class="form-input"
               placeholder="Search services..."
-              oninput="filterGuestServices(this.value)"
+              data-csp-input="filterGuestServices" data-csp-arg-0="" data-csp-arg-0-kind="value"
               id="service-search"
             >
           </div>
@@ -476,7 +471,7 @@
           <select
             class="form-input"
             id="service-cat-filter"
-            onchange="filterGuestServices(document.getElementById('service-search').value)"
+            data-csp-change="filterGuestServices" data-csp-arg-0="service-search" data-csp-arg-0-kind="source-value"
           >
             <option value="">All Services</option>
           </select>
@@ -487,7 +482,7 @@
     </div>
   </div>
 
-  <div id="guest-packages" class="public-page guest-packages-page guest-catalog-page" style="display:none">
+  <div id="guest-packages" class="public-page guest-packages-page guest-catalog-page" hidden>
     <div class="section public-catalog-section public-catalog-page">
       <div class="page-header public-page-header guest-catalog-header">
         <div class="page-header-row">
@@ -503,9 +498,9 @@
       <div class="public-catalog-controls package-catalog-controls guest-catalog-toolbar">
         <div class="search-wrap">
           <span class="search-icon material-symbols-rounded">search</span>
-          <input id="guest-pkg-search" class="form-input" placeholder="Search packages..." oninput="filterGuestPackages()">
+          <input id="guest-pkg-search" class="form-input" placeholder="Search packages..." data-csp-input="filterGuestPackages">
         </div>
-        <select id="guest-pkg-event-type" class="form-input" onchange="filterGuestPackages()">
+        <select id="guest-pkg-event-type" class="form-input" data-csp-change="filterGuestPackages">
           <option value="">Event Type</option>
           <option value="birthday">Birthday</option>
           <option value="wedding">Wedding</option>
@@ -515,22 +510,23 @@
           <option value="kids">Kids Party</option>
           <option value="graduation">Graduation</option>
           <option value="anniversary">Anniversary</option>
+          <option value="others">Others</option>
         </select>
-        <select id="guest-pkg-price-range" class="form-input" onchange="filterGuestPackages()">
+        <select id="guest-pkg-price-range" class="form-input" data-csp-change="filterGuestPackages">
           <option value="">Price Range</option>
           <option value="0-15000">Below &#8369;15,000</option>
           <option value="15000-50000">&#8369;15,000 - &#8369;50,000</option>
           <option value="50000-100000">&#8369;50,000 - &#8369;100,000</option>
           <option value="100000-9999999">&#8369;100,000+</option>
         </select>
-        <select id="guest-pkg-guest-count" class="form-input" onchange="filterGuestPackages()">
+        <select id="guest-pkg-guest-count" class="form-input" data-csp-change="filterGuestPackages">
           <option value="">Guest Count</option>
           <option value="1-30">Up to 30 guests</option>
           <option value="31-80">31 - 80 guests</option>
           <option value="81-150">81 - 150 guests</option>
           <option value="151-9999">151+ guests</option>
         </select>
-        <select id="guest-pkg-sort" class="form-input" onchange="filterGuestPackages()">
+        <select id="guest-pkg-sort" class="form-input" data-csp-change="filterGuestPackages">
           <option value="popular">Popular</option>
           <option value="name">Name</option>
           <option value="price-low">Price: Low to High</option>
@@ -545,7 +541,7 @@
         <div>
           <strong class="ai-optional-banner__heading">Need a quick budget estimate?</strong>
           <p class="ai-optional-banner__body">Use the public Budget Estimator to preview possible costs before signing in.</p>
-          <button class="btn btn-outline btn-sm" type="button" onclick="showSection('guest','budget')">
+          <button class="btn btn-outline btn-sm" type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="budget" data-csp-arg-1-kind="string">
             <span class="material-symbols-rounded">smart_toy</span>
             Try Budget Estimator
           </button>
@@ -554,7 +550,7 @@
     </div>
   </div>
 
-<div id="guest-budget" style="display:none;">
+<div id="guest-budget" hidden>
   <div class="section">
     <header class="page-header budget-page-header public-budget-hero">
       <div class="public-budget-hero-copy">
@@ -594,7 +590,7 @@
               <option value="Wedding">Wedding</option>
               <option value="Debut">Debut</option>
               <option value="Corporate">Corporate</option>
-              <option value="Baptism">Baptism</option>
+              <option value="Christening / Baptism">Christening / Baptism</option>
               <option value="Kids Party">Kids Party</option>
               <option value="Graduation">Graduation</option>
               <option value="Anniversary">Anniversary</option>
@@ -605,13 +601,14 @@
             <label class="form-label is-required" for="be-event-date">Event Date</label>
             <input id="be-event-date" type="date" class="form-input" required aria-required="true">
           </div>
-          <div class="form-group public-budget-floating-field">
-            <input id="be-guest-count" type="number" class="form-input" min="1" max="100" step="1" placeholder=" " required aria-required="true">
+          <div class="form-group budget-estimator-persistent-field">
             <label class="form-label is-required" for="be-guest-count">Guest Count</label>
+            <input id="be-guest-count" type="number" class="form-input" min="1" max="100" step="1" required aria-required="true">
           </div>
-          <div class="form-group public-budget-floating-field">
-            <input id="be-budget-goal" type="number" class="form-input" min="1" max="10000000" step="0.01" placeholder=" " required aria-required="true">
-            <label class="form-label is-required" for="be-budget-goal">Target Budget</label>
+          <div class="form-group budget-estimator-persistent-field">
+            <label class="form-label" for="be-budget-goal">Budget (PHP)</label>
+            <div class="budget-estimator-currency-input"><span aria-hidden="true">₱</span><input id="be-budget-goal" type="number" class="form-input" min="1" max="10000000" step="0.01" inputmode="decimal"></div>
+            <small class="budget-estimator-field-help">Optional numeric planning target.</small>
           </div>
           <div class="form-group ai-other-event-field public-budget-full is-hidden" id="be-event-type-other-wrap">
             <label class="form-label" for="be-event-type-other">Specify event type</label>
@@ -672,8 +669,8 @@
       </div></section>
 
       <div class="budget-estimator-actions">
-        <button class="btn btn-primary" id="be-estimate-btn" type="button" onclick="runBudgetEstimator()"><span class="material-symbols-rounded" aria-hidden="true">auto_awesome</span>Get My Estimate</button>
-        <button class="btn btn-outline" type="button" onclick="clearBudgetEstimator()"><span class="material-symbols-rounded" aria-hidden="true">restart_alt</span>Clear Form</button>
+        <button class="btn btn-primary" id="be-estimate-btn" type="button" data-csp-click="runBudgetEstimator"><span class="material-symbols-rounded" aria-hidden="true">auto_awesome</span>Get My Estimate</button>
+        <button class="btn btn-outline" type="button" data-csp-click="clearBudgetEstimator"><span class="material-symbols-rounded" aria-hidden="true">restart_alt</span>Clear Form</button>
       </div>
 
     </div>
@@ -697,8 +694,8 @@
         <h3>Ready for a tailored package?</h3>
         <p>Create an account to use the Custom Package Builder and save your event recommendations.</p>
         <div class="public-ai-locked-actions">
-          <button type="button" class="btn btn-outline" onclick="switchView('auth','login')">Log In</button>
-          <button type="button" class="btn btn-primary" onclick="switchView('auth','signup')">Create Account</button>
+          <button type="button" class="btn btn-outline" data-csp-click="switchView" data-csp-arg-0="auth" data-csp-arg-0-kind="string" data-csp-arg-1="login" data-csp-arg-1-kind="string">Log In</button>
+          <button type="button" class="btn btn-primary" data-csp-click="switchView" data-csp-arg-0="auth" data-csp-arg-0-kind="string" data-csp-arg-1="signup" data-csp-arg-1-kind="string">Create Account</button>
         </div>
       </div>
     </div>
@@ -708,11 +705,11 @@
 </div>
 </div>
 <!-- Booking Selection Panel -->
-<div class="overlay" id="cart-overlay" onclick="toggleCart()"></div>
+<div class="overlay" id="cart-overlay" data-csp-click="toggleCart"></div>
 <div class="cart-sidebar" id="cart-sidebar" role="dialog" aria-modal="true" aria-labelledby="cart-title-label" aria-hidden="true" tabindex="-1">
   <div class="cart-header">
     <h3><span id="cart-title-label">Booking Selection</span> <span id="cart-count-h" class="muted-count"></span></h3>
-    <button type="button" class="btn btn-ghost btn-sm cart-close-btn" onclick="closeCartPanel()" aria-label="Close cart">
+    <button type="button" class="btn btn-ghost btn-sm cart-close-btn" data-csp-click="closeCartPanel" aria-label="Close cart">
   <span class="material-symbols-rounded">close</span>
   <span class="cart-close-label">Close</span>
 </button>
@@ -753,7 +750,7 @@
 <button
   type="button"
   class="btn btn-outline w-full cart-clear-btn"
-  onclick="clearCustomerCart()">
+  data-csp-click="clearCustomerCart">
   <span class="material-symbols-rounded">delete_sweep</span>
   <span>Clear Cart</span>
 </button>
@@ -781,7 +778,7 @@
 ==================================== -->
 <div id="view-auth" class="view auth-layout">
   <div class="auth-shell">
-    <button type="button" class="auth-back" onclick="goBackToHome()">
+    <button type="button" class="auth-back" data-csp-click="goBackToHome">
       <span class="material-symbols-rounded">arrow_back</span>
       Back to Home
     </button>
@@ -826,7 +823,7 @@
             <span class="material-symbols-rounded auth-leading-icon">lock</span>
             <div class="password-wrap">
               <input class="form-input" type="password" id="login-pass" autocomplete="current-password" placeholder="Enter password" required maxlength="128">
-              <button type="button" class="eye-btn" onclick="togglePassword('login-pass', this)" aria-label="Show password">
+              <button type="button" class="eye-btn" data-csp-click="togglePassword" data-csp-arg-0="login-pass" data-csp-arg-0-kind="string" data-csp-arg-1="" data-csp-arg-1-kind="element" aria-label="Show password">
                 <span class="material-symbols-rounded eye-icon">visibility</span>
               </button>
             </div>
@@ -835,17 +832,17 @@
 
         <div class="auth-row auth-row--between">
           <label class="remember-check"><input type="checkbox" id="remember-me"> Remember me</label>
-          <button type="button" class="forgot-link" onclick="showAuthSection('forgot')">Forgot password?</button>
+          <button type="button" class="forgot-link" data-csp-click="showAuthSection" data-csp-arg-0="forgot" data-csp-arg-0-kind="string">Forgot password?</button>
         </div>
 
-        <button type="button" class="btn btn-primary w-full auth-submit-btn" id="customer-login-submit" onclick="doLogin()">Log In</button>
+        <button type="button" class="btn btn-primary w-full auth-submit-btn" id="customer-login-submit" data-csp-click="doLogin">Log In</button>
 
         <div class="auth-switch">
-          Don&apos;t have an account? <button type="button" onclick="showAuthSection('signup')">Sign Up</button>
+          Don&apos;t have an account? <button type="button" data-csp-click="showAuthSection" data-csp-arg-0="signup" data-csp-arg-0-kind="string">Sign Up</button>
         </div>
       </div>
 
-      <div id="auth-signup" class="auth-box" style="display:none">
+      <div id="auth-signup" class="auth-box" hidden>
         <div class="auth-logo">
           <span class="auth-logo-mark">Y</span>
           <div>
@@ -877,27 +874,34 @@
 
         <div class="form-group icon-field">
           <label class="form-label is-required" for="su-pass">Password</label>
-          <small id="su-pass-feedback" class="form-label signup-field-feedback" aria-live="polite">Use 8–128 characters.</small>
+          <small id="su-pass-feedback" class="form-label signup-field-feedback" aria-live="polite"></small>
           <div class="signup-input-wrap">
             <span class="material-symbols-rounded signup-leading-icon">lock</span>
             <div class="password-wrap">
-              <input class="form-input" type="password" placeholder="Create a strong password" id="su-pass" autocomplete="new-password" required minlength="8" maxlength="128" aria-describedby="su-pass-feedback">
-              <button type="button" class="eye-btn" onclick="togglePassword('su-pass', this)" aria-label="Show password">
+              <input class="form-input" type="password" placeholder="Create a strong password" id="su-pass" autocomplete="new-password" required minlength="8" maxlength="128" aria-describedby="su-pass-feedback signup-password-requirements">
+              <button type="button" class="eye-btn" data-csp-click="togglePassword" data-csp-arg-0="su-pass" data-csp-arg-0-kind="string" data-csp-arg-1="" data-csp-arg-1-kind="element" aria-label="Show password">
                 <span class="material-symbols-rounded eye-icon">visibility</span>
               </button>
             </div>
           </div>
-          <div class="pwd-strength" id="pwd-bar"></div>
+          <div class="password-strength-panel">
+            <div class="password-strength-heading"><span>Password Strength</span><strong id="signup-password-strength-label">Weak</strong></div>
+            <div class="password-strength-track" aria-hidden="true"><div class="pwd-strength" id="pwd-bar" data-strength="empty"></div></div>
+            <ul class="password-requirements" id="signup-password-requirements" aria-live="polite">
+              <li id="signup-password-length"><span aria-hidden="true">&#10003;</span>Use at least 8 characters.</li>
+              <li id="signup-password-content"><span aria-hidden="true">&#10003;</span>At least one non-whitespace character</li>
+            </ul>
+          </div>
         </div>
 
         <div class="form-group icon-field">
           <label class="form-label is-required" for="su-confirm-pass">Confirm Password</label>
-          <small id="su-confirm-pass-feedback" class="form-label signup-field-feedback" aria-live="polite"></small>
+          <small id="su-confirm-pass-feedback" class="form-label signup-field-feedback password-match-feedback" aria-live="polite"></small>
           <div class="signup-input-wrap">
             <span class="material-symbols-rounded signup-leading-icon">lock</span>
             <div class="password-wrap">
               <input class="form-input" type="password" placeholder="Re-enter your password" id="su-confirm-pass" autocomplete="new-password" required minlength="8" maxlength="128" aria-describedby="su-confirm-pass-feedback">
-              <button type="button" class="eye-btn" onclick="togglePassword('su-confirm-pass', this)" aria-label="Show password">
+              <button type="button" class="eye-btn" data-csp-click="togglePassword" data-csp-arg-0="su-confirm-pass" data-csp-arg-0-kind="string" data-csp-arg-1="" data-csp-arg-1-kind="element" aria-label="Show password">
                 <span class="material-symbols-rounded eye-icon">visibility</span>
               </button>
             </div>
@@ -905,14 +909,14 @@
         </div>
 
         <div id="signup-form-status" class="form-label signup-form-status" role="status" aria-live="polite"></div>
-        <button type="button" class="btn btn-primary w-full auth-submit-btn" id="signup-btn" onclick="doSignup()" disabled>Create Account</button>
+        <button type="button" class="btn btn-primary w-full auth-submit-btn" id="signup-btn" data-csp-click="doSignup" disabled>Create Account</button>
 
         <div class="auth-switch">
-          Already have an account? <button type="button" onclick="showAuthSection('login')">Log In</button>
+          Already have an account? <button type="button" data-csp-click="showAuthSection" data-csp-arg-0="login" data-csp-arg-0-kind="string">Log In</button>
         </div>
       </div>
 
-      <div id="auth-forgot" class="auth-box" style="display:none;">
+      <div id="auth-forgot" class="auth-box" hidden>
         <div class="auth-logo">
           <span class="auth-logo-mark">Y</span>
           <div>
@@ -930,17 +934,17 @@
             <span class="material-symbols-rounded auth-leading-icon">mail</span>
             <input class="form-input" type="email" placeholder="Enter your email" id="forgot-email" autocomplete="email">
           </div>
-          <div id="forgot-email-error" class="field-error" style="display:none;"></div>
+          <div id="forgot-email-error" class="field-error" hidden></div>
         </div>
 
-        <button type="button" class="btn btn-primary w-full auth-submit-btn" id="forgot-password-submit" onclick="doForgotPassword()">Send Reset Link</button>
+        <button type="button" class="btn btn-primary w-full auth-submit-btn" id="forgot-password-submit" data-csp-click="doForgotPassword">Send Reset Link</button>
 
         <div class="auth-switch">
-          Remembered your password? <button type="button" onclick="showAuthSection('login')">Back to Login</button>
+          Remembered your password? <button type="button" data-csp-click="showAuthSection" data-csp-arg-0="login" data-csp-arg-0-kind="string">Back to Login</button>
         </div>
       </div>
 
-      <div id="auth-reset" class="auth-box" style="display:none">
+      <div id="auth-reset" class="auth-box" hidden>
         <div class="auth-logo">
           <span class="auth-logo-mark">Y</span>
           <div>
@@ -956,15 +960,28 @@
           <label class="form-label is-required" for="reset-token">Reset Token</label>
           <div class="auth-input-wrap">
             <span class="material-symbols-rounded auth-leading-icon">key</span>
-            <input id="reset-token" class="form-input" type="text" placeholder="Paste reset token">
+            <input id="reset-token" class="form-input" type="text" placeholder="Paste reset token" aria-describedby="reset-token-feedback">
           </div>
+          <small class="field-validation-feedback" id="reset-token-feedback" aria-live="polite"></small>
         </div>
 
         <div class="form-group icon-field">
           <label class="form-label is-required" for="reset-new-pass">New Password</label>
           <div class="auth-input-wrap">
             <span class="material-symbols-rounded auth-leading-icon">lock</span>
-            <input id="reset-new-pass" class="form-input" type="password" placeholder="Enter new password" autocomplete="new-password" minlength="8" maxlength="128">
+            <div class="password-wrap">
+              <input id="reset-new-pass" class="form-input" type="password" placeholder="Enter new password" autocomplete="new-password" minlength="8" maxlength="128" aria-describedby="reset-new-pass-feedback manual-reset-password-requirements">
+              <button type="button" class="eye-btn" data-csp-click="togglePassword" data-csp-arg-0="reset-new-pass" data-csp-arg-0-kind="string" data-csp-arg-1="" data-csp-arg-1-kind="element" aria-label="Show password"><span class="material-symbols-rounded eye-icon">visibility</span></button>
+            </div>
+          </div>
+          <small class="field-validation-feedback" id="reset-new-pass-feedback" aria-live="polite"></small>
+          <div class="password-strength-panel">
+            <div class="password-strength-heading"><span>Password Strength</span><strong id="manual-reset-password-strength-label">Weak</strong></div>
+            <div class="password-strength-track" aria-hidden="true"><div class="pwd-strength" id="manual-reset-password-strength-bar" data-strength="empty"></div></div>
+            <ul class="password-requirements" id="manual-reset-password-requirements" aria-live="polite">
+              <li id="manual-reset-password-length"><span aria-hidden="true">&#10003;</span>Use at least 8 characters.</li>
+              <li id="manual-reset-password-content"><span aria-hidden="true">&#10003;</span>At least one non-whitespace character</li>
+            </ul>
           </div>
         </div>
 
@@ -972,14 +989,18 @@
           <label class="form-label is-required" for="reset-confirm-pass">Confirm New Password</label>
           <div class="auth-input-wrap">
             <span class="material-symbols-rounded auth-leading-icon">lock_reset</span>
-            <input id="reset-confirm-pass" class="form-input" type="password" placeholder="Confirm new password" autocomplete="new-password" minlength="8" maxlength="128">
+            <div class="password-wrap">
+              <input id="reset-confirm-pass" class="form-input" type="password" placeholder="Confirm new password" autocomplete="new-password" minlength="8" maxlength="128" aria-describedby="manual-reset-password-match">
+              <button type="button" class="eye-btn" data-csp-click="togglePassword" data-csp-arg-0="reset-confirm-pass" data-csp-arg-0-kind="string" data-csp-arg-1="" data-csp-arg-1-kind="element" aria-label="Show password"><span class="material-symbols-rounded eye-icon">visibility</span></button>
+            </div>
           </div>
+          <small class="password-match-feedback" id="manual-reset-password-match" aria-live="polite"></small>
         </div>
 
-        <button type="button" class="btn btn-primary w-full auth-submit-btn" id="manual-reset-submit" onclick="doResetPassword()">Reset Password</button>
+        <button type="button" class="btn btn-primary w-full auth-submit-btn" id="manual-reset-submit" data-csp-click="doResetPassword" disabled>Reset Password</button>
 
         <div class="auth-switch">
-          <button type="button" onclick="showAuthSection('login')">Back to Login</button>
+          <button type="button" data-csp-click="showAuthSection" data-csp-arg-0="login" data-csp-arg-0-kind="string">Back to Login</button>
         </div>
       </div>
     </div>
@@ -993,10 +1014,10 @@
 
   <!-- -- Topbar -- -->
   <header class="app-header customer-topbar">
-    <button type="button" class="customer-menu-toggle" onclick="toggleCustomerSidebar()" aria-label="Open navigation" aria-controls="customer-sidebar" aria-expanded="false">
+    <button type="button" class="customer-menu-toggle" data-csp-click="toggleCustomerSidebar" aria-label="Open navigation" aria-controls="customer-sidebar" aria-expanded="false">
       <span class="material-symbols-rounded">menu</span>
     </button>
-    <button type="button" class="header-logo customer-topbar-logo" onclick="custNav('dashboard')" aria-label="Go to dashboard">
+    <button type="button" class="header-logo customer-topbar-logo" data-csp-click="custNav" data-csp-arg-0="dashboard" data-csp-arg-0-kind="string" aria-label="Go to dashboard">
       <span class="material-symbols-rounded">celebration</span>
       <span>Customer Portal</span>
     </button>
@@ -1008,7 +1029,7 @@
 
       <!-- Messages -->
       <div class="header-pop-wrap">
-        <button type="button" class="icon-btn" onclick="toggleMessageDrop('c')" aria-label="Messages" aria-haspopup="true" aria-expanded="false" aria-controls="message-c">
+        <button type="button" class="icon-btn" data-csp-click="toggleMessageDrop" data-csp-arg-0="c" data-csp-arg-0-kind="string" aria-label="Messages" aria-haspopup="true" aria-expanded="false" aria-controls="message-c">
           <span class="material-symbols-rounded">forum</span>
           <span class="notif-badge" id="message-badge-c"></span>
         </button>
@@ -1016,14 +1037,14 @@
       </div>
 
       <!-- Cart -->
-      <button class="icon-btn cart-btn" type="button" onclick="toggleCart()" aria-label="Open cart" aria-controls="cart-sidebar" aria-expanded="false">
+      <button class="icon-btn cart-btn" type="button" data-csp-click="toggleCart" aria-label="Open cart" aria-controls="cart-sidebar" aria-expanded="false">
         <span class="material-symbols-rounded">shopping_cart</span>
         <span class="cart-badge" id="cart-badge-c"></span>
       </button>
 
       <!-- Notifications -->
       <div class="header-pop-wrap">
-        <button type="button" class="icon-btn" onclick="toggleNotif('c')" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" aria-controls="notif-c">
+        <button type="button" class="icon-btn" data-csp-click="toggleNotif" data-csp-arg-0="c" data-csp-arg-0-kind="string" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" aria-controls="notif-c">
           <span class="material-symbols-rounded">notifications</span>
           <span class="notif-badge" id="notif-badge-c"></span>
         </button>
@@ -1031,7 +1052,7 @@
       </div>
 <!-- Profile -->
       <div class="header-pop-wrap">
-        <button type="button" class="profile-btn" onclick="toggleProfileDrop('c')" aria-label="Open profile menu" aria-haspopup="true" aria-expanded="false" aria-controls="profile-drop-c">
+        <button type="button" class="profile-btn" data-csp-click="toggleProfileDrop" data-csp-arg-0="c" data-csp-arg-0-kind="string" aria-label="Open profile menu" aria-haspopup="true" aria-expanded="false" aria-controls="profile-drop-c">
           <div class="avatar js-customer-initial">C</div>
           <div class="profile-meta">
             <div class="profile-name js-customer-name">Customer</div>
@@ -1044,26 +1065,29 @@
             <div class="avatar customer-profile-menu-avatar js-customer-initial">C</div>
             <div class="customer-profile-menu-identity">
               <strong class="js-customer-name">Customer</strong>
-              <span class="js-customer-email">Customer account</span>
               <small class="js-customer-role">Customer</small>
             </div>
           </div>
           <div class="customer-profile-menu-items">
-          <button type="button" class="profile-dropdown-item" onclick="custNav('settings');closeAllDrops()">
-            <span class="material-symbols-rounded">settings</span>
-            Settings
-          </button>
-          <button type="button" class="profile-dropdown-item" onclick="toggleMessageDrop('c')">
-            <span class="material-symbols-rounded">forum</span>
-            Messages
-          </button>
-          <button type="button" class="profile-dropdown-item" onclick="toggleNotif('c')">
-            <span class="material-symbols-rounded">notifications</span>
-            Notifications
-          </button>
+            <button type="button" class="profile-dropdown-item" data-csp-click="navigateCustomerAndCloseDrops" data-csp-arg-0="profile" data-csp-arg-0-kind="string">
+              <span class="material-symbols-rounded">person</span>
+              My Profile
+            </button>
+            <button type="button" class="profile-dropdown-item" data-csp-click="navigateCustomerAndCloseDrops" data-csp-arg-0="account-settings" data-csp-arg-0-kind="string">
+              <span class="material-symbols-rounded">manage_accounts</span>
+              Account Settings
+            </button>
+            <label class="profile-dropdown-item customer-profile-theme-menu-toggle" for="customer-profile-dark-mode-toggle">
+              <span class="material-symbols-rounded">dark_mode</span>
+              <span>Dark Mode</span>
+              <span class="customer-theme-switch">
+                <input type="checkbox" id="customer-profile-dark-mode-toggle" role="switch" aria-label="Dark Mode" data-customer-theme-toggle data-csp-change="setCustomerDarkModeFromToggle" data-csp-arg-0="" data-csp-arg-0-kind="element">
+                <span class="customer-theme-switch-track" aria-hidden="true"><span class="customer-theme-switch-thumb"></span></span>
+              </span>
+            </label>
           </div>
           <div class="customer-profile-menu-divider" aria-hidden="true"></div>
-          <button type="button" class="profile-dropdown-item danger" onclick="confirmLogout()">
+          <button type="button" class="profile-dropdown-item danger" data-csp-click="confirmLogout">
             <span class="material-symbols-rounded">logout</span>
             Log Out
           </button>
@@ -1078,7 +1102,7 @@
 
     <!-- Sidebar -->
     <aside class="customer-sidebar customer-inner-scroll" id="customer-sidebar" aria-label="Customer navigation">
-      <button type="button" class="customer-sidebar-brand" onclick="custNav('dashboard')">
+      <button type="button" class="customer-sidebar-brand" data-csp-click="custNav" data-csp-arg-0="dashboard" data-csp-arg-0-kind="string">
         <span class="material-symbols-rounded">celebration</span>
         <span>Yus Party Shop</span>
       </button>
@@ -1086,23 +1110,23 @@
       <div class="customer-sidebar-section-label">Main</div>
 
       <nav class="customer-sidebar-nav">
-        <button type="button" class="customer-side-link active" id="cnav-dashboard" onclick="custNav('dashboard')" aria-current="page">
+        <button type="button" class="customer-side-link active" id="cnav-dashboard" data-csp-click="custNav" data-csp-arg-0="dashboard" data-csp-arg-0-kind="string" aria-current="page">
           <span class="material-symbols-rounded">home</span>
           Dashboard
         </button>
-        <button type="button" class="customer-side-link" id="cnav-packages" onclick="custNav('packages')">
+        <button type="button" class="customer-side-link" id="cnav-packages" data-csp-click="custNav" data-csp-arg-0="packages" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">redeem</span>
           Packages
         </button>
-        <button type="button" class="customer-side-link" id="cnav-services" onclick="custNav('services')">
+        <button type="button" class="customer-side-link" id="cnav-services" data-csp-click="custNav" data-csp-arg-0="services" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">design_services</span>
           Services
         </button>
-        <button type="button" class="customer-side-link" id="cnav-rentals" onclick="custNav('rentals')">
+        <button type="button" class="customer-side-link" id="cnav-rentals" data-csp-click="custNav" data-csp-arg-0="rentals" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">event_seat</span>
           Rentals
         </button>
-        <button type="button" class="customer-side-link" id="cnav-products" onclick="custNav('products')">
+        <button type="button" class="customer-side-link" id="cnav-products" data-csp-click="custNav" data-csp-arg-0="products" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">shopping_bag</span>
           Shop Items
         </button>
@@ -1112,13 +1136,17 @@
       <div class="customer-sidebar-section-label">My Records</div>
 
       <nav class="customer-sidebar-nav">
-        <button type="button" class="customer-side-link" id="cnav-bookings" onclick="custNav('bookings')">
+        <button type="button" class="customer-side-link" id="cnav-bookings" data-csp-click="custNav" data-csp-arg-0="bookings" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">event_note</span>
           My Bookings
         </button>
-        <button type="button" class="customer-side-link" id="cnav-orders" onclick="custNav('orders')">
+        <button type="button" class="customer-side-link" id="cnav-orders" data-csp-click="custNav" data-csp-arg-0="orders" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">receipt_long</span>
           My Orders
+        </button>
+        <button type="button" class="customer-side-link" id="cnav-requests" data-csp-click="custNav" data-csp-arg-0="requests" data-csp-arg-0-kind="string">
+          <span class="material-symbols-rounded">forum</span>
+          My Custom Requests
         </button>
       </nav>
 
@@ -1126,7 +1154,7 @@
       <div class="customer-sidebar-section-label">Tools</div>
 
       <nav class="customer-sidebar-nav">
-        <button type="button" class="customer-side-link customer-side-link-ai" id="cnav-budget" onclick="custNav('budget')">
+        <button type="button" class="customer-side-link customer-side-link-ai" id="cnav-budget" data-csp-click="custNav" data-csp-arg-0="budget" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">auto_awesome</span>
           AI Helper
         </button>
@@ -1136,13 +1164,17 @@
       <div class="customer-sidebar-section-label">Account</div>
 
       <nav class="customer-sidebar-nav">
-        <button type="button" class="customer-side-link" id="cnav-settings" onclick="custNav('settings')">
-          <span class="material-symbols-rounded">settings</span>
-          Settings
+        <button type="button" class="customer-side-link" id="cnav-profile" data-csp-click="custNav" data-csp-arg-0="profile" data-csp-arg-0-kind="string">
+          <span class="material-symbols-rounded">person</span>
+          My Profile
+        </button>
+        <button type="button" class="customer-side-link" id="cnav-account-settings" data-csp-click="custNav" data-csp-arg-0="account-settings" data-csp-arg-0-kind="string">
+          <span class="material-symbols-rounded">manage_accounts</span>
+          Account Settings
         </button>
       </nav>
     </aside>
-    <button type="button" class="customer-sidebar-backdrop" onclick="closeCustomerSidebar()" aria-label="Close navigation" tabindex="-1"></button>
+    <button type="button" class="customer-sidebar-backdrop" data-csp-click="closeCustomerSidebar" aria-label="Close navigation" tabindex="-1"></button>
 
     <!-- Main content -->
     <main class="customer-main" id="customer-content"></main>
@@ -1162,8 +1194,8 @@
     <p id="confirm-msg">Are you sure you want to proceed?</p>
     <div id="confirm-error" class="modal-inline-error" role="alert" hidden></div>
     <div class="confirm-actions">
-      <button type="button" class="btn btn-ghost" id="confirm-cancel-btn" onclick="closeConfirm()">Cancel</button>
-      <button type="button" class="btn btn-danger" id="confirm-ok-btn" onclick="executeConfirmAction()">Confirm</button>
+      <button type="button" class="btn btn-ghost" id="confirm-cancel-btn" data-csp-click="closeConfirm">Cancel</button>
+      <button type="button" class="btn btn-danger" id="confirm-ok-btn" data-csp-click="executeConfirmAction">Confirm</button>
     </div>
   </div>
 </div>
@@ -1175,7 +1207,7 @@
   type="button"
   class="chatbot-fab"
   id="chatbot-fab"
-  onclick="toggleChatbot()"
+  data-csp-click="toggleChatbot"
   title="Chat with Yus Party Assistant"
   aria-label="Open Yus Party Assistant"
 >
@@ -1203,16 +1235,16 @@
       </div>
     </div>
     <div class="chat-header-actions">
-      <button type="button" class="chat-close chat-minimize" onclick="minimizeChatbot()" aria-label="Minimize assistant"><span class="material-symbols-rounded">remove</span></button>
-      <button type="button" class="chat-close chat-dismiss" onclick="closeChatbot()" aria-label="Close and clear assistant"><span class="material-symbols-rounded">close</span></button>
+      <button type="button" class="chat-close chat-minimize" data-csp-click="minimizeChatbot" aria-label="Minimize assistant"><span class="material-symbols-rounded">remove</span></button>
+      <button type="button" class="chat-close chat-dismiss" data-csp-click="closeChatbot" aria-label="Close and clear assistant"><span class="material-symbols-rounded">close</span></button>
     </div>
   </div>
   <div class="chat-messages customer-inner-scroll" id="chat-messages" aria-live="polite" aria-relevant="additions text"></div>
   <div class="chat-quick customer-inner-scroll" id="chat-quick"></div>
   <div class="chat-input-row">
     <div class="chat-input-shell">
-      <input class="chat-input" id="chat-input" placeholder="Type a message..." aria-label="Message Yus Party Assistant" onkeydown="if(event.key==='Enter')sendChat()">
-      <button type="button" class="chat-send" onclick="sendChat()" aria-label="Send message"><span class="material-symbols-rounded" aria-hidden="true">send</span></button>
+      <input class="chat-input" id="chat-input" placeholder="Type a message..." aria-label="Message Yus Party Assistant" data-csp-keydown="sendChat" data-csp-key="Enter">
+      <button type="button" class="chat-send" data-csp-click="sendChat" aria-label="Send message"><span class="material-symbols-rounded" aria-hidden="true">send</span></button>
     </div>
   </div>
 </div>
@@ -1221,7 +1253,7 @@
 
 <div class="custom-alert-overlay" id="custom-alert" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="custom-alert-title" aria-describedby="custom-alert-message">
   <div class="custom-alert-box">
-    <button type="button" class="custom-alert-x" id="custom-alert-close-btn" aria-label="Close alert" onclick="closeCustomAlert()"><span class="material-symbols-rounded">close</span></button>
+    <button type="button" class="custom-alert-x" id="custom-alert-close-btn" aria-label="Close alert" data-csp-click="closeCustomAlert"><span class="material-symbols-rounded">close</span></button>
     <div class="custom-alert-icon" id="custom-alert-icon"><span class="material-symbols-rounded">info</span></div>
     <h3 id="custom-alert-title">Notice</h3>
     <div id="custom-alert-message"></div>
@@ -1231,7 +1263,7 @@
         type="button"
         class="btn btn-primary"
         id="custom-alert-ok-btn"
-        onclick="closeCustomAlert()">
+        data-csp-click="closeCustomAlert">
         OK
       </button>
     </div>
@@ -1239,9 +1271,11 @@
 </div>
 
 
+<script src="./js/shared/custom-request-helpers.js"></script>
 <script src="./js/customer/core/storage.js"></script>
 <script src="./js/customer/core/ui.js"></script>
 <script src="./js/customer/features/chatbot.js"></script>
+<script src="./js/customer/features/customer-ui-utils.js"></script>
 <script src="./js/customer/features/package-builder.js"></script>
 <script src="./js/customer/features/budget-estimator.js"></script>
 <script src="./js/customer/features/auth.js"></script>
@@ -1249,6 +1283,7 @@
 <script src="./js/customer/features/catalog.js"></script>
 <script src="./js/customer/features/cart.js"></script>
 <script src="./js/customer/features/checkout.js"></script>
+<script src="./js/customer/features/customer-booking-fulfillment.js"></script>
 <script src="./js/customer/features/bookings.js"></script>
 <script src="./js/customer/features/sales-orders.js"></script>
 <script src="./js/customer/features/payments.js"></script>
@@ -1257,6 +1292,7 @@
 <script src="./js/customer/features/dashboard.js"></script>
 <script src="./js/customer/features/notifications.js"></script>
 <script src="./js/customer/app.js"></script>
+<script src="./js/customer/core/actions.js"></script>
 
 </body>
 </html>

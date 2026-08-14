@@ -451,6 +451,7 @@ function createPayMongoWebhookRoutes({
         await finalizeSalesOrderPayment({
           salesOrderId:
             salesOrderIdFromMetadata,
+          checkoutSessionId,
           paymongoPaymentId,
           paidAmount
         });

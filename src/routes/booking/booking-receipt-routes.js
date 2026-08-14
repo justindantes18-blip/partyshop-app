@@ -5,27 +5,30 @@ const {
 } = require("../../database/query");
 
 const {
-  requireCustomer
+  requireCustomer,
+  requireBackOffice
 } = require("../../middleware/auth");
 
 const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  customerBookingDisplayModel
+} = require("../../services/booking/customer-booking-display");
+const {
+  loadTrustedBookingReceipt
+} = require("../../services/booking/trusted-booking-receipt");
+
 const bookingReceiptRoutes =
   express.Router();
 
-bookingReceiptRoutes.get(
-  "/customer-booking-receipt/:id",
-  requireCustomer,
-  async (req, res) => {
+async function sendBookingReceipt(req, res) {
     const bookingId = Number(
       req.params.id || 0
     );
 
-    const customerId = Number(
-      req.authUser.id
-    );
+    const customerId = Number(req.receiptCustomerId || req.authUser.id);
 
     if (!bookingId) {
       return res.status(400).json({
@@ -41,7 +44,7 @@ bookingReceiptRoutes.get(
           b.id,
           b.booking_code,
           b.customer_id,
-          b.customer_name,
+          COALESCE(NULLIF(TRIM(b.customer_name), ''), NULLIF(TRIM(u.full_name), ''), 'Customer') AS customer_name,
           b.event_type,
 
           DATE_FORMAT(
@@ -91,6 +94,7 @@ bookingReceiptRoutes.get(
           b.return_notes,
           b.booking_qr_token,
           b.package_name,
+          b.guest_count,
           b.subtotal,
           b.amount,
           b.downpayment_required,
@@ -101,12 +105,28 @@ bookingReceiptRoutes.get(
           b.payment_option,
           b.payment_status,
           b.status,
+          b.checkout_group_id,
           b.customer_selections,
           b.selected_addons,
           b.selected_variants,
           b.selected_catering_dishes,
           b.reference_images,
           b.service_options,
+          (SELECT cg.checkout_code FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS checkout_code,
+          (SELECT cg.sales_order_id FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS linked_sales_order_id,
+          (SELECT so.order_code FROM sales_orders so WHERE so.checkout_group_id = b.checkout_group_id AND so.customer_id = b.customer_id LIMIT 1) AS linked_order_code,
+          (SELECT cg.payment_required_now FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS checkout_payment_required_now,
+          (SELECT cg.booking_payment_required FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS checkout_booking_payment_required,
+          (SELECT cg.sales_payment_required FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS checkout_sales_payment_required,
+          (SELECT cg.payment_status FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS checkout_payment_status,
+          (SELECT cg.paymongo_checkout_id FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS checkout_paymongo_checkout_id,
+          (SELECT cg.paymongo_payment_id FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS checkout_paymongo_payment_id,
+          (SELECT DATE_FORMAT(cg.paid_at, '%Y-%m-%d %H:%i:%s') FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS checkout_paid_at,
+          (SELECT cg.booking_subtotal FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS checkout_booking_subtotal,
+          (SELECT cg.sales_subtotal FROM checkout_groups cg WHERE cg.id = b.checkout_group_id LIMIT 1) AS checkout_sales_subtotal,
+          (SELECT so.amount_paid FROM sales_orders so WHERE so.checkout_group_id = b.checkout_group_id AND so.customer_id = b.customer_id LIMIT 1) AS linked_sales_amount_paid,
+          (SELECT GROUP_CONCAT(bi2.item_name ORDER BY bi2.id SEPARATOR '|||') FROM booking_items bi2 WHERE bi2.booking_id = b.id) AS booking_items_text,
+          (SELECT GROUP_CONCAT(soi.item_name ORDER BY soi.id SEPARATOR '|||') FROM sales_orders so INNER JOIN sales_order_items soi ON soi.order_id = so.id WHERE so.checkout_group_id = b.checkout_group_id AND so.customer_id = b.customer_id) AS sales_items_text,
 
           DATE_FORMAT(
             b.created_at,
@@ -119,7 +139,7 @@ bookingReceiptRoutes.get(
           ) AS paid_at,
 
           u.email,
-          u.phone,
+          COALESCE(NULLIF(TRIM(b.alternate_contact_phone), ''), NULLIF(TRIM(u.phone), ''), '') AS phone,
           u.address
 
         FROM bookings b
@@ -145,165 +165,11 @@ bookingReceiptRoutes.get(
         });
       }
 
-      const booking =
-        bookings[0];
-
-      const items = await dbQuery(
-        `
-        SELECT
-          bi.id,
-          bi.inventory_id,
-          bi.item_name,
-          bi.qty,
-          bi.qty_released,
-          bi.qty_returned,
-          bi.qty_damaged,
-          bi.qty_lost,
-          bi.release_status,
-          bi.return_status,
-          bi.release_notes,
-          bi.return_notes,
-
-          DATE_FORMAT(
-            bi.released_at,
-            '%Y-%m-%d %H:%i:%s'
-          ) AS released_at,
-
-          DATE_FORMAT(
-            bi.returned_at,
-            '%Y-%m-%d %H:%i:%s'
-          ) AS returned_at,
-
-          COALESCE(
-            i.price,
-            0
-          ) AS unit_price,
-
-          bi.qty *
-          COALESCE(
-            i.price,
-            0
-          ) AS subtotal,
-
-          i.category,
-          i.item_type,
-          i.description
-
-        FROM booking_items bi
-
-        LEFT JOIN inventory i
-          ON bi.inventory_id = i.id
-
-        WHERE bi.booking_id = ?
-
-        ORDER BY bi.id ASC
-        `,
-        [booking.id]
-      );
-
-      return res.json({
-        booking: {
-          ...booking,
-
-          subtotal: Number(
-            booking.subtotal ||
-            booking.amount ||
-            0
-          ),
-
-          amount: Number(
-            booking.amount ||
-            booking.subtotal ||
-            0
-          ),
-
-          amount_paid: Number(
-            booking.amount_paid ||
-            booking.paid_amount ||
-            0
-          ),
-
-          paid_amount: Number(
-            booking.paid_amount ||
-            booking.amount_paid ||
-            0
-          ),
-
-          balance: Number(
-            booking.balance || 0
-          )
-        },
-
-        items: (items || []).map(
-          (item) => ({
-            id:
-              item.id,
-
-            inventory_id:
-              item.inventory_id,
-
-            item_name:
-              item.item_name || "",
-
-            qty:
-              Number(item.qty || 0),
-
-            qty_released:
-              Number(
-                item.qty_released || 0
-              ),
-
-            qty_returned:
-              Number(
-                item.qty_returned || 0
-              ),
-
-            qty_damaged:
-              Number(
-                item.qty_damaged || 0
-              ),
-
-            qty_lost:
-              Number(
-                item.qty_lost || 0
-              ),
-
-            release_status:
-              item.release_status || "",
-
-            return_status:
-              item.return_status || "",
-
-            release_notes:
-              item.release_notes || "",
-
-            return_notes:
-              item.return_notes || "",
-
-            released_at:
-              item.released_at || "",
-
-            returned_at:
-              item.returned_at || "",
-
-            unit_price:
-              Number(
-                item.unit_price || 0
-              ),
-
-            subtotal:
-              Number(
-                item.subtotal || 0
-              ),
-
-            category:
-              item.category || "",
-
-            item_type:
-              item.item_type || ""
-          })
-        )
-      });
+      const receipt = await loadTrustedBookingReceipt({
+        bookingRow: bookings[0],
+        customerId
+      }, dbQuery);
+      return res.json(receipt);
     } catch (error) {
       logServerError(
         "load customer booking receipt",
@@ -314,6 +180,37 @@ bookingReceiptRoutes.get(
         message:
           "Failed to load booking receipt."
       });
+    }
+}
+
+bookingReceiptRoutes.get(
+  "/customer-booking-receipt/:id",
+  requireCustomer,
+  sendBookingReceipt
+);
+
+bookingReceiptRoutes.get(
+  "/admin-booking-receipt/:id",
+  requireBackOffice,
+  async (req, res) => {
+    const bookingId = Number(req.params.id || 0);
+    if (!bookingId) {
+      return res.status(400).json({ message: "Booking ID is required." });
+    }
+
+    try {
+      const owners = await dbQuery(
+        "SELECT customer_id FROM bookings WHERE id = ? LIMIT 1",
+        [bookingId]
+      );
+      if (!owners.length) {
+        return res.status(404).json({ message: "Booking receipt not found." });
+      }
+      req.receiptCustomerId = Number(owners[0].customer_id || 0);
+      return sendBookingReceipt(req, res);
+    } catch (error) {
+      logServerError("authorize admin booking receipt", error);
+      return res.status(500).json({ message: "Failed to load booking receipt." });
     }
   }
 );
@@ -413,25 +310,121 @@ bookingReceiptRoutes.get(
         ]
       );
 
-      return res.json(
-        (receipts || []).map(
-          (receipt) => ({
-            ...receipt,
-
-            total_amount: Number(
-              receipt.total_amount || 0
-            ),
-
-            amount_paid: Number(
-              receipt.amount_paid || 0
-            ),
-
-            balance_after: Number(
-              receipt.balance_after || 0
-            )
-          })
-        )
+      const bookingRows = await dbQuery(
+        `SELECT
+           b.id,
+           b.booking_code,
+           b.customer_id,
+           b.event_type,
+           b.event_date,
+           b.package_name,
+           b.customer_selections,
+           b.subtotal,
+           b.amount,
+           b.amount_paid,
+           b.paid_amount,
+           b.balance,
+           b.checkout_group_id,
+           cg.checkout_code,
+           cg.booking_id AS checkout_booking_id,
+           cg.sales_order_id AS linked_sales_order_id,
+           cg.booking_subtotal AS checkout_booking_subtotal,
+           cg.sales_subtotal AS checkout_sales_subtotal,
+           cg.booking_payment_required,
+           cg.sales_payment_required,
+           cg.payment_required_now,
+           cg.payment_option AS checkout_payment_option,
+           cg.remaining_booking_balance,
+           cg.payment_status AS checkout_payment_status,
+           cg.paymongo_checkout_id,
+           cg.paymongo_payment_id,
+           DATE_FORMAT(cg.paid_at, '%Y-%m-%d %H:%i:%s') AS checkout_paid_at,
+           so.order_code AS linked_order_code,
+           so.amount_paid AS linked_sales_amount_paid,
+           (SELECT GROUP_CONCAT(bi.item_name ORDER BY bi.id SEPARATOR '|||') FROM booking_items bi WHERE bi.booking_id = b.id) AS booking_items_text,
+           (SELECT GROUP_CONCAT(soi.item_name ORDER BY soi.id SEPARATOR '|||') FROM sales_order_items soi WHERE soi.order_id = so.id) AS sales_items_text
+         FROM bookings b
+         LEFT JOIN checkout_groups cg ON cg.id = b.checkout_group_id
+         LEFT JOIN sales_orders so
+           ON so.id = cg.sales_order_id
+          AND so.customer_id = b.customer_id
+         WHERE b.id = ?
+           AND b.customer_id = ?
+         LIMIT 1`,
+        [bookingId, customerId]
       );
+
+      const bookingDisplay = bookingRows.length
+        ? customerBookingDisplayModel(bookingRows[0])
+        : null;
+      const normalizedReceipts = (receipts || []).map(receipt => ({
+        ...receipt,
+        total_amount: Number(receipt.total_amount || 0),
+        amount_paid: Number(receipt.amount_paid || 0),
+        balance_after: Number(receipt.balance_after || 0)
+      }));
+
+      if (!bookingDisplay?.is_combined_checkout) {
+        return res.json(normalizedReceipts);
+      }
+
+      const combinedTotal = Number(bookingDisplay.total || 0);
+      const linkedSalesPaid = Number(bookingRows[0].linked_sales_amount_paid || 0);
+      const hasPaidCheckout =
+        String(bookingRows[0].checkout_payment_status || "").toLowerCase() === "paid";
+
+      if (!normalizedReceipts.length && !hasPaidCheckout) {
+        return res.json([]);
+      }
+
+      const latestBookingReceipt = normalizedReceipts.at(-1) || {};
+      const bookingPaymentsPaid = Number(
+        bookingRows[0].amount_paid || bookingRows[0].paid_amount || 0
+      );
+      const combinedPaid = Number(
+        (bookingPaymentsPaid + linkedSalesPaid).toFixed(2)
+      );
+      const remainingCombinedBalance = Number(
+        Math.max(0, combinedTotal - combinedPaid).toFixed(2)
+      );
+      const isCustomPackage = Boolean(bookingDisplay.is_custom_package);
+
+      return res.json([{
+        ...latestBookingReceipt,
+        transaction_id: `CG-${bookingRows[0].checkout_group_id}`,
+        receipt_no: `RCPT-${bookingRows[0].checkout_code || bookingRows[0].booking_code}`,
+        booking_id: bookingRows[0].id,
+        booking_code: bookingRows[0].booking_code,
+        customer_id: bookingRows[0].customer_id,
+        event_type: bookingRows[0].event_type,
+        event_date: bookingRows[0].event_date,
+        package_name: isCustomPackage ? "Custom Package" : bookingRows[0].package_name,
+        payment_type: "combined_checkout",
+        receipt_label: "Combined Receipt",
+        checkout_group_id: Number(bookingRows[0].checkout_group_id),
+        checkout_code: bookingRows[0].checkout_code || "",
+        sales_order_id: Number(bookingRows[0].linked_sales_order_id || 0),
+        order_code: bookingRows[0].linked_order_code || "",
+        booking_subtotal: Number(bookingRows[0].checkout_booking_subtotal || 0),
+        shop_items_subtotal: Number(bookingRows[0].checkout_sales_subtotal || 0),
+        booking_payment_required: Number(bookingRows[0].booking_payment_required || 0),
+        shop_items_payment_required: Number(bookingRows[0].sales_payment_required || 0),
+        amount_due_now: Number(bookingRows[0].payment_required_now || 0),
+        total_amount: combinedTotal,
+        amount_paid: combinedPaid,
+        balance_after: remainingCombinedBalance,
+        remaining_balance: remainingCombinedBalance,
+        remaining_booking_balance: remainingCombinedBalance,
+        payment_plan: bookingRows[0].checkout_payment_option || "full",
+        payment_method: latestBookingReceipt.payment_method || "gcash",
+        payment_status: remainingCombinedBalance > 0
+          ? (combinedPaid > 0 ? "partial" : "unpaid")
+          : "paid",
+        checkout_payment_status: bookingRows[0].checkout_payment_status || "",
+        paymongo_checkout_id: latestBookingReceipt.paymongo_checkout_id || bookingRows[0].paymongo_checkout_id,
+        paymongo_payment_id: latestBookingReceipt.paymongo_payment_id || bookingRows[0].paymongo_payment_id,
+        paid_at: latestBookingReceipt.paid_at || bookingRows[0].checkout_paid_at
+      }]);
     } catch (error) {
       logServerError(
         "load customer receipts",

@@ -42,7 +42,7 @@ router.post(
     const state = getAiBuilderSessionConfiguration(req, id);
     if (Number(submittedBody.configuration_version) !== Number(state.configurationVersion)) throw Object.assign(new Error("This configuration version is stale."), { statusCode: 409 });
     const plan = purgeAiBuilderSessionPlans(req)[state.planId];
-    if (!plan || Number(plan.version) !== Number(state.planVersion)) throw Object.assign(new Error("The source AI plan is no longer current."), { statusCode: 409 });
+    if (!plan || Number(plan.version) !== Number(state.planVersion)) throw Object.assign(new Error("The source Custom Package is no longer current."), { statusCode: 409 });
     const manifest = await loadAiBuilderConfigurationManifest(plan, state.planType);
     const manifestMap = new Map(manifest.components.map(component => [component.key, component]));
     if (Object.keys(submittedBody.components).some(key => !manifestMap.has(key))) throw Object.assign(new Error("A submitted component does not belong to this trusted plan."), { statusCode: 400 });
@@ -61,6 +61,7 @@ router.post(
       const selected = component.optional ? submitted.selected === true : true;
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10000 || component.key.startsWith("shop_item:") && /decorations/i.test(component.name) && quantity !== 1 || component.included && quantity !== Number(component.quantity)) throw Object.assign(new Error(`Invalid quantity for ${component.name}.`), { statusCode: 400 });
       const config = component.configuration || {};
+      if (config.quantity_fixed && quantity !== Number(component.quantity || 1)) throw Object.assign(new Error(`The trusted billing quantity for ${component.name} cannot be edited directly.`), { statusCode: 400 });
       if (selected && !component.included) configuredTotal += Number(component.unit_price || 0) * quantity;
       const variants = config.variants || [];
       const variantId = submitted.variant_id == null || submitted.variant_id === "" ? null : Number(submitted.variant_id);
@@ -97,6 +98,7 @@ router.post(
       }
       if (!complete) missing.push(component.key);
       const message = cleanAiBuilderText(submitted.customization_message || "", 500);
+      if (message && config.customization_available !== true) throw Object.assign(new Error(`${component.name} does not accept customization requests.`), { statusCode: 400 });
       stored[component.key] = { selected, quantity, variantId, servingStyleId: styleId, dishIds, optionIds, coverageTypeId: coverageId, deliverableIds, durationHours, customizationMessage: message, referencePath: uploadedReferenceByKey.get(component.key) || state.components?.[component.key]?.referencePath || "" };
       if (selected) {
         configuredTotal += variant ? Number(variant.price_adjustment || 0) * quantity : 0;
@@ -109,8 +111,11 @@ router.post(
     configuredTotal = sharedValidation.configuredTotal;
     state.components = sharedValidation.components; state.configurationVersion += 1; state.updatedAt = Date.now(); state.expiresAt = Date.now() + AI_BUILDER_PLAN_TTL_MS;
     state.completionStatus = sharedValidation.completionStatus;
+    const drafts = isPlainObject(req.session.aiBuilderCheckoutDrafts) ? req.session.aiBuilderCheckoutDrafts : {};
+    for (const [draftId, draft] of Object.entries(drafts)) if (draft?.configurationId === id) delete drafts[draftId];
+    req.session.aiBuilderCheckoutDrafts = drafts;
     await saveCurrentSession(req);
-    return res.json({ success: true, data: { configuration_id: id, configuration_version: state.configurationVersion, completion_status: state.completionStatus, configured_total: configuredTotal, difference_from_ai_plan: configuredTotal - Number(manifest.plan.total || 0), validation_notes: state.completionStatus.missing_components.length ? ["Complete every required selection before preparing checkout."] : ["All trusted configuration requirements are complete."] } });
+    return res.json({ success: true, data: { configuration_id: id, configuration_version: state.configurationVersion, completion_status: state.completionStatus, configured_total: configuredTotal, difference_from_ai_plan: configuredTotal - Number(manifest.plan.total || 0), saved_components: state.components, validation_notes: state.completionStatus.missing_components.length ? ["Complete every required selection before preparing checkout."] : ["All trusted configuration requirements are complete."] } });
   } catch (error) {
     uploadedConfigurationPaths.forEach(safeDeleteUploadFile);
     return safeAiConfigurationError(res, error, "save AI package configuration");

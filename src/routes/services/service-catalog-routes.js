@@ -18,6 +18,11 @@ const {
 } = require("../../services/services/service-catalog-enrichment");
 
 const {
+  attachServiceEventTypes,
+  serviceSupportsEvent
+} = require("../../services/services/service-event-compatibility");
+
+const {
   DEBUG
 } = require("../../utils/shared/logger");
 
@@ -61,15 +66,14 @@ function createServiceCatalogRoutes({
            ORDER BY id DESC`
         );
 
-        const services =
-          await attachServiceChildren(
-            rows || []
-          );
+        const servicesWithEvents = await attachServiceEventTypes(rows || [], dbQuery);
+        const services = await attachServiceChildren(servicesWithEvents);
 
         if (hasBackOfficeAccess) {
           return res.json(services);
         }
 
+        const requestedEventType = String(req.query.event_type || "").trim();
         return res.json(
           services
             .filter(
@@ -77,7 +81,8 @@ function createServiceCatalogRoutes({
                 String(
                   service.status || ""
                 ).toLowerCase() ===
-                "active"
+                "active" &&
+                (!requestedEventType || serviceSupportsEvent(service, requestedEventType))
             )
             .map(
               filterPublicServiceChildren
