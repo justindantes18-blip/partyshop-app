@@ -1,3 +1,7 @@
+const {
+  OPERATIONAL_SOURCE_CATEGORIES
+} = require("../../finance/operational-source-classification");
+
 const WORKSPACE_TOOL_NAMES = new Set([
   "get_booking",
   "search_bookings",
@@ -8,11 +12,13 @@ const WORKSPACE_TOOL_NAMES = new Set([
   "get_sales_order",
   "get_recent_sales_orders",
   "search_customers",
+  "get_customer_operational_summary",
   "get_inventory_status",
   "get_catalog",
   "check_rental_availability",
   "check_booking_rental_availability",
   "get_revenue_comparison",
+  "get_collection_source_breakdown",
   "get_revenue_summary_range",
   "get_revenue_series",
   "get_booking_series",
@@ -34,19 +40,7 @@ const WORKSPACE_NAVIGATION = Object.freeze({
 
 const WORKSPACE_CHART_TYPES = new Set(["line", "bar", "pie", "doughnut"]);
 
-const WORKSPACE_REVENUE_CATEGORIES = new Set([
-  "Packages",
-  "Sales Orders",
-  "Bookings",
-  "Services",
-  "Catering",
-  "Photography & Video",
-  "Host / Emcee",
-  "Clown / Magician",
-  "Sound Operator",
-  "Light Operator",
-  "Others"
-]);
+const WORKSPACE_REVENUE_CATEGORIES = new Set(OPERATIONAL_SOURCE_CATEGORIES);
 
 const WORKSPACE_PLAN_PRESENTATIONS = new Set(["auto", "chart", "table", "summary"]);
 const MAX_WORKSPACE_PLAN_TOOLS = 3;
@@ -147,6 +141,13 @@ function validateWorkspaceToolArguments(toolName, rawArguments = {}) {
     case "get_top_packages":
       return { limit: limitedResultCount(args.limit) };
     case "search_customers": return { query: boundedText(args.query, 80), limit: limitedResultCount(args.limit) };
+    case "get_customer_operational_summary": {
+      assertOnlyKeys(args, new Set(["customerId", "query", "limit"]), "Customer summary arguments");
+      const customerId = positiveInteger(args.customerId);
+      const query = boundedText(args.query, 80);
+      if (!customerId && !query) throw new TypeError("A customer ID or customer search value is required.");
+      return { customerId, query, limit: limitedResultCount(args.limit, 10) };
+    }
     case "get_inventory_status": return {
       inventoryId: positiveInteger(args.inventoryId),
       query: boundedText(args.query, 80),
@@ -158,13 +159,25 @@ function validateWorkspaceToolArguments(toolName, rawArguments = {}) {
       query: boundedText(args.query, 80),
       limit: limitedResultCount(args.limit)
     };
-    case "check_rental_availability": return {
-      inventoryId: positiveInteger(args.inventoryId, { required: true }),
-      startDate: dateOnly(args.startDate, { required: true }),
-      endDate: dateOnly(args.endDate || args.startDate, { required: true }),
-      quantity: positiveInteger(args.quantity || 1, { required: true, maximum: 10000 })
-    };
+    case "check_rental_availability": {
+      assertOnlyKeys(args, new Set(["inventoryId", "query", "startDate", "endDate", "quantity"]), "Rental availability arguments");
+      const inventoryId = positiveInteger(args.inventoryId);
+      const query = boundedText(args.query, 80);
+      if (!inventoryId && !query) throw new TypeError("An inventory ID or rental item search value is required.");
+      const startDate = dateOnly(args.startDate, { required: true });
+      const endDate = dateOnly(args.endDate || args.startDate, { required: true });
+      assertDateRange(startDate, endDate);
+      return {
+        inventoryId,
+        query,
+        startDate,
+        endDate,
+        quantity: positiveInteger(args.quantity || 1, { required: true, maximum: 10000 })
+      };
+    }
     case "get_revenue_comparison": return { period: ["day", "week", "month"].includes(args.period) ? args.period : "month" };
+    case "get_collection_source_breakdown":
+      return historicalRangeArguments(args);
     case "get_revenue_summary_range":
     case "get_revenue_series":
       return historicalRangeArguments(args, { category: true });
@@ -210,6 +223,7 @@ function validateWorkspacePlan(rawPlan, { allowedPeriods = [] } = {}) {
   const argumentKeys = {
     get_revenue_summary_range: new Set(["startDate", "endDate", "bucket", "category"]),
     get_revenue_series: new Set(["startDate", "endDate", "bucket", "category"]),
+    get_collection_source_breakdown: new Set(["startDate", "endDate", "bucket"]),
     get_booking_series: new Set(["startDate", "endDate", "bucket"]),
     get_package_revenue_performance: new Set(["startDate", "endDate", "bucket", "limit"])
   };

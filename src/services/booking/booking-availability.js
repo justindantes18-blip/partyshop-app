@@ -44,8 +44,9 @@ function calculateRangeRentalAvailability({
   const requestedDates = eachDateInclusive(startDate, endDate);
   const requestedDateSet = new Set(requestedDates);
   const reservedByInventoryAndDate = new Map();
+  const conflictsByInventory = new Map();
 
-  for (const row of reservationRows || []) {
+  for (const [rowIndex, row] of (reservationRows || []).entries()) {
     const inventoryId = Number(row?.inventory_id || 0);
     const originalQuantity = Number(row?.qty ?? row?.reserved_qty ?? 0);
     if (!inventoryId || !Number.isFinite(originalQuantity) || originalQuantity <= 0) continue;
@@ -72,6 +73,24 @@ function calculateRangeRentalAvailability({
         key,
         Number(reservedByInventoryAndDate.get(key) || 0) + quantity
       );
+
+      const conflictKey = String(row.booking_id || row.booking_code || `row-${rowIndex}`);
+      if (!conflictsByInventory.has(inventoryId)) conflictsByInventory.set(inventoryId, new Map());
+      const inventoryConflicts = conflictsByInventory.get(inventoryId);
+      if (!inventoryConflicts.has(conflictKey)) {
+        inventoryConflicts.set(conflictKey, {
+          booking_code: String(row.booking_code || ""),
+          event_date: reservationStart,
+          event_end_date: reservationEnd,
+          booking_status: String(row.booking_status || row.status || ""),
+          reservedByDate: new Map()
+        });
+      }
+      const conflict = inventoryConflicts.get(conflictKey);
+      conflict.reservedByDate.set(
+        date,
+        Number(conflict.reservedByDate.get(date) || 0) + quantity
+      );
     }
   }
 
@@ -87,20 +106,34 @@ function calculateRangeRentalAvailability({
             Number(row.lost_quantity || 0)
         )
       : physicalQuantity;
-    const maximumReservedOnOneDay = requestedDates.reduce(
-      (maximum, date) => Math.max(
-        maximum,
-        Number(reservedByInventoryAndDate.get(`${inventoryId}:${date}`) || 0)
-      ),
-      0
-    );
+    let maximumReservedOnOneDay = 0;
+    let peakReservedDate = requestedDates[0] || "";
+    requestedDates.forEach(date => {
+      const reserved = Number(reservedByInventoryAndDate.get(`${inventoryId}:${date}`) || 0);
+      if (reserved > maximumReservedOnOneDay) {
+        maximumReservedOnOneDay = reserved;
+        peakReservedDate = date;
+      }
+    });
+    const conflictingReservations = Array.from(conflictsByInventory.get(inventoryId)?.values() || [])
+      .map(conflict => ({
+        booking_code: conflict.booking_code,
+        event_date: conflict.event_date,
+        event_end_date: conflict.event_end_date,
+        reserved_quantity: Number(conflict.reservedByDate.get(peakReservedDate) || 0),
+        booking_status: conflict.booking_status
+      }))
+      .filter(conflict => conflict.booking_code && conflict.reserved_quantity > 0)
+      .sort((left, right) => left.event_date.localeCompare(right.event_date) || left.booking_code.localeCompare(right.booking_code));
 
     return [inventoryId, {
       ...row,
       physical_quantity: physicalQuantity,
       usable_physical_quantity: usablePhysicalQuantity,
       reserved_quantity: maximumReservedOnOneDay,
-      available_quantity: usablePhysicalQuantity - maximumReservedOnOneDay
+      available_quantity: usablePhysicalQuantity - maximumReservedOnOneDay,
+      peak_reserved_date: peakReservedDate,
+      conflicting_reservations: conflictingReservations
     }];
   }));
 }
@@ -136,6 +169,9 @@ function createBookingAvailabilitySnapshotLoader({
       connection,
       `SELECT
          bi.inventory_id,
+         b.id AS booking_id,
+         b.booking_code,
+         b.status AS booking_status,
          bi.qty,
          COALESCE(bi.qty_returned, 0) AS qty_returned,
          COALESCE(bi.qty_damaged, 0) AS qty_damaged,

@@ -89,9 +89,15 @@ function custNav(page){
     setTimeout(loadCustomerProfile, 0);
   }
 
-  if (page === 'account-settings') {
-    setTimeout(bindCustomerPasswordChangeUx, 0);
-  }
+if (page === 'account-settings') {
+  setTimeout(() => {
+    bindCustomerPasswordChangeUx();
+
+    if (typeof loadCustomerPasskeys === "function") {
+      loadCustomerPasskeys();
+    }
+  }, 0);
+}
 
   if (page === 'products') {
     setTimeout(loadCustomerProducts, 0);

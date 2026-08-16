@@ -9,6 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0,0" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" defer></script>
+  <script src="/vendor/simplewebauthn/index.umd.min.js"defer></script>
   <script src="js/shared/custom-request-helpers.js" defer></script>
   <script src="js/admin/core/ops-formatters.js" defer></script>
   <script src="js/admin/core/ops-client.js" defer></script>
@@ -113,6 +114,26 @@
             <span id="adminLoginSubmitText">Login</span>
           </button>
         </form>
+        <div class="admin-auth-divider">
+          <span>OR</span>
+        </div>
+
+        <button
+          type="button"
+          class="admin-passkey-login-btn"
+          id="adminPasskeyLogin"
+        >
+          <span
+            class="material-symbols-rounded"
+            aria-hidden="true"
+          >
+            key
+          </span>
+
+          <span id="adminPasskeyLoginText">
+            Sign in with Passkey
+          </span>
+        </button>
       </article>
     </div>
   </section>
@@ -271,7 +292,7 @@
               <label class="wide">Search<input type="search" id="bookingSearch" placeholder="Search booking code, customer, or event..."></label>
               <div class="filter-actions"><button type="button" class="btn-secondary" id="bookingApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="bookingResetFilter">Reset</button></div>
             </div>
-            <div class="table-wrap"><table><thead><tr><th>Booking Code</th><th>Customer</th><th>Event Details</th><th>Event Date</th><th>Package / Services</th><th>Payment</th><th>Status</th><th>Actions</th></tr></thead><tbody id="bookingsBody"><tr><td colspan="8" class="table-empty">Loading bookings...</td></tr></tbody></table></div>
+            <div class="table-wrap"><table><thead><tr><th>Booking Code</th><th>Customer</th><th>Event Details</th><th>Event Date</th><th>Package / Services</th><th>Source / Category</th><th>Payment</th><th>Status</th><th>Actions</th></tr></thead><tbody id="bookingsBody"><tr><td colspan="9" class="table-empty">Loading bookings...</td></tr></tbody></table></div>
           </article>
         </section>
 
@@ -317,18 +338,18 @@
   <article class="kpi-card glow-violet">
     <span class="kpi-icon material-symbols-rounded">account_balance_wallet</span>
     <div>
-      <small id="txnCollectionsLabel">Package/Booking Sales</small>
+      <small id="txnCollectionsLabel">Booking / Package</small>
       <strong id="txnMonthly">—</strong>
-      <span id="txnMonthlySub">Booking-related collections</span>
+      <span id="txnMonthlySub">All booking-related collections</span>
     </div>
   </article>
 
   <article class="kpi-card glow-violet">
     <span class="kpi-icon material-symbols-rounded">donut_large</span>
     <div>
-      <small>Shop Product Sales</small>
+     <small>Sales Order Collections</small>
       <strong id="txnPartial">—</strong>
-      <span id="txnPartialSub">Sales orders / items sold</span>
+      <span id="txnPartialSub">Standalone sales order</span>
     </div>
   </article>
 
@@ -346,7 +367,7 @@
 <div class="dashboard-grid"><article class="glass-card chart-card">
   <div class="card-head"><h3 id="transactionsMonthlyTitle">Collections by Month</h3><span class="chip" id="transactionsMonthlyRange">Loading range</span></div><div class="chart-box"><canvas id="transactionsMonthlyChart"></canvas></div></article><article class="glass-card chart-card"><div class="card-head"><div><h3>Collections by Source / Category</h3><p>Shows where collected payments came from.</p></div></div><div class="donut-layout"><div class="chart-box donut-box"><canvas id="transactionsMethodChart"></canvas></div><div class="legend-list" id="transactionsMethodLegend"></div></div></article></div>
           <article class="glass-card table-card" id="transactionsReceiptsCard"><div class="tabs"><button class="tab is-active" type="button" data-transaction-tab="all">All Receipts</button><button class="tab" type="button" data-transaction-tab="booking">Booking / Rental Payments</button><button class="tab" type="button" data-transaction-tab="sales">Sales Orders / Shop Item Orders</button><button class="tab" type="button" data-transaction-tab="balances">Partial / Unpaid Balances</button></div><div class="filters-grid"><label>Date Range<input type="text" id="txnDateFilter" placeholder="YYYY, YYYY-MM, YYYY-MM-DD, or date range"></label><label>Payment Stage<select id="txnTypeFilter"><option value="">All Stages</option></select></label><label>Source / Category<select id="txnSourceFilter"><option value="">All Sources / Categories</option></select></label><label>Status<select id="txnStatusFilter"><option value="">All Statuses</option></select></label><label class="wide">Search<input type="search" id="txnSearch" placeholder="Search transactions..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="txnApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="txnResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Reference Code</th><th>Customer</th><th>Amount Paid</th><th>Balance After</th><th>Payment Method</th><th>Source / Category</th><th>Status</th><th>Actions</th></tr></thead><tbody id="transactionsBody"><tr><td colspan="8" class="table-empty">Loading transactions...</td></tr></tbody></table></div></article>
-          <article class="glass-card table-card" id="transactionsSalesCard"><div class="card-head"><h3>Sales Orders / Shop Item Orders</h3><p id="salesOrdersCardNote">Sold shop item records remain under Transactions.</p></div><div class="table-wrap"><table><thead><tr><th>Order No.</th><th>Customer</th><th>Items Bought</th><th>Quantity</th><th>Total</th><th>Payment Method</th><th>Status</th><th>Actions</th></tr></thead><tbody id="salesOrdersBody"><tr><td colspan="8" class="table-empty">Loading sales orders...</td></tr></tbody></table></div></article>
+          <article class="glass-card table-card" id="transactionsSalesCard"><div class="card-head"><h3>Sales Orders / Shop Item Orders</h3><p id="salesOrdersCardNote">Sold shop item records remain under Transactions.</p></div><div class="table-wrap"><table><thead><tr><th>Order No.</th><th>Customer</th><th>Items Bought</th><th>Quantity</th><th>Total</th><th>Payment Method</th><th>Source / Category</th><th>Status</th><th>Actions</th></tr></thead><tbody id="salesOrdersBody"><tr><td colspan="9" class="table-empty">Loading sales orders...</td></tr></tbody></table></div></article>
         </section>
 
         <section class="page-panel page" id="page-customers" data-title="Customers" data-crumb="Customers">
@@ -1192,6 +1213,112 @@
               <div class="form-actions"><button type="submit" class="btn-primary" id="adminPasswordUpdateButton" disabled><span class="material-symbols-rounded">lock_reset</span>Update Password</button></div>
             </form>
           </article>
+          <article
+            class="glass-card admin-security-card admin-passkeys-card"
+          >
+            <div class="card-head">
+              <div>
+                <span class="eyebrow">
+                  Security
+                </span>
+
+                <h3>
+                  Passkeys
+                </h3>
+
+                <p>
+                  Use your device screen lock, fingerprint,
+                  face recognition, or PIN to securely sign in
+                  without entering your password.
+                </p>
+              </div>
+            </div>
+
+            <div class="admin-passkey-security-note">
+              <span
+                class="material-symbols-rounded"
+                aria-hidden="true"
+              >
+                verified_user
+              </span>
+
+              <div>
+                <strong>
+                  Your biometric information stays on your device
+                </strong>
+
+                <p>
+                  Yus Party Shop does not receive or store your
+                  fingerprint, face scan, or device PIN.
+                </p>
+              </div>
+            </div>
+
+            <div class="admin-passkey-actions">
+              <button
+                type="button"
+                class="btn-primary"
+                id="adminAddPasskey"
+              >
+                <span
+                  class="material-symbols-rounded"
+                  aria-hidden="true"
+                >
+                  add
+                </span>
+
+                Add Passkey
+              </button>
+            </div>
+
+            <div class="admin-passkey-list-section">
+              <div class="admin-passkey-list-heading">
+                <div>
+                  <strong>
+                    Registered Passkeys
+                  </strong>
+
+                  <p>
+                    Passkeys currently authorized for this
+                    management account.
+                  </p>
+                </div>
+
+                <span
+                  class="chip"
+                  id="adminPasskeyCount"
+                >
+                  0
+                </span>
+              </div>
+
+              <div
+                class="admin-passkey-list"
+                id="adminPasskeyList"
+                aria-live="polite"
+              >
+                <div class="admin-passkey-empty">
+                  <span
+                    class="material-symbols-rounded"
+                    aria-hidden="true"
+                  >
+                    key_off
+                  </span>
+
+                  <div>
+                    <strong>
+                      No Passkeys registered
+                    </strong>
+
+                    <p>
+                      Add a Passkey to use passwordless
+                      Management Login.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
         </section>
 
         <section class="page-panel page" id="page-settings" data-title="Shop Settings" data-crumb="Shop Settings">
@@ -1358,7 +1485,104 @@
       </footer>
     </section>
   </div>
+  <div
+    class="admin-modal confirm-modal"
+    id="adminPasskeyReauthModal"
+    role="dialog"
+    aria-modal="true"
+    aria-hidden="true"
+    aria-labelledby="adminPasskeyReauthTitle"
+    aria-describedby="adminPasskeyReauthDescription"
+  >
+    <section
+      class="admin-modal-panel confirm-modal-panel admin-passkey-reauth-panel"
+    >
+      <button
+        type="button"
+        class="drawer-close"
+        id="adminPasskeyReauthClose"
+        aria-label="Close identity confirmation"
+      >
+        <span class="material-symbols-rounded">
+          close
+        </span>
+      </button>
 
+      <div class="card-head">
+        <div>
+          <span class="eyebrow">
+            Account Security
+          </span>
+
+          <h3 id="adminPasskeyReauthTitle">
+            Confirm Your Identity
+          </h3>
+
+          <p id="adminPasskeyReauthDescription">
+            Enter your current password before
+            changing Passkeys.
+          </p>
+        </div>
+      </div>
+
+      <form
+        id="adminPasskeyReauthForm"
+        class="management-form admin-passkey-reauth-form"
+      >
+        <label>
+          Current Password
+
+          <span class="admin-account-password-field">
+            <input
+              id="adminPasskeyReauthPassword"
+              type="password"
+              maxlength="128"
+              autocomplete="current-password"
+              required
+            >
+
+            <button
+              type="button"
+              data-admin-password-toggle="adminPasskeyReauthPassword"
+              aria-label="Show password"
+              aria-pressed="false"
+            >
+              <span class="material-symbols-rounded">
+                visibility
+              </span>
+            </button>
+          </span>
+        </label>
+
+        <div
+          class="admin-passkey-reauth-error"
+          id="adminPasskeyReauthError"
+          role="alert"
+          hidden
+        ></div>
+
+        <footer
+          class="drawer-footer management-modal-footer admin-passkey-reauth-actions"
+        >
+          <button
+            type="button"
+            class="btn-ghost"
+            id="adminPasskeyReauthCancel"
+          >
+            Cancel
+          </button>
+
+          <button
+            type="submit"
+            class="btn-primary"
+            id="adminPasskeyReauthSubmit"
+          >
+            Confirm Identity
+          </button>
+        </footer>
+      </form>
+    </section>
+  </div>
 
   <div class="toast-host" id="toastHost"></div>
 </body>

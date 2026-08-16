@@ -779,6 +779,156 @@ function updateCustomerHeaderUI() {
   });
 }
 
+function completeCustomerLogin(user) {
+  if (user?.role !== "customer") {
+    window.location.href = "/admin.html";
+    return true;
+  }
+
+  if (!setAuthenticatedCustomer(user)) {
+    showCustomAlert(
+      "Unable to establish a customer session.",
+      "Login Error"
+    );
+    return false;
+  }
+
+  const redirectAfterLogin =
+    sessionStorage.getItem("redirect_after_login");
+
+  sessionStorage.removeItem("redirect_after_login");
+
+  if (redirectAfterLogin === "products_cart") {
+    switchView("customer", "products");
+    updateCustomerHeaderUI();
+    custNav("products");
+
+    setTimeout(() => {
+      openCartPanel();
+
+      showToast(
+        "success",
+        "You are logged in. Review your summary to continue."
+      );
+    }, 150);
+
+    return true;
+  }
+
+  if (
+    ["packages", "services", "rentals", "products"]
+      .includes(redirectAfterLogin)
+  ) {
+    const pendingKeys = {
+      packages: "pending_package_id",
+      services: "pending_service_id",
+      rentals: "pending_rental_id",
+      products: "pending_product_id"
+    };
+
+    const pendingItemId =
+      Number(
+        sessionStorage.getItem(
+          pendingKeys[redirectAfterLogin]
+        ) || 0
+      );
+
+    Object.values(pendingKeys)
+      .forEach(key => {
+        sessionStorage.removeItem(key);
+      });
+
+    switchView(
+      "customer",
+      redirectAfterLogin
+    );
+
+    updateCustomerHeaderUI();
+    custNav(redirectAfterLogin);
+
+    let restoreAttempts = 0;
+
+    const restoreCatalogueItem = () => {
+      if (!pendingItemId) return;
+
+      if (
+        redirectAfterLogin === "packages" &&
+        customerPackagesCache.some(
+          item =>
+            Number(item.id) ===
+            pendingItemId
+        )
+      ) {
+        openCustomerPackageDetail(
+          pendingItemId
+        );
+        return;
+      }
+
+      if (
+        redirectAfterLogin === "services" &&
+        customerServicesCache.some(
+          item =>
+            Number(item.id) ===
+            pendingItemId
+        )
+      ) {
+        openServiceDetailModal(
+          pendingItemId,
+          {
+            stage: "overview",
+            scope: "customer"
+          }
+        );
+        return;
+      }
+
+      const inventorySource =
+        redirectAfterLogin === "rentals"
+          ? customerRentalsCache
+          : customerInventoryCache;
+
+      if (
+        ["rentals", "products"]
+          .includes(redirectAfterLogin) &&
+        inventorySource.some(
+          item =>
+            Number(item.id) ===
+            pendingItemId
+        )
+      ) {
+        openProductDetailModal(
+          pendingItemId
+        );
+        return;
+      }
+
+      if (restoreAttempts++ < 20) {
+        setTimeout(
+          restoreCatalogueItem,
+          100
+        );
+      }
+    };
+
+    setTimeout(
+      restoreCatalogueItem,
+      100
+    );
+
+    return true;
+  }
+
+  switchView(
+    "customer",
+    "dashboard"
+  );
+
+  updateCustomerHeaderUI();
+
+  return true;
+}
+
 async function doLogin() {
   if (customerLoginSubmitting) return;
   const email = normalizeCustomerAuthEmail(
@@ -821,68 +971,7 @@ async function doLogin() {
     const passwordInput = document.getElementById("login-pass");
     if (passwordInput) passwordInput.value = "";
 
-    if (data.user?.role !== "customer") {
-      window.location.href = "/admin.html";
-      return;
-    }
-
-    if (!setAuthenticatedCustomer(data.user)) {
-      showCustomAlert("Unable to establish a customer session.", "Login Error");
-      return;
-    }
-
-        const redirectAfterLogin = sessionStorage.getItem("redirect_after_login");
-        sessionStorage.removeItem("redirect_after_login");
-
-        if (redirectAfterLogin === "products_cart") {
-          switchView("customer", "products");
-          updateCustomerHeaderUI();
-          custNav("products");
-
-          setTimeout(() => {
-            openCartPanel();
-            showToast("success", "You are logged in. Review your summary to continue.");
-          }, 150);
-
-          return;
-        }
-
-        if (["packages", "services", "rentals", "products"].includes(redirectAfterLogin)) {
-          const pendingKeys = {
-            packages: "pending_package_id",
-            services: "pending_service_id",
-            rentals: "pending_rental_id",
-            products: "pending_product_id"
-          };
-          const pendingItemId = Number(sessionStorage.getItem(pendingKeys[redirectAfterLogin]) || 0);
-          Object.values(pendingKeys).forEach(key => sessionStorage.removeItem(key));
-          switchView("customer", redirectAfterLogin);
-          updateCustomerHeaderUI();
-          custNav(redirectAfterLogin);
-          let restoreAttempts = 0;
-          const restoreCatalogueItem = () => {
-            if (!pendingItemId) return;
-            if (redirectAfterLogin === "packages" && customerPackagesCache.some(item => Number(item.id) === pendingItemId)) {
-              openCustomerPackageDetail(pendingItemId);
-              return;
-            }
-            if (redirectAfterLogin === "services" && customerServicesCache.some(item => Number(item.id) === pendingItemId)) {
-              openServiceDetailModal(pendingItemId, { stage: "overview", scope: "customer" });
-              return;
-            }
-            const inventorySource = redirectAfterLogin === "rentals" ? customerRentalsCache : customerInventoryCache;
-            if (["rentals", "products"].includes(redirectAfterLogin) && inventorySource.some(item => Number(item.id) === pendingItemId)) {
-              openProductDetailModal(pendingItemId);
-              return;
-            }
-            if (restoreAttempts++ < 20) setTimeout(restoreCatalogueItem, 100);
-          };
-          setTimeout(restoreCatalogueItem, 100);
-          return;
-        }
-
-        switchView("customer", "dashboard");
-        updateCustomerHeaderUI();
+ completeCustomerLogin(data.user);
   }
   catch {
     console.warn("Customer login request could not be completed.");

@@ -2,6 +2,10 @@ function clean(value) {
   return String(value ?? "").trim();
 }
 
+const {
+  classifyOperationalSource
+} = require("./operational-source-classification");
+
 function lower(value) {
   return clean(value).toLowerCase();
 }
@@ -68,6 +72,13 @@ function groupCombinedCheckoutTransactions(rows = []) {
     const status = remainingBalance > 0 ? (totalCollected > 0 ? "partial" : "unpaid") : "paid";
     const receiptCodes = [...new Set(candidate.rows.map(row => clean(row.receipt_no)).filter(Boolean))];
 
+    const sourceCategory = classifyOperationalSource({
+      ...first,
+      checkout_group_id: first.checkout_group_id,
+      linked_booking_id: bookingId,
+      linked_sales_order_id: salesOrderId
+    });
+
     verifiedGroups.set(key, {
       ...first,
       id: `combined:${key}`,
@@ -83,8 +94,9 @@ function groupCombinedCheckoutTransactions(rows = []) {
       payment_type: "combined_checkout",
       source: "combined_checkout",
       source_type: "combined_checkout",
-      source_label: "Combined Checkout",
-      category_label: "Combined Checkout",
+      source_category: sourceCategory,
+      source_label: sourceCategory,
+      category_label: sourceCategory,
       booking_portion: bookingPortion,
       shop_order_portion: shopOrderPortion,
       collected_amount: totalCollected,

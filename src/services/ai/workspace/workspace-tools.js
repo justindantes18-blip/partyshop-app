@@ -13,11 +13,15 @@ const {
   buildTrustedCollectionLedgerQuery,
   loadTrustedCollectionSummary,
   loadTrustedCollectionBuckets,
-  loadTrustedCollectionComparison
+  loadTrustedCollectionComparison,
+  loadTrustedCollectionSourceBreakdown
 } = require("../../finance/trusted-collection-ledger");
 const {
   loadTrustedBookingSeries
 } = require("../../booking/trusted-booking-analytics");
+const {
+  withOperationalSourceCategory
+} = require("../../finance/operational-source-classification");
 
 const loadReadOnlyAvailability = createBookingAvailabilitySnapshotLoader({
   query: (_connection, sql, params) => dbQuery(sql, params),
@@ -195,23 +199,206 @@ async function getRecentSalesOrders(args) {
   return { tool: "get_recent_sales_orders", rows, columns: ["order_code", "customer_name", "total_amount", "amount_paid", "payment_status", "status", "created_at"], navigation: "sales_orders" };
 }
 
-async function searchCustomers(args) {
-  const query = args.query.toLowerCase();
-  const rows = await dbQuery(
+async function loadCustomerMatches(args, query = dbQuery) {
+  const where = args.customerId ? "u.id = ?" : "LOWER(CONCAT_WS(' ', u.full_name, u.phone)) LIKE ?";
+  const value = args.customerId || `%${String(args.query || "").toLowerCase()}%`;
+  return query(
     `SELECT u.id, u.full_name, u.phone,
        COUNT(DISTINCT b.id) AS booking_count, COUNT(DISTINCT so.id) AS sales_order_count,
        MAX(DATE(b.event_date)) AS latest_event_date
      FROM users u
      LEFT JOIN bookings b ON b.customer_id = u.id AND b.status <> 'awaiting_payment'
      LEFT JOIN sales_orders so ON so.customer_id = u.id AND so.status <> 'awaiting_payment'
-     WHERE LOWER(u.role) = 'customer' AND LOWER(CONCAT_WS(' ', u.full_name, u.phone)) LIKE ?
+     WHERE LOWER(u.role) = 'customer' AND ${where}
      GROUP BY u.id, u.full_name, u.phone ORDER BY u.full_name ASC LIMIT ?`,
-    [`%${query}%`, args.limit]
+    [value, args.limit]
   );
+}
+
+function normalizedCustomerMatches(rows, args) {
+  const normalized = (rows || []).map(row => ({
+    id: number(row.id),
+    full_name: String(row.full_name || ""),
+    phone: String(row.phone || ""),
+    booking_count: number(row.booking_count),
+    sales_order_count: number(row.sales_order_count),
+    latest_event_date: row.latest_event_date || null
+  }));
+  if (args.customerId) return normalized.filter(row => row.id === args.customerId);
+  const sought = String(args.query || "").trim().toLowerCase();
+  const exact = normalized.filter(row =>
+    row.full_name.trim().toLowerCase() === sought || row.phone.trim().toLowerCase() === sought
+  );
+  return exact.length ? exact : normalized;
+}
+
+async function searchCustomers(args, query = dbQuery) {
+  const rows = await loadCustomerMatches(args, query);
   return {
     tool: "search_customers",
-    rows: rows.map(row => ({ ...row, booking_count: number(row.booking_count), sales_order_count: number(row.sales_order_count) })),
+    rows: normalizedCustomerMatches(rows, args),
     columns: ["full_name", "phone", "booking_count", "sales_order_count", "latest_event_date"], navigation: "customers"
+  };
+}
+
+function remainingBalance(total, paid, persistedBalance) {
+  const persisted = Number(persistedBalance);
+  if (Number.isFinite(persisted) && persisted >= 0) return persisted;
+  return Math.max(0, number(total) - number(paid));
+}
+
+function customerBookingRows(rows) {
+  return (rows || []).map(raw => {
+    const classified = withOperationalSourceCategory({ ...raw, record_type: "booking" });
+    return {
+      booking_code: String(raw.booking_code || ""),
+      event_date: raw.event_date || null,
+      event_end_date: raw.event_end_date || raw.event_date || null,
+      event_type: String(raw.event_type || ""),
+      package_service_summary: String(raw.package_service_summary || raw.package_name || raw.rental_items || "Custom booking"),
+      booking_status: String(raw.status || ""),
+      payment_status: String(raw.payment_status || ""),
+      amount_paid: number(raw.amount_paid),
+      remaining_balance: remainingBalance(raw.amount ?? raw.subtotal, raw.amount_paid, raw.balance),
+      release_status: String(raw.release_status || ""),
+      return_status: String(raw.return_status || ""),
+      linked_sales_order_code: String(raw.linked_sales_order_code || ""),
+      source_category: classified.source_category,
+      is_upcoming: Boolean(number(raw.is_upcoming)),
+      overdue_return: Boolean(number(raw.overdue_return))
+    };
+  });
+}
+
+function customerSalesOrderRows(rows) {
+  return (rows || []).map(raw => {
+    const classified = withOperationalSourceCategory({ ...raw, record_type: "sales_order" });
+    return {
+      order_code: String(raw.order_code || ""),
+      total_amount: number(raw.total_amount),
+      amount_paid: number(raw.amount_paid),
+      remaining_balance: Math.max(0, number(raw.total_amount) - number(raw.amount_paid)),
+      payment_status: String(raw.payment_status || ""),
+      fulfillment_method: String(raw.fulfillment_method || ""),
+      order_status: String(raw.status || ""),
+      fulfillment_date: raw.fulfillment_date || null,
+      source_category: classified.source_category,
+      is_upcoming: Boolean(number(raw.is_upcoming))
+    };
+  });
+}
+
+async function getCustomerOperationalSummary(args, query = dbQuery) {
+  const candidates = normalizedCustomerMatches(
+    await loadCustomerMatches({ ...args, limit: Math.min(args.limit, 3) }, query),
+    args
+  );
+  if (candidates.length !== 1) {
+    return {
+      tool: "get_customer_operational_summary",
+      rows: candidates,
+      columns: ["full_name", "phone", "booking_count", "sales_order_count", "latest_event_date"],
+      navigation: "customers",
+      reference: null,
+      disambiguation: candidates.length > 1,
+      message: candidates.length > 1
+        ? "Multiple verified customer records matched. Please choose the correct customer before requesting an operational summary."
+        : "I couldn't find that customer in PartyShop records."
+    };
+  }
+
+  const customer = candidates[0];
+  const [bookingRecords, salesOrderRecords] = await Promise.all([
+    query(
+      `SELECT b.id, b.booking_code, b.package_id, b.package_name, b.customer_selections,
+         b.event_type,
+         DATE_FORMAT(b.event_date, '%Y-%m-%d') AS event_date,
+         DATE_FORMAT(COALESCE(b.event_end_date, b.event_date), '%Y-%m-%d') AS event_end_date,
+         b.subtotal, b.amount, b.amount_paid, b.balance, b.payment_status, b.status,
+         b.release_status, b.return_status, b.checkout_group_id,
+         cg.booking_id AS linked_booking_id, cg.sales_order_id AS linked_sales_order_id,
+         so.order_code AS linked_sales_order_code,
+         COALESCE(NULLIF(TRIM(b.package_name), ''), NULLIF(items.items_text, ''),
+           CASE WHEN COALESCE(services.service_count, 0) > 0 THEN CONCAT(services.service_count, ' service(s)') ELSE 'Custom booking' END
+         ) AS package_service_summary,
+         COALESCE(items.items_text, '') AS rental_items,
+         CASE WHEN DATE(COALESCE(b.event_end_date, b.event_date)) >= CURDATE()
+           AND LOWER(COALESCE(b.status, '')) NOT IN ('completed', 'cancelled', 'canceled') THEN 1 ELSE 0 END AS is_upcoming,
+         CASE WHEN LOWER(COALESCE(b.release_status, '')) = 'released'
+           AND LOWER(COALESCE(b.return_status, '')) <> 'returned'
+           AND DATE(COALESCE(b.rental_return_date, b.event_end_date, b.event_date)) < CURDATE() THEN 1 ELSE 0 END AS overdue_return
+       FROM bookings b
+       LEFT JOIN checkout_groups cg ON cg.id = b.checkout_group_id AND cg.booking_id = b.id
+       LEFT JOIN sales_orders so ON so.id = cg.sales_order_id
+       LEFT JOIN (
+         SELECT booking_id, GROUP_CONCAT(CONCAT(item_name, ' x', qty) ORDER BY id SEPARATOR ', ') AS items_text
+         FROM booking_items GROUP BY booking_id
+       ) items ON items.booking_id = b.id
+       LEFT JOIN (
+         SELECT booking_id, COUNT(*) AS service_count FROM booking_service_fulfillments GROUP BY booking_id
+       ) services ON services.booking_id = b.id
+       WHERE b.customer_id = ?
+         AND LOWER(COALESCE(b.status, '')) NOT IN ('awaiting_payment', 'cancelled', 'canceled')
+       ORDER BY b.event_date DESC, b.id DESC LIMIT ?`,
+      [customer.id, args.limit]
+    ),
+    query(
+      `SELECT so.id, so.order_code, so.total_amount, so.amount_paid, so.payment_status,
+         so.fulfillment_method, so.status,
+         DATE_FORMAT(so.pickup_date, '%Y-%m-%d') AS fulfillment_date,
+         so.checkout_group_id, cg.booking_id AS linked_booking_id,
+         cg.sales_order_id AS linked_sales_order_id,
+         b.package_id AS linked_booking_package_id,
+         b.customer_selections AS linked_booking_customer_selections,
+         CASE WHEN DATE(so.pickup_date) >= CURDATE()
+           AND LOWER(COALESCE(so.status, '')) NOT IN ('completed', 'cancelled', 'canceled') THEN 1 ELSE 0 END AS is_upcoming
+       FROM sales_orders so
+       LEFT JOIN checkout_groups cg ON cg.id = so.checkout_group_id AND cg.sales_order_id = so.id
+       LEFT JOIN bookings b ON b.id = cg.booking_id
+       WHERE so.customer_id = ?
+         AND LOWER(COALESCE(so.status, '')) NOT IN ('awaiting_payment', 'cancelled', 'canceled')
+       ORDER BY COALESCE(so.pickup_date, DATE(so.created_at)) DESC, so.id DESC LIMIT ?`,
+      [customer.id, args.limit]
+    )
+  ]);
+  const bookings = customerBookingRows(bookingRecords);
+  const salesOrders = customerSalesOrderRows(salesOrderRecords);
+  const upcomingActivities = [
+    ...bookings.filter(row => row.is_upcoming && row.event_date).map(row => ({ code: row.booking_code, date: row.event_date, type: "Booking" })),
+    ...salesOrders.filter(row => row.is_upcoming && row.fulfillment_date).map(row => ({ code: row.order_code, date: row.fulfillment_date, type: "Sales Order" }))
+  ].sort((left, right) => left.date.localeCompare(right.date));
+  const nearest = upcomingActivities[0];
+  const summary = {
+    customer_name: customer.full_name,
+    phone: customer.phone,
+    total_valid_bookings: bookings.length,
+    upcoming_bookings: bookings.filter(row => row.is_upcoming).length,
+    outstanding_booking_balance: bookings.reduce((total, row) => total + row.remaining_balance, 0),
+    valid_sales_orders: salesOrders.length,
+    outstanding_sales_order_balance: salesOrders.reduce((total, row) => total + row.remaining_balance, 0),
+    nearest_upcoming_activity: nearest ? `${nearest.type} ${nearest.code} on ${nearest.date}` : "None recorded",
+    has_overdue_return: bookings.some(row => row.overdue_return)
+  };
+
+  return {
+    tool: "get_customer_operational_summary",
+    rows: [summary],
+    columns: Object.keys(summary),
+    sections: [
+      {
+        title: "Bookings",
+        rows: bookings,
+        columns: ["booking_code", "event_date", "event_end_date", "event_type", "package_service_summary", "source_category", "booking_status", "payment_status", "amount_paid", "remaining_balance"]
+      },
+      {
+        title: "Sales Orders",
+        rows: salesOrders,
+        columns: ["order_code", "total_amount", "amount_paid", "remaining_balance", "payment_status", "fulfillment_method", "order_status", "fulfillment_date", "source_category"]
+      }
+    ],
+    navigation: "customers",
+    navigations: ["bookings", "transactions"],
+    reference: { type: "customer", id: customer.id }
   };
 }
 
@@ -280,29 +467,76 @@ async function getCatalog(args) {
   };
 }
 
-async function checkRentalAvailability(args) {
+async function checkRentalAvailability(args, dependencies = {}) {
   if (args.endDate < args.startDate) throw new TypeError("The availability end date cannot be before the start date.");
-  const snapshot = await loadReadOnlyAvailability(null, [args.inventoryId], args.startDate, args.endDate);
-  const item = snapshot.get(args.inventoryId);
+  const query = dependencies.query || dbQuery;
+  const loadAvailability = dependencies.loadAvailability || loadReadOnlyAvailability;
+  let inventoryId = args.inventoryId;
+  if (!inventoryId) {
+    const matches = await query(
+      `SELECT i.id, i.item_name, i.item_type
+       FROM inventory i
+       WHERE LOWER(COALESCE(i.item_type, '')) IN ('for_rent', 'event_addon')
+         AND LOWER(CONCAT_WS(' ', i.item_name, i.category)) LIKE ?
+       ORDER BY i.item_name ASC LIMIT 3`,
+      [`%${args.query.toLowerCase()}%`]
+    );
+    const exact = (matches || []).filter(row => String(row.item_name || "").trim().toLowerCase() === args.query.trim().toLowerCase());
+    const candidates = exact.length ? exact : (matches || []);
+    if (candidates.length !== 1) {
+      return {
+        tool: "check_rental_availability",
+        rows: candidates.map(row => ({ inventory_id: number(row.id), item_name: String(row.item_name || ""), item_type: String(row.item_type || "") })),
+        columns: ["inventory_id", "item_name", "item_type"],
+        navigation: "inventory",
+        reference: null,
+        disambiguation: candidates.length > 1,
+        message: candidates.length > 1
+          ? "Multiple rental items matched. Please choose the exact inventory item before checking availability."
+          : "I couldn't find that rental item in PartyShop inventory."
+      };
+    }
+    inventoryId = number(candidates[0].id);
+  }
+
+  const snapshot = await loadAvailability(null, [inventoryId], args.startDate, args.endDate);
+  const item = snapshot.get(inventoryId);
+  const availableQuantity = Math.max(0, number(item?.available_quantity));
+  const conflicts = (Array.isArray(item?.conflicting_reservations) ? item.conflicting_reservations : [])
+    .slice(0, 10)
+    .map(conflict => ({
+      booking_code: String(conflict.booking_code || ""),
+      event_date: conflict.event_date || null,
+      event_end_date: conflict.event_end_date || conflict.event_date || null,
+      reserved_quantity: number(conflict.reserved_quantity),
+      booking_status: String(conflict.booking_status || "")
+    }));
   const rows = item ? [{
-    inventory_id: args.inventoryId,
+    inventory_id: inventoryId,
     item_name: item.item_name,
     start_date: args.startDate,
     end_date: args.endDate,
+    date_range: args.startDate === args.endDate ? args.startDate : `${args.startDate} to ${args.endDate}`,
     requested_quantity: args.quantity,
     physical_quantity: number(item.physical_quantity),
     usable_physical_quantity: number(item.usable_physical_quantity),
     damaged_quantity: number(item.damaged_quantity),
     lost_quantity: number(item.lost_quantity),
     reserved_quantity: number(item.reserved_quantity),
-    available_quantity: number(item.available_quantity),
-    is_available: number(item.available_quantity) >= args.quantity
+    available_quantity: availableQuantity,
+    is_available: availableQuantity >= args.quantity,
+    limiting_date: item.peak_reserved_date || args.startDate
   }] : [];
   return {
     tool: "check_rental_availability", rows,
-    columns: ["item_name", "start_date", "end_date", "requested_quantity", "usable_physical_quantity", "reserved_quantity", "available_quantity", "is_available"],
+    columns: ["item_name", "date_range", "requested_quantity", "physical_quantity", "usable_physical_quantity", "damaged_quantity", "lost_quantity", "reserved_quantity", "available_quantity", "is_available"],
+    sections: conflicts.length ? [{
+      title: "Conflicting Reservations",
+      rows: conflicts,
+      columns: ["booking_code", "event_date", "event_end_date", "reserved_quantity", "booking_status"]
+    }] : [],
     navigation: "inventory",
-    reference: item ? { type: "inventory", id: args.inventoryId, name: item.item_name, startDate: args.startDate, endDate: args.endDate } : null
+    reference: item ? { type: "inventory", id: inventoryId, name: item.item_name, startDate: args.startDate, endDate: args.endDate } : null
   };
 }
 
@@ -372,6 +606,27 @@ async function getRevenueComparison(args) {
     tool: "get_revenue_comparison", rows: normalized,
     columns: ["period_label", "collected_revenue"], navigation: "transactions",
     chart: { type: "chart", chartType: "bar", valueFormat: "currency", title: `Collected revenue: current vs previous ${args.period}`, labels: normalized.map(row => row.period_label), datasets: [{ label: "Collected revenue", values: normalized.map(row => row.collected_revenue) }] }
+  };
+}
+
+async function getCollectionSourceBreakdown(args, query = dbQuery) {
+  const rows = await loadTrustedCollectionSourceBreakdown({
+    startBound: `${args.startDate} 00:00:00`,
+    endBound: `${args.endDate} 23:59:59`
+  }, query);
+  return {
+    tool: "get_collection_source_breakdown",
+    rows,
+    columns: ["label", "total"],
+    navigation: "transactions",
+    chart: {
+      type: "chart",
+      chartType: "doughnut",
+      valueFormat: "currency",
+      title: `Collections by Source / Category: ${args.startDate} to ${args.endDate}`,
+      labels: rows.map(row => row.label),
+      datasets: [{ label: "Collected revenue", values: rows.map(row => row.total) }]
+    }
   };
 }
 
@@ -534,11 +789,13 @@ const TOOL_HANDLERS = Object.freeze({
   get_sales_order: getSalesOrder,
   get_recent_sales_orders: getRecentSalesOrders,
   search_customers: searchCustomers,
+  get_customer_operational_summary: getCustomerOperationalSummary,
   get_inventory_status: getInventoryStatus,
   get_catalog: getCatalog,
   check_rental_availability: checkRentalAvailability,
   check_booking_rental_availability: checkBookingRentalAvailability,
   get_revenue_comparison: getRevenueComparison,
+  get_collection_source_breakdown: getCollectionSourceBreakdown,
   get_revenue_summary_range: getRevenueSummaryRange,
   get_revenue_series: getRevenueSeries,
   get_booking_series: getBookingSeries,
@@ -557,6 +814,9 @@ async function executeTrustedWorkspaceTool(toolName, rawArguments = {}) {
 module.exports = {
   TOOL_HANDLERS,
   executeTrustedWorkspaceTool,
+  getCustomerOperationalSummary,
+  checkRentalAvailability,
+  getCollectionSourceBreakdown,
   getRevenueSummaryRange,
   getRevenueSeries,
   getBookingSeries,

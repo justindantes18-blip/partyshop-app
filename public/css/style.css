@@ -4152,6 +4152,44 @@ select.form-input:focus {
   padding-right: 48px;
 }
 
+.password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+
+  width: 40px;
+  height: 40px;
+
+  display: grid;
+  place-items: center;
+
+  padding: 0;
+  border: 0;
+  border-radius: 11px;
+
+  background: transparent;
+  color: var(--text-muted);
+
+  cursor: pointer;
+}
+
+.password-toggle:hover {
+  background: var(--pink-50);
+  color: var(--pink-700);
+}
+
+.password-toggle:focus-visible {
+  outline: 3px solid
+    color-mix(
+      in srgb,
+      var(--pink-500) 24%,
+      transparent
+    );
+
+  outline-offset: 1px;
+}
+
 #view-auth .eye-btn {
   position: absolute;
   right: 8px;
@@ -20352,4 +20390,354 @@ html[data-theme="dark"] #view-customer .customer-custom-request-info-button:focu
   #view-customer .customer-custom-request-composer textarea { grid-column: 2; grid-row: 1; width: 100%; }
   #view-customer .customer-custom-request-composer .chat-image-btn { grid-column: 1; grid-row: 1; }
   #view-customer .customer-custom-request-composer .custom-send-btn { grid-column: 3; grid-row: 1; }
+}
+
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0;
+  color: var(--text-muted, #777);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: rgba(120, 120, 120, 0.2);
+}
+
+.customer-passkey-login-btn {
+  width: 100%;
+  min-height: 52px;
+  border: 1px solid rgba(120, 120, 120, 0.24);
+  border-radius: 14px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.customer-passkey-login-btn:hover {
+  background: rgba(120, 120, 120, 0.08);
+}
+
+.customer-passkey-login-btn:active {
+  transform: translateY(1px);
+}
+
+.customer-passkey-login-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.customer-passkey-login-btn .material-symbols-rounded {
+  font-size: 21px;
+}
+
+/* =========================================================
+   CUSTOMER ACCOUNT SETTINGS - PASSKEYS
+========================================================= */
+
+.customer-passkeys-card {
+  overflow: hidden;
+}
+
+.customer-passkey-security-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px solid rgba(35, 125, 90, 0.16);
+  border-radius: 14px;
+  background: rgba(35, 125, 90, 0.06);
+}
+
+.customer-passkey-security-note > .material-symbols-rounded {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  font-size: 22px;
+  color: #23825f;
+}
+
+.customer-passkey-security-note p {
+  margin: 0;
+  color: var(--text-muted, #667085);
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.customer-passkey-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: 18px;
+}
+
+.customer-passkey-card-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.customer-passkey-list-section {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid rgba(120, 120, 120, 0.16);
+}
+
+.customer-passkey-list-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.customer-passkey-list-heading > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.customer-passkey-list-heading strong {
+  color: var(--text-primary, #1f2937);
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.customer-passkey-list-heading small {
+  color: var(--text-muted, #667085);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.customer-passkey-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(218, 30, 105, 0.1);
+  color: #d91e69;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.customer-passkey-list {
+  display: grid;
+  gap: 12px;
+}
+
+.customer-passkey-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid rgba(120, 120, 120, 0.16);
+  border-radius: 16px;
+  background: var(--card-bg, #ffffff);
+}
+
+.customer-passkey-item-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  background: rgba(218, 30, 105, 0.09);
+  color: #d91e69;
+}
+
+.customer-passkey-item-icon .material-symbols-rounded {
+  font-size: 24px;
+}
+
+.customer-passkey-item-main {
+  min-width: 0;
+}
+
+.customer-passkey-item-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.customer-passkey-item-heading strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-primary, #1f2937);
+  font-size: 0.96rem;
+  font-weight: 700;
+}
+
+.customer-passkey-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(35, 125, 90, 0.09);
+  color: #237d5a;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.customer-passkey-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 16px;
+  color: var(--text-muted, #667085);
+  font-size: 0.8rem;
+}
+
+.customer-passkey-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.customer-passkey-meta .material-symbols-rounded {
+  font-size: 17px;
+}
+
+.customer-passkey-remove {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.customer-passkey-remove .material-symbols-rounded {
+  font-size: 18px;
+}
+
+.customer-passkey-empty {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-height: 86px;
+  padding: 18px;
+  border: 1px dashed rgba(120, 120, 120, 0.25);
+  border-radius: 15px;
+  color: var(--text-muted, #667085);
+}
+
+.customer-passkey-empty > .material-symbols-rounded {
+  flex: 0 0 auto;
+  font-size: 26px;
+  color: #d91e69;
+}
+
+.customer-passkey-empty strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--text-primary, #1f2937);
+}
+
+.customer-passkey-empty p {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.customer-passkey-empty >
+.material-symbols-rounded:first-child:is(
+  [class*="material-symbols"]
+) {
+  transform-origin: center;
+}
+
+
+/* DARK MODE */
+
+html[data-theme="dark"] .customer-passkey-security-note {
+  border-color: rgba(78, 203, 155, 0.18);
+  background: rgba(78, 203, 155, 0.07);
+}
+
+html[data-theme="dark"]
+.customer-passkey-security-note >
+.material-symbols-rounded {
+  color: #64cfa7;
+}
+
+html[data-theme="dark"] .customer-passkey-item {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+html[data-theme="dark"] .customer-passkey-item-icon {
+  background: rgba(235, 58, 126, 0.12);
+}
+
+html[data-theme="dark"] .customer-passkey-status {
+  background: rgba(78, 203, 155, 0.11);
+  color: #70d5ae;
+}
+
+html[data-theme="dark"] .customer-passkey-count {
+  background: rgba(235, 58, 126, 0.13);
+}
+
+
+/* MOBILE */
+
+@media (max-width: 700px) {
+  .customer-passkey-security-note {
+    padding: 13px;
+  }
+
+  .customer-passkey-card-actions {
+    display: block;
+  }
+
+  .customer-passkey-card-actions .btn {
+    width: 100%;
+  }
+
+  .customer-passkey-list-heading {
+    align-items: flex-start;
+  }
+
+  .customer-passkey-item {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: flex-start;
+  }
+
+  .customer-passkey-remove {
+    grid-column: 1 / -1;
+    width: 100%;
+    margin-top: 2px;
+  }
+
+  .customer-passkey-meta {
+    flex-direction: column;
+    gap: 6px;
+  }
 }

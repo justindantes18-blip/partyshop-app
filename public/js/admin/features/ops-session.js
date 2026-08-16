@@ -121,9 +121,205 @@ function resetAdminLoginForm() {
   }
   setAdminAuthError("");
   setAdminLoginLoading(false);
+  adminPasskeyLoginSubmitting = false;
+setAdminPasskeyLoginLoading(false);
+}
+
+let adminPasskeyLoginSubmitting = false;
+
+
+function adminPasskeysSupported() {
+  return Boolean(
+    window.isSecureContext &&
+    window.PublicKeyCredential &&
+    window.SimpleWebAuthnBrowser &&
+    typeof window
+      .SimpleWebAuthnBrowser
+      .startAuthentication === "function"
+  );
+}
+
+
+function setAdminPasskeyLoginLoading(
+  isLoading
+) {
+  const button =
+    $("#adminPasskeyLogin");
+
+  const text =
+    $("#adminPasskeyLoginText");
+
+  if (button) {
+    button.disabled = isLoading;
+  }
+
+  if (text) {
+    text.textContent =
+      isLoading
+        ? "Preparing Passkey..."
+        : "Sign in with Passkey";
+  }
+}
+
+
+function adminPasskeyErrorMessage(error) {
+  const name =
+    String(error?.name || "");
+
+  if (name === "NotAllowedError") {
+    return (
+      "Passkey sign-in was cancelled or timed out."
+    );
+  }
+
+  if (name === "SecurityError") {
+    return (
+      "Passkey sign-in is not available from this website address."
+    );
+  }
+
+  return (
+    error?.message ||
+    "Unable to sign in with a Passkey right now."
+  );
+}
+
+
+async function signInAdminWithPasskey() {
+  if (adminPasskeyLoginSubmitting) {
+    return;
+  }
+
+  if (!adminPasskeysSupported()) {
+    setAdminAuthError(
+      "Passkeys are not available in this browser or connection."
+    );
+
+    return;
+  }
+
+  adminPasskeyLoginSubmitting = true;
+
+  setAdminAuthError("");
+  setAdminPasskeyLoginLoading(true);
+
+  try {
+    const options =
+      await fetchJson(
+        API.passkeyAuthOptions,
+        {
+          method: "POST",
+
+          headers: {
+            "Content-Type":
+              "application/json"
+          },
+
+          body: "{}"
+        }
+      );
+
+    const authenticationResponse =
+      await window
+        .SimpleWebAuthnBrowser
+        .startAuthentication({
+          optionsJSON: options
+        });
+
+    const result =
+      await fetchJson(
+        API.passkeyAuthVerify,
+        {
+          method: "POST",
+
+          headers: {
+            "Content-Type":
+              "application/json"
+          },
+
+          body: JSON.stringify({
+            response:
+              authenticationResponse
+          })
+        }
+      );
+
+    const user =
+      result?.user ||
+      result?.account ||
+      null;
+
+    const safeUser =
+      safeAdminUser(user);
+
+    /*
+     * The WebAuthn endpoint can authenticate
+     * a valid PartyShop account, including a
+     * customer account.
+     *
+     * The Management Console must only accept
+     * Owner, Staff, and Admin.
+     */
+    if (!safeUser) {
+      try {
+        await fetchJson(
+          "/api/logout",
+          {
+            method: "POST"
+          }
+        );
+      } catch (logoutError) {
+        if (DEBUG) {
+          console.warn(
+            "Unauthorized Passkey management session cleanup failed:",
+            logoutError.message
+          );
+        }
+      }
+
+      clearAdminSession();
+      showAdminLoginScreen();
+
+      setAdminAuthError(
+        "This account cannot access the management console."
+      );
+
+      return;
+    }
+
+    resetAdminLoginForm();
+
+    await openAdminConsole(
+      safeUser
+    );
+
+  } catch (error) {
+    clearAdminSession();
+
+    showAdminLoginScreen();
+
+    setAdminAuthError(
+      adminPasskeyErrorMessage(
+        error
+      )
+    );
+
+  } finally {
+    adminPasskeyLoginSubmitting =
+      false;
+
+    setAdminPasskeyLoginLoading(
+      false
+    );
+  }
 }
 
 function setupAdminAuth() {
+  $("#adminPasskeyLogin")
+  ?.addEventListener(
+    "click",
+    signInAdminWithPasskey
+  );
   $("#adminPasswordToggle")?.addEventListener("click", () => {
     const passwordInput = $("#adminLoginPassword");
     const toggleBtn = $("#adminPasswordToggle");

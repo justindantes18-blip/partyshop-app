@@ -3,6 +3,15 @@
 let adminAccountProfileImageRemoveRequested = false;
 let adminPasswordUpdateSubmitting = false;
 
+let adminPasskeysLoading = false;
+
+let adminPasskeyRegistrationSubmitting = false;
+let adminPasskeyReauthSubmitting = false;
+let adminPasskeyReauthContinuation = null;
+
+const adminPasskeyDeleteSubmitting =
+  new Set();
+
 function setAdminAccountAvatar(element, user = appState.adminUser || {}) {
   if (!element) return;
   const name = String(user.full_name || "Management User").trim() || "Management User";
@@ -25,6 +34,275 @@ function syncAdminAccountThemeLabel() {
   const toggle = $("#adminAccountThemeToggle");
   if (label) label.textContent = "Dark Mode";
   if (toggle) toggle.checked = theme === "dark";
+}
+
+function formatAdminPasskeyDate(value) {
+  if (!value) {
+    return "Never";
+  }
+
+  const date =
+    new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return "Unavailable";
+  }
+
+  return date.toLocaleString([], {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit"
+  });
+}
+
+
+function getAdminPasskeyDeviceLabel(
+  passkey = {}
+) {
+  const deviceType =
+    String(
+      passkey.device_type || ""
+    ).trim();
+
+  if (deviceType === "multiDevice") {
+    return "Synced Passkey";
+  }
+
+  if (deviceType === "singleDevice") {
+    return "This Device";
+  }
+
+  return "Passkey";
+}
+
+
+function renderAdminPasskeys(
+  passkeys = []
+) {
+  const container =
+    $("#adminPasskeyList");
+
+  const count =
+    $("#adminPasskeyCount");
+
+  if (!container) {
+    return;
+  }
+
+  const rows =
+    Array.isArray(passkeys)
+      ? passkeys
+      : [];
+
+  if (count) {
+    count.textContent =
+      String(rows.length);
+  }
+
+  if (!rows.length) {
+    container.innerHTML = `
+      <div class="admin-passkey-empty">
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          key_off
+        </span>
+
+        <div>
+          <strong>
+            No Passkeys registered
+          </strong>
+
+          <p>
+            Add a Passkey to use passwordless
+            Management Login.
+          </p>
+        </div>
+      </div>
+    `;
+
+    return;
+  }
+
+  container.innerHTML =
+    rows.map(
+      passkey => {
+        const label =
+          String(
+            passkey.label ||
+            "Management Passkey"
+          ).trim();
+
+        const deviceLabel =
+          getAdminPasskeyDeviceLabel(
+            passkey
+          );
+
+        const backupLabel =
+          passkey.backed_up
+            ? "Synced"
+            : "Device only";
+
+        return `
+          <article
+            class="admin-passkey-item"
+            data-passkey-id="${Number(
+              passkey.id
+            )}"
+          >
+            <div
+              class="admin-passkey-item-icon"
+              aria-hidden="true"
+            >
+              <span
+                class="material-symbols-rounded"
+              >
+                key
+              </span>
+            </div>
+
+            <div
+              class="admin-passkey-item-details"
+            >
+              <strong>
+                ${esc(label)}
+              </strong>
+
+              <div
+                class="admin-passkey-item-meta"
+              >
+                <span>
+                  ${esc(deviceLabel)}
+                </span>
+
+                <span>
+                  ${esc(backupLabel)}
+                </span>
+              </div>
+
+              <small>
+                Added:
+                ${esc(
+                  formatAdminPasskeyDate(
+                    passkey.created_at
+                  )
+                )}
+              </small>
+
+              <small>
+                Last used:
+                ${esc(
+                  formatAdminPasskeyDate(
+                    passkey.last_used_at
+                  )
+                )}
+              </small>
+            </div>
+
+            <button
+              type="button"
+              class="btn-ghost admin-passkey-remove"
+              data-admin-passkey-remove="${Number(
+                passkey.id
+              )}"
+            >
+              <span
+                class="material-symbols-rounded"
+                aria-hidden="true"
+              >
+                delete
+              </span>
+
+              Remove
+            </button>
+          </article>
+        `;
+      }
+    ).join("");
+}
+
+
+async function loadAdminPasskeys() {
+  const container =
+    $("#adminPasskeyList");
+
+  if (
+    !container ||
+    adminPasskeysLoading
+  ) {
+    return;
+  }
+
+  adminPasskeysLoading = true;
+
+  container.innerHTML = `
+    <div class="admin-passkey-empty">
+      <span
+        class="material-symbols-rounded"
+        aria-hidden="true"
+      >
+        progress_activity
+      </span>
+
+      <div>
+        <strong>
+          Loading Passkeys
+        </strong>
+
+        <p>
+          Checking registered credentials...
+        </p>
+      </div>
+    </div>
+  `;
+
+  try {
+    const data =
+      await fetchJson(
+        API.passkeys
+      );
+
+    renderAdminPasskeys(
+      Array.isArray(data?.passkeys)
+        ? data.passkeys
+        : []
+    );
+
+  } catch (error) {
+    container.innerHTML = `
+      <div class="admin-passkey-empty">
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          error
+        </span>
+
+        <div>
+          <strong>
+            Unable to load Passkeys
+          </strong>
+
+          <p>
+            Please reopen Account Settings
+            and try again.
+          </p>
+        </div>
+      </div>
+    `;
+
+    showToast(
+      error.message ||
+        "Unable to load Passkeys.",
+      "error"
+    );
+
+  } finally {
+    adminPasskeysLoading = false;
+  }
 }
 
 function renderAdminAccountPages() {
@@ -53,6 +331,10 @@ function renderAdminAccountPages() {
   $("#adminAccountPhotoRemove")?.classList.toggle("is-hidden", !user.profile_image);
   adminAccountProfileImageRemoveRequested = false;
   syncAdminAccountThemeLabel();
+
+  if ($("#adminPasskeyList")) {
+    loadAdminPasskeys();
+}
 }
 
 function previewAdminAccountPhoto(input) {
@@ -268,7 +550,710 @@ async function saveAdminAccountPassword(event) {
   }
 }
 
+function adminPasskeyRegistrationSupported() {
+  return Boolean(
+    window.isSecureContext &&
+    window.PublicKeyCredential &&
+    window.SimpleWebAuthnBrowser &&
+    typeof window
+      .SimpleWebAuthnBrowser
+      .startRegistration === "function"
+  );
+}
+
+
+function getAdminPasskeyDefaultLabel() {
+  const userAgent =
+    String(
+      navigator.userAgent || ""
+    );
+
+  if (
+    /Android|iPhone|iPad|iPod/i
+      .test(userAgent)
+  ) {
+    return "Management Mobile Device";
+  }
+
+  return "Management Device";
+}
+
+
+function setAdminPasskeyAddLoading(
+  isLoading
+) {
+  const button =
+    $("#adminAddPasskey");
+
+  if (!button) {
+    return;
+  }
+
+  button.disabled =
+    isLoading;
+
+  button.innerHTML =
+    isLoading
+      ? `
+        <span
+          class="material-symbols-rounded modal-loading-icon"
+        >
+          progress_activity
+        </span>
+        Preparing...
+      `
+      : `
+        <span
+          class="material-symbols-rounded"
+          aria-hidden="true"
+        >
+          add
+        </span>
+        Add Passkey
+      `;
+}
+
+
+function openAdminPasskeyReauth(
+  continuation
+) {
+  const modal =
+    $("#adminPasskeyReauthModal");
+
+  const passwordInput =
+    $("#adminPasskeyReauthPassword");
+
+  const errorBox =
+    $("#adminPasskeyReauthError");
+
+  if (
+    !modal ||
+    typeof continuation !== "function"
+  ) {
+    return;
+  }
+
+  adminPasskeyReauthContinuation =
+    continuation;
+
+  if (passwordInput) {
+    passwordInput.value = "";
+    passwordInput.type = "password";
+  }
+
+  if (errorBox) {
+    errorBox.textContent = "";
+    errorBox.hidden = true;
+  }
+
+  modal.classList.add(
+    "is-open"
+  );
+
+  modal.setAttribute(
+    "aria-hidden",
+    "false"
+  );
+
+  syncAdminModalScrollLock();
+
+  requestAnimationFrame(
+    () =>
+      passwordInput?.focus()
+  );
+}
+
+
+function closeAdminPasskeyReauth(
+  force = false
+) {
+  if (
+    adminPasskeyReauthSubmitting &&
+    !force
+  ) {
+    return;
+  }
+
+  const modal =
+    $("#adminPasskeyReauthModal");
+
+  const passwordInput =
+    $("#adminPasskeyReauthPassword");
+
+  const errorBox =
+    $("#adminPasskeyReauthError");
+
+  modal?.classList.remove(
+    "is-open"
+  );
+
+  modal?.setAttribute(
+    "aria-hidden",
+    "true"
+  );
+
+  if (passwordInput) {
+    passwordInput.value = "";
+    passwordInput.type = "password";
+  }
+
+  if (errorBox) {
+    errorBox.textContent = "";
+    errorBox.hidden = true;
+  }
+
+  adminPasskeyReauthContinuation =
+    null;
+
+  syncAdminModalScrollLock();
+}
+
+
+async function submitAdminPasskeyReauth(
+  event
+) {
+  event?.preventDefault();
+
+  if (adminPasskeyReauthSubmitting) {
+    return;
+  }
+
+  const passwordInput =
+    $("#adminPasskeyReauthPassword");
+
+  const submitButton =
+    $("#adminPasskeyReauthSubmit");
+
+  const cancelButton =
+    $("#adminPasskeyReauthCancel");
+
+  const closeButton =
+    $("#adminPasskeyReauthClose");
+
+  const errorBox =
+    $("#adminPasskeyReauthError");
+
+  const password =
+    String(
+      passwordInput?.value || ""
+    );
+
+  if (!password) {
+    if (errorBox) {
+      errorBox.textContent =
+        "Enter your current password.";
+
+      errorBox.hidden = false;
+    }
+
+    passwordInput?.focus();
+    return;
+  }
+
+  adminPasskeyReauthSubmitting = true;
+
+  if (submitButton) {
+    submitButton.disabled = true;
+
+    submitButton.innerHTML = `
+      <span
+        class="material-symbols-rounded modal-loading-icon"
+      >
+        progress_activity
+      </span>
+      Confirming...
+    `;
+  }
+
+  if (cancelButton) {
+    cancelButton.disabled = true;
+  }
+
+  if (closeButton) {
+    closeButton.disabled = true;
+  }
+
+  if (errorBox) {
+    errorBox.textContent = "";
+    errorBox.hidden = true;
+  }
+
+  try {
+    const response =
+      await fetch(
+        API.passkeyManagementReauth,
+        {
+          method: "POST",
+
+          credentials:
+            "same-origin",
+
+          headers: {
+            "Accept":
+              "application/json",
+
+            "Content-Type":
+              "application/json"
+          },
+
+          body:
+            JSON.stringify({
+              password
+            })
+        }
+      );
+
+    const data =
+      await response
+        .json()
+        .catch(() => ({}));
+
+    if (!response.ok) {
+      if (
+        response.status === 401 &&
+        data.code ===
+          "CURRENT_PASSWORD_INVALID"
+      ) {
+        if (errorBox) {
+          errorBox.textContent =
+            data.message ||
+            "Current password is incorrect.";
+
+          errorBox.hidden = false;
+        }
+
+        passwordInput?.select();
+        return;
+      }
+
+      if (errorBox) {
+        errorBox.textContent =
+          data.message ||
+          "Unable to confirm your identity.";
+
+        errorBox.hidden = false;
+      }
+
+      return;
+    }
+
+    const continuation =
+      adminPasskeyReauthContinuation;
+
+    adminPasskeyReauthContinuation =
+      null;
+
+    closeAdminPasskeyReauth(
+      true
+    );
+
+    if (
+      typeof continuation ===
+        "function"
+    ) {
+      await continuation();
+    }
+
+  } catch (error) {
+    console.error(
+      "Management Passkey identity confirmation error:",
+      error
+    );
+
+    if (errorBox) {
+      errorBox.textContent =
+        "Unable to confirm your identity right now.";
+
+      errorBox.hidden = false;
+    }
+
+  } finally {
+    adminPasskeyReauthSubmitting = false;
+
+    if (submitButton) {
+      submitButton.disabled = false;
+      submitButton.textContent =
+        "Confirm Identity";
+    }
+
+    if (cancelButton) {
+      cancelButton.disabled = false;
+    }
+
+    if (closeButton) {
+      closeButton.disabled = false;
+    }
+  }
+}
+
+
+async function addAdminPasskey(
+  identityConfirmed = false
+) {
+  if (
+    adminPasskeyRegistrationSubmitting
+  ) {
+    return;
+  }
+
+  /*
+   * Always ask for the account password
+   * before beginning Passkey registration.
+   */
+  if (!identityConfirmed) {
+    openAdminPasskeyReauth(
+      () =>
+        addAdminPasskey(
+          true
+        )
+    );
+
+    return;
+  }
+
+  if (
+    !adminPasskeyRegistrationSupported()
+  ) {
+    showToast(
+      "Passkeys are not available in this browser or connection.",
+      "error"
+    );
+
+    return;
+  }
+
+  adminPasskeyRegistrationSubmitting =
+    true;
+
+  setAdminPasskeyAddLoading(
+    true
+  );
+
+  try {
+    const optionsResponse =
+      await fetch(
+        API.passkeyRegisterOptions,
+        {
+          method: "POST",
+
+          credentials:
+            "same-origin",
+
+          headers: {
+            "Accept":
+              "application/json",
+
+            "Content-Type":
+              "application/json"
+          },
+
+          body: "{}"
+        }
+      );
+
+    const optionsJSON =
+      await optionsResponse
+        .json()
+        .catch(() => ({}));
+
+    if (!optionsResponse.ok) {
+      throw new Error(
+        optionsJSON.message ||
+        "Unable to start Passkey registration."
+      );
+    }
+
+    const registrationResponse =
+      await window
+        .SimpleWebAuthnBrowser
+        .startRegistration({
+          optionsJSON
+        });
+
+    const verifyResponse =
+      await fetch(
+        API.passkeyRegisterVerify,
+        {
+          method: "POST",
+
+          credentials:
+            "same-origin",
+
+          headers: {
+            "Accept":
+              "application/json",
+
+            "Content-Type":
+              "application/json"
+          },
+
+          body:
+            JSON.stringify({
+              response:
+                registrationResponse,
+
+              label:
+                getAdminPasskeyDefaultLabel()
+            })
+        }
+      );
+
+    const data =
+      await verifyResponse
+        .json()
+        .catch(() => ({}));
+
+    if (!verifyResponse.ok) {
+      throw new Error(
+        data.message ||
+        "Passkey registration could not be verified."
+      );
+    }
+
+    showToast(
+      "Passkey added successfully.",
+      "success"
+    );
+
+    await loadAdminPasskeys();
+
+  } catch (error) {
+    console.warn(
+      "Management Passkey registration failed:",
+      error
+    );
+
+    if (
+      String(error?.name || "") ===
+        "NotAllowedError"
+    ) {
+      showToast(
+        "Passkey setup was cancelled.",
+        "info"
+      );
+
+      return;
+    }
+
+    showToast(
+      error.message ||
+        "Unable to add the Passkey right now.",
+      "error"
+    );
+
+  } finally {
+    adminPasskeyRegistrationSubmitting =
+      false;
+
+    setAdminPasskeyAddLoading(
+      false
+    );
+  }
+}
+
+async function removeAdminPasskey(
+  passkeyId,
+  identityConfirmed = false
+) {
+  const id =
+    Number(passkeyId);
+
+  if (
+    !Number.isInteger(id) ||
+    id <= 0 ||
+    adminPasskeyDeleteSubmitting.has(id)
+  ) {
+    return;
+  }
+
+  /*
+   * Removing a Passkey is a sensitive action.
+   * Require the current account password first.
+   */
+  if (!identityConfirmed) {
+    openAdminPasskeyReauth(
+      () =>
+        removeAdminPasskey(
+          id,
+          true
+        )
+    );
+
+    return;
+  }
+
+  adminPasskeyDeleteSubmitting.add(id);
+
+  const button =
+    document.querySelector(
+      `[data-admin-passkey-remove="${id}"]`
+    );
+
+  const originalContent =
+    button?.innerHTML || "";
+
+  if (button) {
+    button.disabled = true;
+
+    button.innerHTML = `
+      <span
+        class="material-symbols-rounded modal-loading-icon"
+        aria-hidden="true"
+      >
+        progress_activity
+      </span>
+
+      Removing...
+    `;
+  }
+
+  try {
+    const response =
+      await fetch(
+        `${API.passkeys}/${encodeURIComponent(id)}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+
+          headers: {
+            "Accept":
+              "application/json"
+          }
+        }
+      );
+
+    const data =
+      await response
+        .json()
+        .catch(() => ({}));
+
+    /*
+     * Re-auth may have expired or already
+     * been consumed. Ask for the password
+     * again instead of bypassing protection.
+     */
+    if (
+      response.status === 428 &&
+      data.code ===
+        "PASSKEY_REAUTH_REQUIRED"
+    ) {
+      openAdminPasskeyReauth(
+        () =>
+          removeAdminPasskey(
+            id,
+            true
+          )
+      );
+
+      return;
+    }
+
+    if (!response.ok) {
+      throw new Error(
+        data.message ||
+        "Unable to remove this Passkey."
+      );
+    }
+
+    showToast(
+      "Passkey removed successfully.",
+      "success"
+    );
+
+    await loadAdminPasskeys();
+
+  } catch (error) {
+    console.warn(
+      "Management Passkey removal failed:",
+      error
+    );
+
+    showToast(
+      error.message ||
+        "Unable to remove this Passkey.",
+      "error"
+    );
+
+  } finally {
+    adminPasskeyDeleteSubmitting.delete(id);
+
+    /*
+     * The list may already have refreshed
+     * after a successful removal.
+     */
+    if (
+      button &&
+      document.body.contains(button)
+    ) {
+      button.disabled = false;
+      button.innerHTML = originalContent;
+    }
+  }
+}
+
 function setupAdminAccount() {
+  $("#adminAddPasskey")
+  ?.addEventListener(
+    "click",
+    () => addAdminPasskey()
+  );
+
+$("#adminPasskeyReauthForm")
+  ?.addEventListener(
+    "submit",
+    submitAdminPasskeyReauth
+  );
+
+$("#adminPasskeyReauthCancel")
+  ?.addEventListener(
+    "click",
+    () =>
+      closeAdminPasskeyReauth()
+  );
+
+$("#adminPasskeyReauthClose")
+  ?.addEventListener(
+    "click",
+    () =>
+      closeAdminPasskeyReauth()
+  );
+
+$("#adminPasskeyReauthModal")
+  ?.addEventListener(
+    "click",
+    event => {
+      if (
+        event.target?.id ===
+          "adminPasskeyReauthModal"
+      ) {
+        closeAdminPasskeyReauth();
+      }
+    }
+  );
+  $("#adminPasskeyList")
+  ?.addEventListener(
+    "click",
+    event => {
+      const button =
+        event.target.closest(
+          "[data-admin-passkey-remove]"
+        );
+
+      if (!button) {
+        return;
+      }
+
+      const passkeyId =
+        Number(
+          button.dataset
+            .adminPasskeyRemove
+        );
+
+      removeAdminPasskey(
+        passkeyId
+      );
+    }
+  );
   $("#adminAccountPhotoButton")?.addEventListener("click", () => $("#adminAccountPhotoInput")?.click());
   $("#adminAccountPhotoInput")?.addEventListener("change", event => previewAdminAccountPhoto(event.currentTarget));
   $("#adminAccountPhotoRemove")?.addEventListener("click", removeAdminAccountPhotoPreview);

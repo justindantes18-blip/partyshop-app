@@ -633,6 +633,12 @@ const {
 );
 
 const {
+  passkeyRoutes
+} = require(
+  "./src/routes/auth/passkey-routes"
+);
+
+const {
   adminDashboardRoutes
 } = require(
   "./src/routes/admin/admin-dashboard-routes"
@@ -1151,6 +1157,8 @@ app.use(publicFilesMiddleware);
 if (DEBUG) {app.use("/api", developmentRoutes);}
 
 app.use("/api", authEntryRoutes);
+
+app.use("/api", passkeyRoutes);
 
 const {
   aiChatLimiter,

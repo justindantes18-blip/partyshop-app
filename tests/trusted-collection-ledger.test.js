@@ -4,8 +4,10 @@ const path = require("node:path");
 const test = require("node:test");
 
 const {
+  OPERATIONAL_SOURCE_CATEGORIES,
   buildTrustedCollectionLedgerRows,
   buildTrustedCollectionLedgerQuery,
+  loadTrustedCollectionSourceBreakdown,
   summarizeTrustedCollectionRows,
   buildTrustedCollectionComparisonRanges
 } = require("../src/services/finance/trusted-collection-ledger");
@@ -167,6 +169,66 @@ test("SQL ledger keeps the anti-double-counting, status, amount, and date rules 
   assert.equal(params[1], "2026-08-31 23:59:59");
 });
 
+test("source breakdown keeps fixed donut categories and reconciles trusted collection rows", async () => {
+  const customPackageSelections = JSON.stringify({
+    _trusted_transaction_identity: {
+      booking_origin: "custom_package_builder",
+      display_title: "Custom Package"
+    }
+  });
+  const rows = buildTrustedCollectionLedgerRows({
+    transactions: [
+      { id: 101, booking_id: 1, package_id: 11, amount: 100, status: "paid", payment_status: "paid", paid_at: "2026-08-01 10:00:00" },
+      { id: 102, booking_id: 2, amount: 150, status: "paid", payment_status: "paid", paid_at: "2026-08-02 10:00:00" },
+      {
+        id: 103, booking_id: 3, sales_order_id: 203, checkout_group_id: 503,
+        linked_booking_id: 3, linked_sales_order_id: 203,
+        customer_selections: customPackageSelections,
+        amount: 200, status: "paid", payment_status: "paid", paid_at: "2026-08-03 10:00:00"
+      },
+      {
+        id: 104, booking_id: 4, sales_order_id: 204, checkout_group_id: 504,
+        linked_booking_id: 4, linked_sales_order_id: 204,
+        amount: 250, status: "paid", payment_status: "paid", paid_at: "2026-08-04 10:00:00"
+      }
+    ],
+    salesOrders: [
+      { id: 205, total_amount: 300, amount_paid: 300, status: "completed", payment_status: "paid", paid_at: "2026-08-05 10:00:00" }
+    ]
+  });
+  const totals = new Map(OPERATIONAL_SOURCE_CATEGORIES.map(label => [label, 0]));
+  rows.forEach(row => totals.set(row.category_label, totals.get(row.category_label) + row.collected_amount));
+
+  assert.deepEqual(rows.map(row => row.category_label), OPERATIONAL_SOURCE_CATEGORIES);
+  assert.equal(totals.get("Custom Packages"), 200);
+  assert.equal(totals.get("Combined Checkouts"), 250);
+  assert.equal(rows.filter(row => row.category_label === "Combined Checkouts").length, 1);
+  assert.equal(
+    [...totals.values()].reduce((total, value) => total + value, 0),
+    summarizeTrustedCollectionRows(rows).total
+  );
+
+  const filtered = buildTrustedCollectionLedgerQuery({
+    startBound: "2026-08-01 00:00:00",
+    endBound: "2026-08-31 23:59:59",
+    source: "Custom Packages"
+  });
+  assert.match(filtered.sql, /ledger_rows\.category_label = \?/);
+  assert.ok(filtered.params.includes("Custom Packages"));
+
+  const breakdown = await loadTrustedCollectionSourceBreakdown({
+    startBound: "2026-08-01 00:00:00",
+    endBound: "2026-08-31 23:59:59"
+  }, async (sql, params) => {
+    assert.match(sql, /category_label AS label/);
+    assert.deepEqual(params.slice(0, 2), ["2026-08-01 00:00:00", "2026-08-31 23:59:59"]);
+    return OPERATIONAL_SOURCE_CATEGORIES.map(label => ({ label, total: totals.get(label) }));
+  });
+
+  assert.deepEqual(breakdown, OPERATIONAL_SOURCE_CATEGORIES.map(label => ({ label, total: totals.get(label) })));
+  assert.equal(breakdown.reduce((total, row) => total + row.total, 0), 1000);
+});
+
 test("dashboard, transactions, insights, and workspace consume the shared ledger", () => {
   const transactionRoute = read("src/routes/admin/admin-transaction-collection-routes.js");
   const dashboardRoute = read("src/routes/admin/admin-dashboard-routes.js");
@@ -174,7 +236,7 @@ test("dashboard, transactions, insights, and workspace consume the shared ledger
   const workspaceTools = read("src/services/ai/workspace/workspace-tools.js");
   const transactionFrontend = read("public/js/admin/features/ops-ledger.js");
 
-  assert.match(transactionRoute, /buildTrustedCollectionLedgerQuery/);
+  assert.match(transactionRoute, /loadTrustedCollectionSourceBreakdown/);
   assert.match(dashboardRoute, /loadTrustedCollectionSummary/);
   assert.match(dashboardRoute, /loadTrustedCollectionBuckets/);
   assert.match(insightsRoute, /loadTrustedCollectionSummary/);
@@ -302,7 +364,7 @@ test("Dashboard and Transactions reconcile the same August range without linked-
       } else {
         rows = Array.from(dayTotals, ([bucket_key, totals]) => ({ bucket_key, ...totals }));
       }
-    } else if (sql.includes("TRIM(category_label)")) {
+    } else if (sql.includes("category_label AS label")) {
       rows = [
         { label: "Sales Orders", total: 5000 },
         { label: "Packages", total: 1000 }
@@ -332,6 +394,18 @@ test("Dashboard and Transactions reconcile the same August range without linked-
     assert.equal(
       transactions.payload.kpis.selected_period_collections,
       dashboard.payload.monthlyRevenue
+    );
+    assert.deepEqual(transactions.payload.category_distribution, [
+      { label: "Packages", total: 1000 },
+      { label: "Rentals / Services", total: 0 },
+      { label: "Custom Packages", total: 0 },
+      { label: "Combined Checkouts", total: 0 },
+      { label: "Sales Orders", total: 5000 }
+    ]);
+    assert.ok(transactions.payload.category_distribution.every(row => Number.isFinite(row.total)));
+    assert.equal(
+      transactions.payload.category_distribution.reduce((total, row) => total + row.total, 0),
+      transactions.payload.kpis.selected_period_collections
     );
     assert.equal(
       dashboard.payload.dailySales.reduce(

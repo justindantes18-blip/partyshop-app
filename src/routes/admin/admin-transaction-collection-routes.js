@@ -5,18 +5,18 @@ const {
 } = require("../../middleware/auth");
 
 const {
-  dbQuery
-} = require("../../database/query");
-
-const {
   logServerError
 } = require("../../utils/shared/logger");
 
 const {
-  buildTrustedCollectionLedgerQuery,
   loadTrustedCollectionSummary,
-  loadTrustedCollectionBuckets
+  loadTrustedCollectionBuckets,
+  loadTrustedCollectionSourceBreakdown
 } = require("../../services/finance/trusted-collection-ledger");
+
+const {
+  OPERATIONAL_SOURCE_CATEGORIES
+} = require("../../services/finance/operational-source-classification");
 
 const adminTransactionCollectionRoutes = express.Router();
 
@@ -115,17 +115,41 @@ adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBa
     const search = clean(req.query.search).toLowerCase();
     const sameYear = start.getFullYear() === end.getFullYear();
     const collectionLabel =
-      type === "default" ? "This Month's Collections" :
-      type === "year" ? "Selected Year Collections" :
-      type === "month" ? "Selected Month Collections" :
-      "Selected Period Collections";
-    const collectionSubtitle =
-      type === "default" ? `Collected in ${monthLongLabels[now.getMonth()]} ${now.getFullYear()}` :
-      type === "year" ? `Collected in ${start.getFullYear()}` :
-      type === "month" ? `Collected in ${monthLongLabels[start.getMonth()]} ${start.getFullYear()}` :
-      type === "date" ? `Collected on ${start.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}` :
-      `Collected from ${monthLabels[start.getMonth()]}${type === "range" && start.getDate() !== 1 ? ` ${start.getDate()},` : ""} ${start.getFullYear()} to ${monthLabels[end.getMonth()]}${end.getDate() !== new Date(end.getFullYear(), end.getMonth() + 1, 0).getDate() ? ` ${end.getDate()},` : ""} ${end.getFullYear()}`;
-    const chartRangeLabel =
+      type === "default"
+        ? "Year-to-Date Collections"
+        : type === "year"
+          ? "Selected Year Collections"
+          : type === "month"
+            ? "Selected Month Collections"
+            : "Selected Period Collections";
+  const collectionSubtitle =
+  type === "default"
+    ? `Collected from January through ${monthLongLabels[now.getMonth()]} ${now.getFullYear()}`
+    : type === "year"
+      ? `Collected in ${start.getFullYear()}`
+      : type === "month"
+        ? `Collected in ${monthLongLabels[start.getMonth()]} ${start.getFullYear()}`
+        : type === "date"
+          ? `Collected on ${start.toLocaleDateString("en-US", {
+              month: "long",
+              day: "numeric",
+              year: "numeric"
+            })}`
+          : `Collected from ${monthLabels[start.getMonth()]}${
+              type === "range" && start.getDate() !== 1
+                ? ` ${start.getDate()},`
+                : ""
+            } ${start.getFullYear()} to ${monthLabels[end.getMonth()]}${
+              end.getDate() !==
+              new Date(
+                end.getFullYear(),
+                end.getMonth() + 1,
+                0
+              ).getDate()
+                ? ` ${end.getDate()},`
+                : ""
+            } ${end.getFullYear()}`;
+        const chartRangeLabel =
       type === "date" ? start.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) :
       sameYear
         ? `${monthLabels[start.getMonth()]}${start.getMonth() === end.getMonth() ? "" : `-${monthLabels[end.getMonth()]}`} ${start.getFullYear()}`
@@ -139,27 +163,12 @@ adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBa
       status,
       search
     };
-    const {
-      sql: trustedLedgerSql,
-      params
-    } = buildTrustedCollectionLedgerQuery(trustedOptions);
-
     const [transactionRows, categoryRows, trustedSummary] = await Promise.all([
       loadTrustedCollectionBuckets({
         bucket: "month",
         ...trustedOptions
       }),
-      dbQuery(
-        `
-        SELECT
-          COALESCE(NULLIF(TRIM(category_label), ''), 'Others') AS label,
-          COALESCE(SUM(collected_amount), 0) AS total
-        FROM (${trustedLedgerSql}) filtered_rows
-        GROUP BY COALESCE(NULLIF(TRIM(category_label), ''), 'Others')
-        ORDER BY total DESC, label ASC
-        `,
-        params
-      ),
+      loadTrustedCollectionSourceBreakdown(trustedOptions),
       loadTrustedCollectionSummary(trustedOptions)
     ]);
 
@@ -219,11 +228,9 @@ adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBa
         full_payments: Number(kpis.full_payments || 0)
       },
       monthly_collections: monthBuckets,
-      category_distribution: (categoryRows || []).map(row => ({
-        label: row.label || "Others",
-        total: Number(row.total || 0)
-      })),
-      category_options: ["Package / Booking Payments", "Sales Orders", "Shop Products", "Packages", "Services", "Catering", "Photography & Video", "Host / Emcee", "Clown / Magician", "Sound Operator", "Light Operator", "Bookings", "Others"],
+      category_distribution: (categoryRows || [])
+        .map(row => ({ label: row.label, total: Number(row.total || 0) })),
+      category_options: OPERATIONAL_SOURCE_CATEGORIES,
       year: start.getFullYear(),
       currentMonth: end.getMonth() + 1,
       startMonth: start.getMonth() + 1,

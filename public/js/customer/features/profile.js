@@ -169,6 +169,90 @@ function custAccountSettings(){
             <button type="button" class="btn btn-primary" id="customer-password-submit" data-csp-click="changePassword" disabled>Update Password</button>
           </div>
         </section>
+                <section class="customer-settings-card customer-passkeys-card">
+          <div class="customer-settings-card-head">
+            <span class="customer-settings-icon material-symbols-rounded">
+              passkey
+            </span>
+
+            <div>
+              <span class="customer-settings-kicker">
+                Security
+              </span>
+
+              <h3>Passkeys</h3>
+
+              <p>
+                Sign in securely using your device&apos;s
+                fingerprint, face, PIN, or screen lock.
+              </p>
+            </div>
+          </div>
+
+          <div class="customer-passkey-security-note">
+            <span
+              class="material-symbols-rounded"
+              aria-hidden="true"
+            >
+              verified_user
+            </span>
+
+            <p>
+              Your biometric information stays on your
+              device. PartyShop only stores the
+              cryptographic credential required for
+              Passkey authentication.
+            </p>
+          </div>
+
+          <div class="customer-passkey-card-actions">
+            <button
+              type="button"
+              class="btn btn-primary"
+              id="customer-add-passkey"
+              data-csp-click="addCustomerPasskey"
+            >
+              <span class="material-symbols-rounded">
+                add
+              </span>
+              Add Passkey
+            </button>
+          </div>
+
+          <div class="customer-passkey-list-section">
+            <div class="customer-passkey-list-heading">
+              <div>
+                <strong>Registered Passkeys</strong>
+                <small>
+                  Devices that can sign in to this account.
+                </small>
+              </div>
+
+              <span
+                class="customer-passkey-count"
+                id="customer-passkey-count"
+              >
+                0
+              </span>
+            </div>
+
+            <div
+              class="customer-passkey-list"
+              id="customer-passkey-list"
+              aria-live="polite"
+            >
+              <div class="customer-passkey-empty">
+                <span class="material-symbols-rounded">
+                  passkey
+                </span>
+
+                <p>
+                  Loading registered Passkeys...
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   `;

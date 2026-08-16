@@ -17,6 +17,10 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  withOperationalSourceCategory
+} = require("../../services/finance/operational-source-classification");
+
 const adminSalesOrderRoutes = express.Router();
 
 adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, res) => {
@@ -36,13 +40,6 @@ adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, 
       whereParts.push(`1 = 0`);
     }
     if (paymentType === "combined_checkout") {
-      whereParts.push(`cg.id IS NOT NULL AND cg.booking_id IS NOT NULL`);
-    }
-
-    if (source && !["Sales Orders", "Combined Checkout"].includes(source)) {
-      whereParts.push(`1 = 0`);
-    }
-    if (source === "Combined Checkout") {
       whereParts.push(`cg.id IS NOT NULL AND cg.booking_id IS NOT NULL`);
     }
 
@@ -76,7 +73,10 @@ adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, 
         so.checkout_group_id,
         cg.checkout_code,
         cg.booking_id AS linked_booking_id,
+        cg.sales_order_id AS linked_sales_order_id,
         b.booking_code AS linked_booking_code,
+        b.package_id AS linked_booking_package_id,
+        b.customer_selections AS linked_booking_customer_selections,
         so.customer_id,
         COALESCE(NULLIF(TRIM(so.customer_name), ''), NULLIF(TRIM(u.full_name), ''), 'Customer') AS customer_name,
         COALESCE(NULLIF(TRIM(so.contact_phone), ''), NULLIF(TRIM(u.phone), ''), '') AS contact_phone,
@@ -152,12 +152,13 @@ adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, 
       ORDER BY COALESCE(so.paid_at, so.created_at) DESC, so.id DESC
     `, params);
 
-    const normalizedOrders = (orders || []).map(order => ({
+    const normalizedOrders = (orders || []).map(order => withOperationalSourceCategory({
       ...order,
+      record_type: "sales_order",
       is_combined_checkout: Boolean(Number(order.checkout_group_id || 0) && Number(order.linked_booking_id || 0)),
       total_amount: Number(order.total_amount || 0),
       item_count: Number(order.item_count || 0)
-    }));
+    })).filter(order => !source || order.source_category === source);
 
     const totalSalesRevenue = normalizedOrders.reduce((sum, order) => {
       const isPaid = String(order.payment_status || "").toLowerCase() === "paid";
@@ -200,7 +201,10 @@ adminSalesOrderRoutes.get("/admin-sales-orders/:id", requireBackOffice, async (r
         so.checkout_group_id,
         cg.checkout_code,
         cg.booking_id AS linked_booking_id,
+        cg.sales_order_id AS linked_sales_order_id,
         b.booking_code AS linked_booking_code,
+        b.package_id AS linked_booking_package_id,
+        b.customer_selections AS linked_booking_customer_selections,
         so.customer_id,
         COALESCE(NULLIF(TRIM(so.customer_name), ''), NULLIF(TRIM(u.full_name), ''), 'Customer') AS customer_name,
         COALESCE(NULLIF(TRIM(so.contact_phone), ''), NULLIF(TRIM(u.phone), ''), '') AS contact_phone,
@@ -268,11 +272,12 @@ adminSalesOrderRoutes.get("/admin-sales-orders/:id", requireBackOffice, async (r
     );
 
     res.json({
-      order: {
+      order: withOperationalSourceCategory({
         ...orders[0],
+        record_type: "sales_order",
         is_combined_checkout: Boolean(Number(orders[0].checkout_group_id || 0) && Number(orders[0].linked_booking_id || 0)),
         total_amount: Number(orders[0].total_amount || 0)
-      },
+      }),
       items: (items || []).map(item => ({
         ...item,
         qty: Number(item.qty || 0),

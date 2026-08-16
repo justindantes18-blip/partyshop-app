@@ -64,7 +64,7 @@ async function loadTransactions() {
 
 const MONTH_SHORT_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_LONG_LABELS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const COLLECTION_CATEGORY_OPTIONS = ["Combined Checkout", "Booking / Rental Payments", "Sales Orders / Shop Item Orders", "Sales Orders", "Shop Products", "Packages", "Services", "Catering", "Photography & Video", "Host / Emcee", "Clown / Magician", "Sound Operator", "Light Operator", "Bookings", "Others"];
+const COLLECTION_CATEGORY_OPTIONS = ["Packages", "Rentals / Services", "Custom Packages", "Combined Checkouts", "Sales Orders"];
 
 function collectionAmount(record, keys = ["collected_amount", "paid_amount_display", "amount", "amount_paid"]) {
   for (const key of keys) {
@@ -302,7 +302,7 @@ function salesOrderMatchesFilters(order, filters) {
   const isCombined = Boolean(order?.is_combined_checkout && order?.linked_booking_id);
   if (filters.type && !["sales_order", isCombined ? "combined_checkout" : ""].some(value => filterValueMatches(value, filters.type))) return false;
 
-  if (filters.source && !["Sales Orders", "Sales Orders / Items Sold", "Sales Orders / Shop Item Orders", "Shop Products", isCombined ? "Combined Checkout" : ""].some(value => filterValueMatches(value, filters.source))) return false;
+  if (filters.source && !filterValueMatches(firstValue(order, ["source_category", "source_label", "category_label"], ""), filters.source)) return false;
 
   if (
     filters.status &&
@@ -357,33 +357,111 @@ function buildMonthBuckets(filters) {
 
 function backendTransactionSummary() {
   const summary = appState.data.monthlyCollections;
-  if (!summary || !summary.kpis || !Array.isArray(summary.monthly_collections)) return null;
+
+  if (
+    !summary ||
+    !summary.kpis ||
+    !Array.isArray(summary.monthly_collections)
+  ) {
+    return null;
+  }
+
   const context = summary.filter_context || {};
   const kpis = summary.kpis || {};
   const categoryDistribution = asArray(summary.category_distribution);
-  const kpiTotal = Number(kpis.current_month_collections ?? kpis.selected_period_collections ?? 0);
-  const shopItemSales = categoryDistribution.reduce((total, row) => {
-    return normalize(firstValue(row, ["label"], "")) === "sales orders"
-      ? total + Number(firstValue(row, ["total"], 0))
-      : total;
-  }, 0);
+
+  // IMPORTANT:
+  // All KPI cards must use the same selected period as the
+  // monthly chart and Source / Category donut.
+  const selectedPeriodCollections = Number(
+    kpis.selected_period_collections || 0
+  );
+
+  const categoryTotal = (label) => {
+    const target = normalize(label);
+
+    return categoryDistribution.reduce((total, row) => {
+      const rowLabel = normalize(
+        firstValue(row, ["label"], "")
+      );
+
+      if (rowLabel !== target) {
+        return total;
+      }
+
+      return total + Number(
+        firstValue(row, ["total"], 0)
+      );
+    }, 0);
+  };
+
+
+  const bookingPackageCollections =
+    categoryTotal("Packages") +
+    categoryTotal("Rentals / Services") +
+    categoryTotal("Custom Packages") +
+    categoryTotal("Combined Checkouts");
+
+  const salesOrderCollections =
+    categoryTotal("Sales Orders");
+
   return {
-    titleYear: String(context.chart_title || "").replace(/^Collections by Month\s*/i, "").replace(/[()]/g, "") || new Date().getFullYear(),
+    titleYear:
+      String(context.chart_title || "")
+        .replace(/^Collections by Month\s*/i, "")
+        .replace(/[()]/g, "") ||
+      new Date().getFullYear(),
+
     chartTitle: context.chart_title || "",
-    label: context.collection_label || "This Month's Collections",
-    subtitle: context.collection_subtitle || "",
-    rangeLabel: context.chart_range_label || context.label || "",
-    labels: summary.monthly_collections.map((row) => firstValue(row, ["label", "month"], "")),
-    totals: summary.monthly_collections.map((row) => Number(firstValue(row, ["total"], 0))),
-    total: Number(kpis.selected_period_collections || 0),
-    kpiTotal,
-    packageBookingSales: Math.max(0, kpiTotal - shopItemSales),
-    shopItemSales,
-    totalTransactions: Number(kpis.total_transactions || 0),
-    partialPayments: Number(kpis.partial_payments || 0),
-    fullPayments: Number(kpis.full_payments || 0),
+
+    label:
+      context.collection_label ||
+      "Selected Period Collections",
+
+    subtitle:
+      context.collection_subtitle || "",
+
+    rangeLabel:
+      context.chart_range_label ||
+      context.label ||
+      "",
+
+    labels: summary.monthly_collections.map((row) =>
+      firstValue(row, ["label", "month"], "")
+    ),
+
+    totals: summary.monthly_collections.map((row) =>
+      Number(firstValue(row, ["total"], 0))
+    ),
+
+    total: selectedPeriodCollections,
+
+    // Used by Total Collections card.
+    kpiTotal: selectedPeriodCollections,
+
+    bookingPackageCollections,
+    salesOrderCollections,
+
+    totalTransactions:
+      Number(kpis.total_transactions || 0),
+
+    partialPayments:
+      Number(kpis.partial_payments || 0),
+
+    fullPayments:
+      Number(kpis.full_payments || 0),
+
     categoryDistribution,
-    categoryOptions: asArray(summary.category_options || summary.category_distribution).map((row) => firstValue(row, ["label"], row)).filter(Boolean),
+
+    categoryOptions:
+      asArray(
+        summary.category_options ||
+        summary.category_distribution
+      )
+        .map((row) =>
+          firstValue(row, ["label"], row)
+        )
+        .filter(Boolean),
   };
 }
 
@@ -400,8 +478,8 @@ function emptyTransactionSummary(filters) {
     total: 0,
     kpiTotal: 0,
     totalTransactions: 0,
-    packageBookingSales: 0,
-    shopItemSales: 0,
+    bookingPackageCollections: 0,
+    salesOrderCollections: 0,
     remainingBalances: 0,
     partialPayments: 0,
     fullPayments: 0,
@@ -438,9 +516,7 @@ function renderTransactions() {
   const categoryOptions = Array.from(
     new Set([
       ...COLLECTION_CATEGORY_OPTIONS,
-      ...monthlySummary.categoryOptions,
-      "Sales Orders",
-      "Shop Products"
+      ...monthlySummary.categoryOptions
     ])
   ).filter(Boolean);
 
@@ -475,20 +551,64 @@ function renderTransactions() {
     $("#txnDateFilter")?.value
   );
 
-  setText("txnTotal", formatPeso(monthlySummary.kpiTotal));
-  setText("txnTotalSub", hasActiveFilter ? "Matching selected filters" : `${formatCount(monthlySummary.totalTransactions)} collection records`);
+setText(
+  "txnTotal",
+  formatPeso(monthlySummary.kpiTotal)
+);
 
-  setText("txnCollectionsLabel", "Package/Booking Sales");
-  setText("txnMonthly", formatPeso(monthlySummary.packageBookingSales));
-  setText("txnMonthlySub", "Package / booking payments");
+setText(
+  "txnTotalSub",
+  `${formatCount(monthlySummary.totalTransactions)} collection records`
+);
 
-  setText("txnPartial", formatPeso(monthlySummary.shopItemSales));
-  setText("txnPartialSub", "Sales orders / shop products sold");
+setText(
+  "txnCollectionsLabel",
+  "Booking / Package"
+);
 
-  setText("txnFull", formatCount(monthlySummary.partialPayments));
-  setText("txnFullSub", hasActiveFilter ? "Matching selected filters" : "Partial payment records");
-  setText("txnBalances", formatPeso(remainingBalances));
-  setText("txnBalancesSub", "Remaining balances");
+setText(
+  "txnMonthly",
+  formatPeso(monthlySummary.bookingPackageCollections)
+);
+
+setText(
+  "txnMonthlySub",
+  "All booking-related collections"
+);
+
+setText(
+  "txnPartial",
+  formatPeso(monthlySummary.salesOrderCollections)
+);
+
+setText(
+  "txnPartialSub",
+  "Standalone sales orders"
+);
+
+setText(
+  "txnFull",
+  formatCount(monthlySummary.partialPayments)
+);
+
+setText(
+  "txnFullSub",
+  "Partial payment records"
+);
+
+setText(
+  "txnBalances",
+  formatPeso(remainingBalances)
+);
+
+setText(
+  "txnBalancesSub",
+  "Remaining balances"
+);
+
+  requestAnimationFrame(() => {
+    fitTransactionKpiValues();
+  });
 
   if (receiptsCard) {
     receiptsCard.hidden = false;
@@ -525,7 +645,7 @@ function renderTransactions() {
             <td>${formatPeso(collectionAmount(t))}</td>
             <td>${formatPeso(firstValue(t, ["balance_after", "balance"], 0))}</td>
             <td>${esc(firstValue(t, ["payment_method", "method"], "Not recorded"))}</td>
-            <td>${esc(firstValue(t, ["source_label", "category_label", "source_category", "source_type", "source"], "Others"))}</td>
+            <td>${esc(firstValue(t, ["source_category", "source_label", "category_label"], "—"))}</td>
             <td>${badge(firstValue(t, ["status", "transaction_payment_status", "payment_status"], "—"))}</td>
             <td class="actions-cell">
               <div class="table-action-group">
@@ -554,6 +674,7 @@ function renderTransactions() {
             <td>${esc(firstValue(o, ["item_count", "quantity", "qty", "total_qty"], "—"))}</td>
             <td>${formatPeso(firstValue(o, ["total_amount", "total", "amount"], 0))}</td>
             <td>${esc(firstValue(o, ["payment_method", "method"], "Not recorded"))}</td>
+            <td>${esc(firstValue(o, ["source_category", "source_label", "category_label"], "—"))}</td>
             <td>${badge(firstValue(o, ["status", "payment_status"], "—"))}</td>
             <td class="actions-cell">
               <div class="table-action-group">
@@ -562,7 +683,7 @@ function renderTransactions() {
             </td>
           </tr>`;
         }).join("")
-      : emptyRow(8, "orders", hasActiveFilter ? "filtered" : "empty");
+      : emptyRow(9, "orders", hasActiveFilter ? "filtered" : "empty");
   }
 
 renderTransactionCharts(monthlySummary);
@@ -684,7 +805,7 @@ function transactionDetailHtml(record, type = "transaction", items = []) {
         ["Amount Paid", formatPeso(firstValue(record, ["amount_paid", "paid_amount", "amount", "total_amount"], 0))],
         ["Balance After", formatPeso(firstValue(record, ["balance_after", "balance"], 0))],
         ["Payment Method", firstValue(record, ["payment_method", "method"], "Not recorded")],
-        ["Source", firstValue(record, ["source_label", "source", "source_type"], "—")],
+        ["Source / Category", firstValue(record, ["source_category", "source_label", "category_label"], "—")],
         ["Paid", firstValue(record, ["paid_at", "transaction_date", "created_at"], "Not recorded")],
         ["Status", "", badge(firstValue(record, ["status", "payment_status"], "—"))],
       ];
@@ -924,6 +1045,39 @@ function printActiveAdminReceipt() {
   writeReceiptPrintWindow(win, activeAdminReceipt);
 }
 
+function fitTransactionKpiValue(elementId) {
+  const element = document.getElementById(elementId);
+
+  if (!element) {
+    return;
+  }
+
+  const maximumFontSize = 30;
+  const minimumFontSize = 17;
+
+  element.style.fontSize = `${maximumFontSize}px`;
+
+  let currentFontSize = maximumFontSize;
+
+  while (
+    element.scrollWidth > element.clientWidth &&
+    currentFontSize > minimumFontSize
+  ) {
+    currentFontSize -= 1;
+    element.style.fontSize = `${currentFontSize}px`;
+  }
+}
+
+function fitTransactionKpiValues() {
+  [
+    "txnTotal",
+    "txnMonthly",
+    "txnPartial",
+    "txnFull",
+    "txnBalances"
+  ].forEach(fitTransactionKpiValue);
+}
+
 function setupBackendActionButtons() {
   document.addEventListener("click", async (event) => {
     const target = event.target.closest("[data-view-receipt], [data-view-sales-order], [data-print-active-receipt], [data-open-payment-booking], [data-open-payment-sales-order]");
@@ -946,3 +1100,9 @@ function setupBackendActionButtons() {
     if (target.dataset.viewSalesOrder) return openTransactionRecord(target.dataset.viewSalesOrder, "sales-order");
   });
 }
+
+window.addEventListener("resize", () => {
+  requestAnimationFrame(() => {
+    fitTransactionKpiValues();
+  });
+});

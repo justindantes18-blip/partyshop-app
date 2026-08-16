@@ -836,7 +836,19 @@
         </div>
 
         <button type="button" class="btn btn-primary w-full auth-submit-btn" id="customer-login-submit" data-csp-click="doLogin">Log In</button>
+        <div class="auth-divider">
+        <span>OR</span>
+      </div>
 
+      <button
+        type="button"
+        id="customer-passkey-login-submit"
+        class="customer-passkey-login-btn"
+        data-csp-click="signInWithPasskey"
+      >
+        <span class="material-symbols-rounded">key</span>
+        Sign in with Passkey
+      </button>
         <div class="auth-switch">
           Don&apos;t have an account? <button type="button" data-csp-click="showAuthSection" data-csp-arg-0="signup" data-csp-arg-0-kind="string">Sign Up</button>
         </div>
@@ -1201,6 +1213,117 @@
 </div>
 
 <!-- ====================================
+     PASSKEY RE-AUTHENTICATION MODAL
+==================================== -->
+<div
+  class="confirm-modal"
+  id="customer-passkey-reauth-modal"
+  role="dialog"
+  aria-modal="true"
+  aria-hidden="true"
+  aria-labelledby="customer-passkey-reauth-title"
+  aria-describedby="customer-passkey-reauth-message"
+>
+  <div class="confirm-box customer-passkey-reauth-box">
+
+    <div class="confirm-icon customer-passkey-reauth-icon">
+      <span
+        class="material-symbols-rounded"
+        aria-hidden="true"
+      >
+        verified_user
+      </span>
+    </div>
+
+    <h3 id="customer-passkey-reauth-title">
+      Confirm Your Identity
+    </h3>
+
+    <p id="customer-passkey-reauth-message">
+      Enter your current password before making
+      changes to your Passkeys.
+    </p>
+
+    <form
+      id="customer-passkey-reauth-form"
+      class="customer-passkey-reauth-form"
+    >
+      <div class="form-group">
+
+        <label
+          class="form-label"
+          for="customer-passkey-reauth-password"
+        >
+          Current Password
+        </label>
+
+        <div class="password-wrap customer-password-wrap">
+
+          <input
+            class="form-input"
+            type="password"
+            id="customer-passkey-reauth-password"
+            maxlength="128"
+            autocomplete="current-password"
+            required
+          >
+
+          <button
+            type="button"
+            class="password-toggle"
+            data-csp-click="togglePassword"
+            data-csp-arg-0="customer-passkey-reauth-password"
+            data-csp-arg-0-kind="string"
+            data-csp-arg-1=""
+            data-csp-arg-1-kind="element"
+            aria-label="Show password"
+          >
+            <span
+              class="material-symbols-rounded eye-icon"
+              aria-hidden="true"
+            >
+              visibility
+            </span>
+          </button>
+
+        </div>
+
+      </div>
+
+      <div
+        id="customer-passkey-reauth-error"
+        class="modal-inline-error"
+        role="alert"
+        hidden
+      ></div>
+
+      <div class="confirm-actions">
+
+        <button
+          type="button"
+          class="btn btn-ghost"
+          id="customer-passkey-reauth-cancel"
+          data-csp-click="closeCustomerPasskeyReauth"
+        >
+          Cancel
+        </button>
+
+        <button
+          type="submit"
+          class="btn btn-primary"
+          id="customer-passkey-reauth-submit"
+        >
+          Confirm Identity
+        </button>
+
+      </div>
+
+    </form>
+
+  </div>
+</div>
+
+<!-- ====================================
      CHATBOT (Customer only)
 ==================================== -->
 <button
@@ -1278,7 +1401,9 @@
 <script src="./js/customer/features/customer-ui-utils.js"></script>
 <script src="./js/customer/features/package-builder.js"></script>
 <script src="./js/customer/features/budget-estimator.js"></script>
+<script src="/vendor/simplewebauthn/index.umd.min.js"></script>
 <script src="./js/customer/features/auth.js"></script>
+<script src="./js/customer/features/passkeys.js"></script>
 <script src="./js/customer/features/profile.js"></script>
 <script src="./js/customer/features/catalog.js"></script>
 <script src="./js/customer/features/cart.js"></script>

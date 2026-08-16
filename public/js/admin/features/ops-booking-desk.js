@@ -114,11 +114,12 @@ function renderBookings() {
         <td>${esc(firstValue(b, ["event_type", "type"], "—"))}<br><small>${esc(firstValue(b, ["event_name", "notes", "event_theme"], ""))}</small></td>
         <td>${esc(formatDate(firstValue(b, ["event_date", "date"])))}<br><small>${esc(time)}</small></td>
         <td>${esc(packageDisplay.packageName)}<br><small>${esc(firstValue(b, ["service_count", "items_count", "included_services"], ""))}</small></td>
+        <td>${esc(firstValue(b, ["source_category", "source_label", "category_label"], ""))}</td>
         <td>${badge(firstValue(b, ["payment_status"], "—"))}<br>${paymentText}</td>
         <td>${badge(firstValue(b, ["status", "booking_status"], "—"))}${hasPendingCancellation(b) ? `<br><span class="status pending">Cancellation Requested</span>` : ""}${reasonLine}</td>
         <td>${bookingActions(b)}</td>
       </tr>`;
-  }).join("") : emptyRow(8, "bookings", bookings.length ? "filtered" : "empty");
+  }).join("") : emptyRow(9, "bookings", bookings.length ? "filtered" : "empty");
 }
 
 function bookingMatchesRentalTab(booking, active, bookingStatus = normalize(firstValue(booking, ["status", "booking_status"]))) {

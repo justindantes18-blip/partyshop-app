@@ -14,6 +14,10 @@ const {
   customerBookingDisplayModel
 } = require("../../services/booking/customer-booking-display");
 
+const {
+  withOperationalSourceCategory
+} = require("../../services/finance/operational-source-classification");
+
 function createBookingRoutes() {
   const bookingRoutes =
     express.Router();
@@ -243,7 +247,10 @@ function createBookingRoutes() {
               });
           }
 
-          return res.json((results || []).map(customerBookingDisplayModel));
+          return res.json((results || []).map(booking => withOperationalSourceCategory({
+            ...customerBookingDisplayModel(booking),
+            record_type: "booking"
+          })));
         }
       );
     }

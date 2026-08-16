@@ -20,6 +20,10 @@ const {
   filterAdminTransactionPresentations
 } = require("../../services/finance/admin-transaction-presentation");
 
+const {
+  withOperationalSourceCategory
+} = require("../../services/finance/operational-source-classification");
+
 const adminSalesRoutes = express.Router();
 
 adminSalesRoutes.get("/admin-sales", requireBackOffice, (req, res) => {
@@ -99,6 +103,7 @@ adminSalesRoutes.get("/admin-sales", requireBackOffice, (req, res) => {
         COALESCE(linked_b.status, b.status) AS booking_status,
         COALESCE(linked_b.payment_status, b.payment_status) AS booking_payment_status,
         COALESCE(linked_b.package_id, b.package_id) AS package_id,
+        COALESCE(linked_b.customer_selections, b.customer_selections) AS booking_customer_selections,
         COALESCE(
           NULLIF(TRIM(p.name), ''),
           NULLIF(TRIM(linked_b.package_name), ''),
@@ -117,34 +122,8 @@ adminSalesRoutes.get("/admin-sales", requireBackOffice, (req, res) => {
           WHEN t.sales_order_id IS NOT NULL THEN 'sales_order'
           ELSE 'manual'
         END AS source_type,
-        CASE
-          WHEN cg.id IS NOT NULL AND cg.booking_id IS NOT NULL AND cg.sales_order_id IS NOT NULL THEN 'Combined Checkout'
-          WHEN t.sales_order_id IS NOT NULL THEN 'Sales Orders'
-          WHEN t.booking_id IS NOT NULL AND (
-            b.package_id IS NOT NULL
-            OR NULLIF(TRIM(COALESCE(b.package_name, '')), '') IS NOT NULL
-          ) THEN 'Packages'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('service', 'services') THEN 'Services'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('catering') THEN 'Catering'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('photography', 'photography & video', 'photography/video') THEN 'Photography & Video'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('host/emcee', 'host / emcee', 'host', 'emcee') THEN 'Host / Emcee'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('clown', 'magician', 'mascot', 'magic') THEN 'Clown / Magician'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('sound', 'sound operator', 'sounds operator', 'audio operator') THEN 'Sound Operator'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('light', 'light operator', 'lights operator', 'lighting operator') THEN 'Light Operator'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('styling & decoration', 'styling/decoration', 'styling and decoration') THEN 'Others'
-          WHEN t.booking_id IS NOT NULL THEN 'Bookings'
-          ELSE 'Others'
-        END AS category_label,
-        CASE
-          WHEN cg.id IS NOT NULL AND cg.booking_id IS NOT NULL AND cg.sales_order_id IS NOT NULL THEN 'Combined Checkout'
-          WHEN t.sales_order_id IS NOT NULL THEN 'Sales Orders / Items Sold'
-          WHEN t.booking_id IS NOT NULL AND (
-            b.package_id IS NOT NULL
-            OR NULLIF(TRIM(COALESCE(b.package_name, '')), '') IS NOT NULL
-          ) THEN 'Package / Booking Payments'
-          WHEN t.booking_id IS NOT NULL THEN 'Booking Payments'
-          ELSE 'Other Receipts'
-        END AS source_label
+        NULL AS category_label,
+        NULL AS source_label
       FROM transactions t
       LEFT JOIN bookings b ON t.booking_id = b.id
       LEFT JOIN sales_orders so ON so.id = t.sales_order_id
@@ -176,7 +155,7 @@ adminSalesRoutes.get("/admin-sales", requireBackOffice, (req, res) => {
       }
 
       const transactions = filterAdminTransactionPresentations(
-        groupCombinedCheckoutTransactions(rows || []),
+        groupCombinedCheckoutTransactions(rows || []).map(withOperationalSourceCategory),
         { paymentType, source, status, search }
       );
 

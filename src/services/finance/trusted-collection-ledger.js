@@ -2,6 +2,12 @@ const {
   dbQuery
 } = require("../../database/query");
 
+const {
+  OPERATIONAL_SOURCE_CATEGORIES,
+  buildOperationalSourceSqlCase,
+  withOperationalSourceCategory
+} = require("./operational-source-classification");
+
 const TRUSTED_COLLECTED_STATUSES = Object.freeze([
   "paid",
   "partial",
@@ -105,7 +111,7 @@ function buildTrustedCollectionLedgerRows({ transactions = [], salesOrders = [] 
 
   const transactionRows = transactions
     .filter(row => trustedCollectionDate(row) && isTrustedCollectedRecord(row))
-    .map(row => ({
+    .map(row => withOperationalSourceCategory({
       ...row,
       collected_at: trustedCollectionDate(row),
       collected_amount: trustedCollectedAmount(row),
@@ -125,7 +131,7 @@ function buildTrustedCollectionLedgerRows({ transactions = [], salesOrders = [] 
       balance_after: Math.max(number(row.total_amount) - number(row.amount_paid), 0)
     }))
     .filter(row => trustedCollectionDate(row, "sales_order") && isTrustedCollectedRecord(row, "sales_order"))
-    .map(row => ({
+    .map(row => withOperationalSourceCategory({
       ...row,
       sales_order_id: row.id,
       collected_at: trustedCollectionDate(row, "sales_order"),
@@ -245,6 +251,25 @@ function buildTrustedCollectionLedgerQuery({
     params.push(`%${clean(search).toLowerCase()}%`);
   }
 
+  const transactionCategorySql = buildOperationalSourceSqlCase({
+    bookingId: "t.booking_id",
+    salesOrderId: "t.sales_order_id",
+    checkoutGroupId: "cg.id",
+    linkedBookingId: "cg.booking_id",
+    linkedSalesOrderId: "cg.sales_order_id",
+    bookingPackageId: "COALESCE(linked_b.package_id, b.package_id)",
+    bookingSelections: "COALESCE(linked_b.customer_selections, b.customer_selections)"
+  });
+  const salesOrderCategorySql = buildOperationalSourceSqlCase({
+    bookingId: "cg.booking_id",
+    salesOrderId: "so.id",
+    checkoutGroupId: "cg.id",
+    linkedBookingId: "cg.booking_id",
+    linkedSalesOrderId: "cg.sales_order_id",
+    bookingPackageId: "b.package_id",
+    bookingSelections: "b.customer_selections"
+  });
+
   const sql = `
     SELECT ledger_rows.*
     FROM (
@@ -261,8 +286,8 @@ function buildTrustedCollectionLedgerQuery({
         t.balance_after,
         b.booking_code,
         b.customer_name,
-        b.package_id,
-        b.package_name,
+        COALESCE(linked_b.package_id, b.package_id) AS package_id,
+        COALESCE(linked_b.package_name, b.package_name) AS package_name,
         b.event_type,
         'transaction' AS ledger_origin,
         COALESCE(t.paid_at, t.transaction_date, t.created_at) AS collected_at,
@@ -272,25 +297,15 @@ function buildTrustedCollectionLedgerQuery({
           WHEN t.booking_id IS NOT NULL THEN 'booking'
           ELSE 'manual'
         END AS source,
-        CASE
-          WHEN t.sales_order_id IS NOT NULL THEN 'Sales Orders'
-          WHEN t.booking_id IS NOT NULL AND (
-            b.package_id IS NOT NULL
-            OR NULLIF(TRIM(COALESCE(b.package_name, '')), '') IS NOT NULL
-          ) THEN 'Packages'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('service', 'services') THEN 'Services'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('catering') THEN 'Catering'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('photography', 'photography & video', 'photography/video') THEN 'Photography & Video'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('host/emcee', 'host / emcee', 'host', 'emcee') THEN 'Host / Emcee'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('clown', 'magician', 'mascot', 'magic') THEN 'Clown / Magician'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('sound', 'sound operator', 'sounds operator', 'audio operator') THEN 'Sound Operator'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('light', 'light operator', 'lights operator', 'lighting operator') THEN 'Light Operator'
-          WHEN t.booking_id IS NOT NULL AND LOWER(TRIM(COALESCE(b.event_type, ''))) IN ('styling & decoration', 'styling/decoration', 'styling and decoration') THEN 'Others'
-          WHEN t.booking_id IS NOT NULL THEN 'Bookings'
-          ELSE 'Others'
-        END AS category_label
+        ${transactionCategorySql} AS category_label
       FROM transactions t
       LEFT JOIN bookings b ON t.booking_id = b.id
+      LEFT JOIN sales_orders so ON so.id = t.sales_order_id
+      LEFT JOIN checkout_groups cg
+        ON cg.id = COALESCE(b.checkout_group_id, so.checkout_group_id)
+       AND (t.booking_id IS NULL OR cg.booking_id = t.booking_id)
+       AND (t.sales_order_id IS NULL OR cg.sales_order_id = t.sales_order_id)
+      LEFT JOIN bookings linked_b ON linked_b.id = cg.booking_id
 
       UNION ALL
 
@@ -307,15 +322,19 @@ function buildTrustedCollectionLedgerQuery({
         GREATEST(COALESCE(so.total_amount, 0) - COALESCE(so.amount_paid, 0), 0) AS balance_after,
         so.order_code AS booking_code,
         so.customer_name,
-        NULL AS package_id,
-        NULL AS package_name,
+        b.package_id,
+        b.package_name,
         NULL AS event_type,
         'sales_order_fallback' AS ledger_origin,
         COALESCE(so.paid_at, so.created_at) AS collected_at,
         COALESCE(NULLIF(so.amount_paid, 0), 0) AS collected_amount,
         'sales_order' AS source,
-        'Sales Orders' AS category_label
+        ${salesOrderCategorySql} AS category_label
       FROM sales_orders so
+      LEFT JOIN checkout_groups cg
+        ON cg.id = so.checkout_group_id
+       AND cg.sales_order_id = so.id
+      LEFT JOIN bookings b ON b.id = cg.booking_id
       WHERE NOT EXISTS (
         SELECT 1
         FROM transactions linked_transaction
@@ -392,6 +411,25 @@ async function loadTrustedMonthlyCollectionSeries(options = {}, query = dbQuery)
   return (rows || []).map(row => ({ ...row, revenue: number(row.revenue) }));
 }
 
+async function loadTrustedCollectionSourceBreakdown(options = {}, query = dbQuery) {
+  const { sql, params } = buildTrustedCollectionLedgerQuery(options);
+  const rows = await query(
+    `SELECT
+       category_label AS label,
+       COALESCE(SUM(collected_amount), 0) AS total
+     FROM (${sql}) trusted_collections
+     GROUP BY category_label`,
+    params
+  );
+  const totalsByCategory = new Map(
+    (rows || []).map(row => [String(row.label || "").trim(), number(row.total)])
+  );
+  return OPERATIONAL_SOURCE_CATEGORIES.map(label => ({
+    label,
+    total: totalsByCategory.get(label) || 0
+  }));
+}
+
 function localDateTime(date, endOfDay = false) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -453,6 +491,7 @@ async function loadTrustedCollectionComparison(period, now = new Date(), query =
 }
 
 module.exports = {
+  OPERATIONAL_SOURCE_CATEGORIES,
   TRUSTED_COLLECTED_STATUSES,
   TRUSTED_EXCLUDED_STATUSES,
   TRUSTED_SALES_ORDER_HARD_EXCLUDED_STATUSES,
@@ -467,6 +506,7 @@ module.exports = {
   loadTrustedCollectionSummary,
   loadTrustedCollectionBuckets,
   loadTrustedMonthlyCollectionSeries,
+  loadTrustedCollectionSourceBreakdown,
   buildTrustedCollectionComparisonRanges,
   loadTrustedCollectionComparison
 };

@@ -2,6 +2,12 @@
 
 const API = {
   login: "/api/login",
+  passkeys: "/api/passkeys",
+  passkeyManagementReauth: "/api/passkeys/manage/reauth",
+  passkeyRegisterOptions: "/api/passkeys/register/options",
+  passkeyRegisterVerify: "/api/passkeys/register/verify",
+  passkeyAuthOptions: "/api/passkeys/auth/options",
+  passkeyAuthVerify: "/api/passkeys/auth/verify",
   dashboard: "/api/admin-dashboard",
   dashboardRange: (period, anchor) => `/api/admin-dashboard?period=${encodeURIComponent(period)}&anchor=${encodeURIComponent(anchor)}`,
   bookings: "/api/bookings",

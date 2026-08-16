@@ -8,6 +8,7 @@ const read = relative => fs.readFileSync(path.join(root, relative), "utf8");
 
 const {
   WORKSPACE_TOOL_NAMES,
+  WORKSPACE_REVENUE_CATEGORIES,
   validateWorkspaceToolArguments,
   validateWorkspacePlan,
   safeNavigationBlock,
@@ -28,12 +29,14 @@ const {
   resolveWorkspacePeriods
 } = require("../src/services/ai/workspace/workspace-periods");
 const {
+  getCollectionSourceBreakdown,
   getRevenueSummaryRange,
   getRevenueSeries,
   getBookingSeries,
   getPackageRevenuePerformance
 } = require("../src/services/ai/workspace/workspace-tools");
 const {
+  OPERATIONAL_SOURCE_CATEGORIES,
   loadTrustedCollectionSummary,
   loadTrustedCollectionBuckets
 } = require("../src/services/finance/trusted-collection-ledger");
@@ -126,6 +129,7 @@ test("trusted tool names and arguments are strictly validated", () => {
   assert.ok(WORKSPACE_TOOL_NAMES.has("get_revenue_series"));
   assert.ok(WORKSPACE_TOOL_NAMES.has("get_booking_series"));
   assert.ok(WORKSPACE_TOOL_NAMES.has("get_package_revenue_performance"));
+  assert.ok(WORKSPACE_TOOL_NAMES.has("get_collection_source_breakdown"));
   assert.throws(() => validateWorkspaceToolArguments("drop_everything", {}), /Unknown/);
   assert.throws(() => validateWorkspaceToolArguments("get_booking", "BK-1"), /object/);
   assert.throws(() => validateWorkspaceToolArguments("get_booking", { bookingCode: "'; DROP TABLE bookings; --" }), /valid business code/);
@@ -135,6 +139,30 @@ test("trusted tool names and arguments are strictly validated", () => {
   assert.deepEqual(validateWorkspaceToolArguments("get_upcoming_bookings", { limit: 25 }), { limit: 25 });
   assert.throws(() => validateWorkspaceToolArguments("get_revenue_series", { startDate: "2026-02-31", endDate: "2026-03-01" }), /calendar date/);
   assert.throws(() => validateWorkspaceToolArguments("get_revenue_series", { startDate: "2026-01-01", endDate: "2026-02-01", bucket: "month", category: "Anything" }), /category/);
+  assert.throws(() => validateWorkspaceToolArguments("get_revenue_series", { startDate: "2026-01-01", endDate: "2026-02-01", bucket: "month", category: "Combined Checkout" }), /category/);
+});
+
+test("Workspace source breakdown is read-only, centralized, and always chart-safe", async () => {
+  const args = { startDate: "2026-08-01", endDate: "2026-08-31", bucket: "month" };
+  assert.deepEqual([...WORKSPACE_REVENUE_CATEGORIES], OPERATIONAL_SOURCE_CATEGORIES);
+  assert.deepEqual(validateWorkspaceToolArguments("get_collection_source_breakdown", args), args);
+
+  const result = await getCollectionSourceBreakdown(args, async (sql, params) => {
+    assert.match(sql, /category_label AS label/);
+    assert.match(sql, /trusted_collections/);
+    assert.deepEqual(params.slice(0, 2), ["2026-08-01 00:00:00", "2026-08-31 23:59:59"]);
+    return [
+      { label: "Packages", total: "125.50" },
+      { label: "Custom Packages", total: "250" },
+      { label: "Sales Orders", total: null }
+    ];
+  });
+
+  assert.equal(result.tool, "get_collection_source_breakdown");
+  assert.equal(result.chart.chartType, "doughnut");
+  assert.deepEqual(result.chart.labels, OPERATIONAL_SOURCE_CATEGORIES);
+  assert.deepEqual(result.chart.datasets[0].values, [125.5, 0, 250, 0, 0]);
+  assert.ok(result.chart.datasets[0].values.every(Number.isFinite));
 });
 
 test("Workspace SQL is developer-authored SELECT-only and never model-controlled", () => {
