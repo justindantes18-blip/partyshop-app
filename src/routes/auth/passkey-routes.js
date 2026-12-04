@@ -457,7 +457,7 @@ passkeyRoutes.post(
             return res.json(options);
     } catch (error) {
       logServerError(
-        "generate passkey registration options",
+        "PASSKEY_REGISTER registration-options",
         error
       );
 
@@ -651,7 +651,7 @@ passkeyRoutes.post(
       }
 
       logServerError(
-        "verify passkey registration",
+        "PASSKEY_REGISTER registration-verification",
         error
       );
 

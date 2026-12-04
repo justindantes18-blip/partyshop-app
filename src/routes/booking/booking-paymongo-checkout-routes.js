@@ -1,3 +1,5 @@
+const { version: checkoutConditionsVersion } = require("../../../public/js/shared/payment-policy");
+const { withBookingScheduleTransaction } = require("../../services/booking/business-closures");
 const express = require("express");
 
 const {
@@ -24,8 +26,19 @@ const {
 } = require("../../utils/checkout/checkout-http-error");
 
 const {
-  createPayMongoCheckoutSession
+  createPayMongoCheckoutSession,
+  classifyPayMongoCreationFailure,
+  expirePayMongoCheckoutSession
 } = require("../../services/checkout/paymongo-checkout");
+
+const {
+  PROVIDER_AMBIGUOUS_STATUS,
+  PROVIDER_MANUAL_REVIEW_STATUS,
+  preparePayMongoCreationAttempt,
+  markPayMongoCreationAmbiguous,
+  recoverAmbiguousPayMongoCheckoutAttempt,
+  manualReviewError
+} = require("../../services/checkout/paymongo-creation-recovery");
 
 const {
   EXPIRED_RENTAL_CHECKOUT_MESSAGE,
@@ -44,8 +57,39 @@ const {
 );
 
 const {
+  markServiceTeamReservationsAwaitingPaymentInTransaction,
+  releaseServiceTeamReservationsInTransaction
+} = require("../../services/booking/service-team-reservations");
+
+const {
   logServerError
 } = require("../../utils/shared/logger");
+
+function isCancelledBookingStatus(status) {
+  return ["cancelled", "canceled"].includes(
+    String(status || "").trim().toLowerCase()
+  );
+}
+
+function assertBookingAcceptsPayment(status) {
+  if (!isCancelledBookingStatus(status)) return;
+
+  throw Object.assign(
+    new Error("Payments cannot be started for a cancelled booking."),
+    {
+      statusCode: 409,
+      code: "BOOKING_CANCELLED"
+    }
+  );
+}
+
+async function recordBalancePaymentAcknowledgment(connection, attemptId) {
+  await transactionQuery(connection,
+    `UPDATE checkout_attempts SET response_json = JSON_SET(
+      CASE WHEN JSON_VALID(response_json) THEN response_json ELSE '{}' END,
+      '$.balance_payment_acknowledgment', JSON_EXTRACT(?, '$')) WHERE id = ?`,
+    [JSON.stringify({ version: checkoutConditionsVersion, accepted_at: new Date().toISOString() }), attemptId]);
+}
 
 function createBookingPayMongoCheckoutRoutes({
   readCheckoutAttemptForUpdate,
@@ -80,6 +124,12 @@ function createBookingPayMongoCheckoutRoutes({
         );
       }
 
+      if (paymentType === "remaining_balance" &&
+          (![true, 1, "1", "true"].includes(req.body?.agreed_terms) || req.body?.consent_version !== checkoutConditionsVersion)) {
+        throw Object.assign(new Error("Review and accept the current payment and refund conditions before continuing."),
+          { statusCode: 400, code: "PAYMENT_CONSENT_REQUIRED" });
+      }
+
       await expireStaleRentalCheckoutHolds({
         bookingId,
         customerId
@@ -94,6 +144,7 @@ function createBookingPayMongoCheckoutRoutes({
       const rows = await dbQuery(
         `SELECT id, booking_code, customer_id, customer_name, subtotal, downpayment_required,
                 amount_paid, balance, payment_status, checkout_group_id,
+                status,
                 DATE_FORMAT(event_date, '%Y-%m-%d') AS event_date,
                 DATE_FORMAT(COALESCE(event_end_date, event_date), '%Y-%m-%d') AS event_end_date
          FROM bookings
@@ -110,6 +161,7 @@ function createBookingPayMongoCheckoutRoutes({
       }
 
       const booking = rows[0];
+      assertBookingAcceptsPayment(booking.status);
 
       const rentalItems = await dbQuery(
         `SELECT bi.inventory_id
@@ -132,10 +184,12 @@ function createBookingPayMongoCheckoutRoutes({
         Number(booking.checkout_group_id || 0) > 0
       ) {
         const combined = await withDbTransaction(async connection => {
+      await require('../../services/inventory/product-stock-holds').lockPaymentAttempts(connection, { customerId: req.authUser.id });
           const groupRows = await transactionQuery(
             connection,
             `SELECT
                cg.*,
+               b.status AS booking_status,
                b.amount_paid AS booking_amount_paid,
                so.amount_paid AS sales_amount_paid
              FROM checkout_groups cg
@@ -161,6 +215,7 @@ function createBookingPayMongoCheckoutRoutes({
           }
 
           const group = groupRows[0];
+          assertBookingAcceptsPayment(group.booking_status);
           const remaining = Number(
             Math.max(
               0,
@@ -188,6 +243,9 @@ function createBookingPayMongoCheckoutRoutes({
             [group.id]
           );
           const combinedAttempt = attemptRows[0] || null;
+          if (!combinedAttempt) throw Object.assign(new Error("The persisted checkout attempt required for a safe balance payment is unavailable."), { statusCode: 409, code: "CHECKOUT_ATTEMPT_REQUIRED" });
+          await recordBalancePaymentAcknowledgment(connection, combinedAttempt.id);
+
 
           if (
             String(group.status || "") === "awaiting_balance_payment" &&
@@ -210,6 +268,19 @@ function createBookingPayMongoCheckoutRoutes({
             );
           }
 
+          if (String(combinedAttempt?.status || "") === PROVIDER_MANUAL_REVIEW_STATUS) {
+            throw manualReviewError();
+          }
+
+          if (String(combinedAttempt?.status || "") === PROVIDER_AMBIGUOUS_STATUS) {
+            return {
+              group,
+              attempt: combinedAttempt,
+              remaining,
+              reused: false
+            };
+          }
+
           await transactionQuery(
             connection,
             `UPDATE checkout_groups
@@ -217,7 +288,10 @@ function createBookingPayMongoCheckoutRoutes({
              WHERE id = ?`,
             [group.id]
           );
-          if (combinedAttempt) {
+          if (
+            combinedAttempt &&
+            String(combinedAttempt.status) !== PROVIDER_AMBIGUOUS_STATUS
+          ) {
             await transactionQuery(
               connection,
               `UPDATE checkout_attempts
@@ -235,6 +309,16 @@ function createBookingPayMongoCheckoutRoutes({
           };
         });
 
+        if (String(combined.attempt?.status || "") === PROVIDER_AMBIGUOUS_STATUS) {
+          const recovery = await recoverAmbiguousPayMongoCheckoutAttempt(combined.attempt.id);
+          if (recovery.outcome === "recovered") return res.json(recovery.response);
+          if (recovery.outcome === "manual_review") throw manualReviewError();
+          throw Object.assign(
+            new Error("PayMongo is still reconciling this balance checkout. Please try again shortly."),
+            { statusCode: 503, code: "PAYMONGO_PROVIDER_AMBIGUOUS" }
+          );
+        }
+
         if (combined.reused) {
           return res.json({
             booking_id: booking.id,
@@ -249,24 +333,49 @@ function createBookingPayMongoCheckoutRoutes({
         }
 
         try {
+          const providerResponseTemplate = {
+            booking_id: booking.id,
+            checkout_group_id: Number(combined.group.id),
+            trusted_totals: {
+              booking_subtotal: Number(combined.group.booking_subtotal || 0),
+              sales_subtotal: Number(combined.group.sales_subtotal || 0),
+              payment_required_now: combined.remaining,
+              remaining_booking_balance: combined.remaining
+            }
+          };
+          const providerCreation = await preparePayMongoCreationAttempt({
+            attempt: combined.attempt,
+            purpose: `combined_balance:${combined.group.id}:${Math.round(combined.remaining * 100)}`,
+            request: {
+              lineItems: [{
+                currency: "PHP",
+                amount: Math.round(combined.remaining * 100),
+                name: `Remaining balance for ${combined.group.checkout_code}`,
+                quantity: 1
+              }],
+              description: `Combined remaining balance for ${booking.customer_name}`,
+              successUrl: `${process.env.APP_BASE_URL}/?payreturn=success&view=checkout&checkout_group_id=${combined.group.id}`,
+              cancelUrl: `${process.env.APP_BASE_URL}/?payreturn=cancel&view=checkout&checkout_group_id=${combined.group.id}`,
+              metadata: {
+                payment_for: "combined_checkout",
+                checkout_group_id: String(combined.group.id),
+                checkout_code: combined.group.checkout_code,
+                payment_type: "remaining_balance",
+                amount_to_pay: String(combined.remaining)
+              }
+            },
+            target: {
+              kind: "combined_balance",
+              checkout_group_id: Number(combined.group.id),
+              booking_id: booking.id
+            },
+            responseTemplate: providerResponseTemplate,
+            updateAttempt: updateCheckoutAttempt
+          });
           paymongoRequestStarted = true;
           paymongoCreated = await createPayMongoCheckoutSession({
-            lineItems: [{
-              currency: "PHP",
-              amount: Math.round(combined.remaining * 100),
-              name: `Remaining balance for ${combined.group.checkout_code}`,
-              quantity: 1
-            }],
-            description: `Combined remaining balance for ${booking.customer_name}`,
-            successUrl: `${process.env.APP_BASE_URL}/?payreturn=success&view=checkout&checkout_group_id=${combined.group.id}`,
-            cancelUrl: `${process.env.APP_BASE_URL}/?payreturn=cancel&view=checkout&checkout_group_id=${combined.group.id}`,
-            metadata: {
-              payment_for: "combined_checkout",
-              checkout_group_id: String(combined.group.id),
-              checkout_code: combined.group.checkout_code,
-              payment_type: "remaining_balance",
-              amount_to_pay: String(combined.remaining)
-            }
+            ...providerCreation.request,
+            idempotencyKey: providerCreation.idempotencyKey
           });
 
           const response = {
@@ -283,6 +392,21 @@ function createBookingPayMongoCheckoutRoutes({
           };
 
           await withDbTransaction(async connection => {
+      await require('../../services/inventory/product-stock-holds').lockPaymentAttempts(connection, { customerId: req.authUser.id });
+            const lockedBookingRows = await transactionQuery(
+              connection,
+              `SELECT status
+               FROM bookings
+               WHERE id = ? AND customer_id = ?
+               LIMIT 1
+               FOR UPDATE`,
+              [booking.id, customerId]
+            );
+            if (!lockedBookingRows.length) {
+              throw Object.assign(new Error("Booking not found."), { statusCode: 404 });
+            }
+            assertBookingAcceptsPayment(lockedBookingRows[0].status);
+
             await transactionQuery(
               connection,
               `UPDATE checkout_groups
@@ -294,7 +418,7 @@ function createBookingPayMongoCheckoutRoutes({
             await transactionQuery(
               connection,
               `UPDATE bookings
-               SET payment_method = 'gcash', paymongo_checkout_id = ?
+               SET payment_method = 'paymongo', paymongo_checkout_id = ?
                WHERE id = ? AND customer_id = ?`,
               [paymongoCreated.checkoutId, booking.id, customerId]
             );
@@ -330,6 +454,21 @@ function createBookingPayMongoCheckoutRoutes({
             };
 
             const recovered = await withDbTransaction(async connection => {
+      await require('../../services/inventory/product-stock-holds').lockPaymentAttempts(connection, { customerId: req.authUser.id });
+              const lockedBookingRows = await transactionQuery(
+                connection,
+                `SELECT status
+                 FROM bookings
+                 WHERE id = ? AND customer_id = ?
+                 LIMIT 1
+                 FOR UPDATE`,
+                [booking.id, customerId]
+              );
+              if (!lockedBookingRows.length) {
+                throw Object.assign(new Error("Booking not found."), { statusCode: 404 });
+              }
+              assertBookingAcceptsPayment(lockedBookingRows[0].status);
+
               await transactionQuery(
                 connection,
                 `UPDATE checkout_groups
@@ -341,7 +480,7 @@ function createBookingPayMongoCheckoutRoutes({
               await transactionQuery(
                 connection,
                 `UPDATE bookings
-                 SET payment_method = 'gcash', paymongo_checkout_id = ?
+                 SET payment_method = 'paymongo', paymongo_checkout_id = ?
                  WHERE id = ? AND customer_id = ?`,
                 [paymongoCreated.checkoutId, booking.id, customerId]
               );
@@ -365,7 +504,30 @@ function createBookingPayMongoCheckoutRoutes({
             if (recovered) {
               return res.json(recoveryResponse);
             }
+
+            await expirePayMongoCheckoutSession(paymongoCreated.checkoutId)
+              .catch(expirationError =>
+                logServerError(
+                  "unable to confirm expiration of unpersisted combined PayMongo checkout",
+                  expirationError
+                )
+              );
           } else {
+            const creationFailure = classifyPayMongoCreationFailure(combinedError, {
+              requestStarted: paymongoRequestStarted,
+              sessionCreated: false
+            });
+            if (
+              combined.attempt &&
+              creationFailure === "ambiguous" &&
+              combinedError?.code !== "PAYMONGO_PROVIDER_MANUAL_REVIEW"
+            ) {
+              await markPayMongoCreationAmbiguous(
+                combined.attempt.id,
+                combinedError,
+                updateCheckoutAttempt
+              ).catch(() => {});
+            }
             await dbQuery(
               `UPDATE checkout_groups
                SET status = 'partial'
@@ -394,6 +556,21 @@ function createBookingPayMongoCheckoutRoutes({
         );
 
         attempt = await withDbTransaction(async connection => {
+      await require('../../services/inventory/product-stock-holds').lockPaymentAttempts(connection, { customerId: req.authUser.id });
+          const lockedBookingRows = await transactionQuery(
+            connection,
+            `SELECT status
+             FROM bookings
+             WHERE id = ? AND customer_id = ?
+             LIMIT 1
+             FOR UPDATE`,
+            [booking.id, customerId]
+          );
+          if (!lockedBookingRows.length) {
+            throw Object.assign(new Error("Booking not found."), { statusCode: 404 });
+          }
+          assertBookingAcceptsPayment(lockedBookingRows[0].status);
+
           const locked = await readCheckoutAttemptForUpdate(
             connection,
             customerId,
@@ -418,6 +595,10 @@ function createBookingPayMongoCheckoutRoutes({
             return locked;
           }
 
+          if (String(locked.status) === PROVIDER_MANUAL_REVIEW_STATUS) {
+            throw manualReviewError();
+          }
+
           if (
             String(locked.status) === "awaiting_payment" &&
             locked.checkout_url
@@ -437,17 +618,31 @@ function createBookingPayMongoCheckoutRoutes({
             );
           }
 
-          await transactionQuery(
-            connection,
-            "UPDATE checkout_attempts SET status = 'processing', last_error = NULL, updated_at = NOW() WHERE id = ?",
-            [locked.id]
-          );
+          if (String(locked.status) !== PROVIDER_AMBIGUOUS_STATUS) {
+            await transactionQuery(
+              connection,
+              "UPDATE checkout_attempts SET status = 'processing', last_error = NULL, updated_at = NOW() WHERE id = ?",
+              [locked.id]
+            );
+          }
 
           return {
             ...locked,
-            status: "processing"
+            status: String(locked.status) === PROVIDER_AMBIGUOUS_STATUS
+              ? PROVIDER_AMBIGUOUS_STATUS
+              : "processing"
           };
         });
+
+        if (String(attempt.status) === PROVIDER_AMBIGUOUS_STATUS) {
+          const recovery = await recoverAmbiguousPayMongoCheckoutAttempt(attempt.id);
+          if (recovery.outcome === "recovered") return res.json(recovery.response);
+          if (recovery.outcome === "manual_review") throw manualReviewError();
+          throw Object.assign(
+            new Error("PayMongo is still reconciling this checkout. Capacity remains protected; please try again shortly."),
+            { statusCode: 503, code: "PAYMONGO_PROVIDER_AMBIGUOUS" }
+          );
+        }
 
         if (String(attempt.status) === "paid") {
           return res.json({
@@ -466,7 +661,7 @@ function createBookingPayMongoCheckoutRoutes({
           );
         }
 
-      preparedValidation = await withDbTransaction(
+      preparedValidation = await withBookingScheduleTransaction(
         connection =>
           revalidatePreparedBookingCheckout(
             connection,
@@ -505,6 +700,45 @@ function createBookingPayMongoCheckoutRoutes({
         );
       }
 
+      if (paymentType === "remaining_balance" && !attempt) {
+        attempt = await withDbTransaction(async connection => {
+      await require('../../services/inventory/product-stock-holds').lockPaymentAttempts(connection, { customerId: req.authUser.id });
+          const lockedBookingRows = await transactionQuery(
+            connection,
+            `SELECT status
+             FROM bookings
+             WHERE id = ? AND customer_id = ?
+             LIMIT 1
+             FOR UPDATE`,
+            [booking.id, customerId]
+          );
+          if (!lockedBookingRows.length) {
+            throw Object.assign(new Error("Booking not found."), { statusCode: 404 });
+          }
+          assertBookingAcceptsPayment(lockedBookingRows[0].status);
+
+          const attemptRows = await transactionQuery(
+            connection,
+            `SELECT * FROM checkout_attempts
+             WHERE booking_id = ? AND customer_id = ?
+             ORDER BY id DESC LIMIT 1
+             FOR UPDATE`,
+            [booking.id, customerId]
+          );
+          if (attemptRows[0]) await recordBalancePaymentAcknowledgment(connection, attemptRows[0].id);
+          return attemptRows[0] || null;
+        });
+        if (!attempt) {
+          throw Object.assign(
+            new Error("The persisted checkout attempt required for a safe balance payment is unavailable."),
+            { statusCode: 409, code: "CHECKOUT_ATTEMPT_REQUIRED" }
+          );
+        }
+        if (String(attempt.status) === PROVIDER_MANUAL_REVIEW_STATUS) {
+          throw manualReviewError();
+        }
+      }
+
       const trustedTotals = preparedValidation
         ? preparedValidation.trustedTotals
         : attempt
@@ -523,42 +757,71 @@ function createBookingPayMongoCheckoutRoutes({
               )
             };
 
+      const providerResponseTemplate = {
+        booking_id: booking.id,
+        booking_code: booking.booking_code,
+        trusted_totals: trustedTotals
+      };
+      const providerCreation = await preparePayMongoCreationAttempt({
+        attempt,
+        purpose: `booking:${paymentType}:${booking.id}:${Math.round(amountToPay * 100)}`,
+        request: {
+          lineItems: [{
+            currency: "PHP",
+            amount: Math.round(amountToPay * 100),
+            name: paymentType === "remaining_balance"
+              ? `Remaining balance for ${booking.booking_code}`
+              : `Booking payment for ${booking.booking_code}`,
+            quantity: 1
+          }],
+          description: paymentType === "remaining_balance"
+            ? `Remaining balance payment for ${booking.customer_name}`
+            : `Required booking payment for ${booking.customer_name}`,
+          successUrl:
+            `${process.env.APP_BASE_URL}/?payreturn=success&view=checkout&booking_id=${booking.id}`,
+          cancelUrl:
+            `${process.env.APP_BASE_URL}/?payreturn=cancel&view=checkout&booking_id=${booking.id}`,
+          metadata: {
+            payment_for: "booking",
+            booking_id: String(booking.id),
+            booking_code: booking.booking_code,
+            payment_type: paymentType,
+            amount_to_pay: String(amountToPay),
+            checkout_attempt_key: attempt.attempt_key
+          }
+        },
+        target: {
+          kind: paymentType === "downpayment" ? "booking" : "booking_balance",
+          booking_id: booking.id
+        },
+        responseTemplate: providerResponseTemplate,
+        updateAttempt: updateCheckoutAttempt
+      });
       paymongoRequestStarted = true;
-
       paymongoCreated = await createPayMongoCheckoutSession({
-        lineItems: [{
-          currency: "PHP",
-          amount: Math.round(amountToPay * 100),
-          name: paymentType === "remaining_balance"
-            ? `Remaining balance for ${booking.booking_code}`
-            : `Booking payment for ${booking.booking_code}`,
-          quantity: 1
-        }],
-
-        description: paymentType === "remaining_balance"
-          ? `Remaining balance payment for ${booking.customer_name}`
-          : `Required booking payment for ${booking.customer_name}`,
-
-        successUrl:
-          `${process.env.APP_BASE_URL}/?payreturn=success&view=checkout&booking_id=${booking.id}`,
-
-        cancelUrl:
-          `${process.env.APP_BASE_URL}/?payreturn=cancel&view=checkout&booking_id=${booking.id}`,
-
-        metadata: {
-          payment_for: "booking",
-          booking_id: String(booking.id),
-          booking_code: booking.booking_code,
-          payment_type: paymentType,
-          amount_to_pay: String(amountToPay),
-          checkout_attempt_key: attempt?.attempt_key || ""
-        }
+        ...providerCreation.request,
+        idempotencyKey: providerCreation.idempotencyKey
       });
 
       await withDbTransaction(async connection => {
+      await require('../../services/inventory/product-stock-holds').lockPaymentAttempts(connection, { customerId: req.authUser.id });
+        const lockedBookingRows = await transactionQuery(
+          connection,
+          `SELECT status
+           FROM bookings
+           WHERE id = ? AND customer_id = ?
+           LIMIT 1
+           FOR UPDATE`,
+          [booking.id, customerId]
+        );
+        if (!lockedBookingRows.length) {
+          throw Object.assign(new Error("Booking not found."), { statusCode: 404 });
+        }
+        assertBookingAcceptsPayment(lockedBookingRows[0].status);
+
         await transactionQuery(
           connection,
-          "UPDATE bookings SET payment_method = 'gcash', paymongo_checkout_id = ? WHERE id = ? AND customer_id = ?",
+          "UPDATE bookings SET payment_method = 'paymongo', paymongo_checkout_id = ? WHERE id = ? AND customer_id = ?",
           [
             paymongoCreated.checkoutId,
             booking.id,
@@ -576,6 +839,11 @@ function createBookingPayMongoCheckoutRoutes({
               holdExpiresAt: null
             }
           );
+          await markServiceTeamReservationsAwaitingPaymentInTransaction(connection, {
+            bookingId: booking.id,
+            checkoutAttemptId: attempt?.id || null,
+            checkoutGroupId: booking.checkout_group_id || null
+          });
         }
 
         if (attempt) {
@@ -609,21 +877,19 @@ function createBookingPayMongoCheckoutRoutes({
         trusted_totals: trustedTotals
       });
       } catch (error) {
-        const providerStatus =
-          Number(
-            error?.response?.status || 0
-          );
+        const creationFailure = classifyPayMongoCreationFailure(error, {
+          requestStarted: paymongoRequestStarted,
+          sessionCreated: Boolean(paymongoCreated)
+        });
+
+        const requiresProviderManualReview =
+          error?.code === "PAYMONGO_PROVIDER_MANUAL_REVIEW";
 
         const canSafelyReleasePreparedDate =
           paymentType === "downpayment" &&
           !paymongoCreated &&
-          (
-            !paymongoRequestStarted ||
-            (
-              providerStatus >= 400 &&
-              providerStatus < 500
-            )
-          );
+          creationFailure === "definitive" &&
+          !requiresProviderManualReview;
 
         if (
           canSafelyReleasePreparedDate
@@ -636,6 +902,7 @@ function createBookingPayMongoCheckoutRoutes({
                   bookingId
                 }
               );
+              await releaseServiceTeamReservationsInTransaction(connection, bookingId);
             }
           ).catch(
             (reservationError) =>
@@ -647,10 +914,17 @@ function createBookingPayMongoCheckoutRoutes({
         }
 
         if (attempt && !paymongoCreated) {
-          await markCheckoutAttemptFailed(
-            attempt.id,
-            error
-          );
+          if (creationFailure === "definitive" && !requiresProviderManualReview) {
+            await markCheckoutAttemptFailed(attempt.id, error);
+          } else if (!requiresProviderManualReview) {
+            await markPayMongoCreationAmbiguous(
+              attempt.id,
+              error,
+              updateCheckoutAttempt
+            ).catch(updateError =>
+              logServerError("preserve ambiguous booking checkout attempt", updateError)
+            );
+          }
         }
 
         if (paymongoCreated) {
@@ -666,18 +940,33 @@ function createBookingPayMongoCheckoutRoutes({
           trusted_totals: recoveryTotals
         };
 
-        await dbQuery(
-          "UPDATE bookings SET payment_method = 'gcash', paymongo_checkout_id = ? WHERE id = ? AND customer_id = ?",
-          [
-            paymongoCreated.checkoutId,
-            bookingId,
-            customerId
-          ]
-        ).catch(() => {});
+        const recovered = await withDbTransaction(
+          async connection => {
+      await require('../../services/inventory/product-stock-holds').lockPaymentAttempts(connection, { customerId: req.authUser.id });
+            const lockedBookingRows = await transactionQuery(
+              connection,
+              `SELECT status
+               FROM bookings
+               WHERE id = ? AND customer_id = ?
+               LIMIT 1
+               FOR UPDATE`,
+              [bookingId, customerId]
+            );
+            if (!lockedBookingRows.length) {
+              throw Object.assign(new Error("Booking not found."), { statusCode: 404 });
+            }
+            assertBookingAcceptsPayment(lockedBookingRows[0].status);
 
-        if (paymentType === "downpayment") {
-        await withDbTransaction(
-          async (connection) => {
+            const bookingUpdate = await transactionQuery(
+              connection,
+              "UPDATE bookings SET payment_method = 'paymongo', paymongo_checkout_id = ? WHERE id = ? AND customer_id = ?",
+              [paymongoCreated.checkoutId, bookingId, customerId]
+            );
+            if (Number(bookingUpdate?.affectedRows || 0) !== 1) {
+              throw new Error("PayMongo checkout could not be linked to its Booking.");
+            }
+
+            if (paymentType === "downpayment") {
             await updateBookingEventDateReservationStatusInTransaction(
               connection,
               {
@@ -687,34 +976,56 @@ function createBookingPayMongoCheckoutRoutes({
                 holdExpiresAt: null
               }
             );
-          }
-        ).catch(
-          (reservationError) =>
-            logServerError(
-              "preserve booking event date after PayMongo checkout creation",
-              reservationError
-            )
-        );
-      }
+            await markServiceTeamReservationsAwaitingPaymentInTransaction(connection, {
+              bookingId,
+              checkoutAttemptId: attempt?.id || null,
+              checkoutGroupId: booking.checkout_group_id || null
+            });
+            }
 
-        await updateCheckoutAttempt(
-          attempt?.id,
-          {
-            status: "awaiting_payment",
-            paymongo_checkout_id: paymongoCreated.checkoutId,
-            checkout_url: paymongoCreated.checkoutUrl,
-            response_json: JSON.stringify(recoveryResponse),
-            last_error: String(error.message || error).slice(0, 2000)
+            if (attempt) {
+              await updateCheckoutAttempt(
+                attempt.id,
+                {
+                  status: "awaiting_payment",
+                  paymongo_checkout_id: paymongoCreated.checkoutId,
+                  checkout_url: paymongoCreated.checkoutUrl,
+                  response_json: JSON.stringify(recoveryResponse),
+                  last_error: String(error.message || error).slice(0, 2000)
+                },
+                connection
+              );
+            }
+            return true;
           }
-        ).catch(() => {});
+        ).catch(reservationError => {
+            logServerError(
+              "recover booking state after PayMongo checkout creation",
+              reservationError
+            );
+            return false;
+          });
 
         logServerError(
-          "persist booking PayMongo checkout",
+          recovered
+            ? "initial booking PayMongo persistence recovered"
+            : "PayMongo booking checkout created but persistence remains unresolved",
           error
         );
+        if (!recovered) {
+          await expirePayMongoCheckoutSession(paymongoCreated.checkoutId)
+            .catch(expirationError =>
+              logServerError(
+                "unable to confirm expiration of unpersisted booking PayMongo checkout",
+                expirationError
+              )
+            );
+        }
       } else {
         logServerError(
-          "create booking PayMongo checkout",
+          creationFailure === "ambiguous"
+            ? "ambiguous booking PayMongo checkout creation"
+            : "create booking PayMongo checkout",
           error
         );
       }
@@ -730,5 +1041,7 @@ function createBookingPayMongoCheckoutRoutes({
 }
 
 module.exports = {
-  createBookingPayMongoCheckoutRoutes
+  createBookingPayMongoCheckoutRoutes,
+  isCancelledBookingStatus,
+  assertBookingAcceptsPayment
 };

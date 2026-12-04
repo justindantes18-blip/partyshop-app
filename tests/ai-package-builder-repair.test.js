@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { buildAiBuilderRepairFeedback, isTrustedAiBuilderFallbackError } = require("../src/services/ai/package-builder/ai-package-builder-repair");
+const { buildAiBuilderRepairFeedback } = require("../src/services/ai/package-builder/ai-package-builder-repair");
 
 test("unsupported AI fields produce safe exact-schema repair feedback", () => {
   const feedback = buildAiBuilderRepairFeedback(new Error("AI selection contains unsupported fields."));
@@ -12,8 +12,13 @@ test("unsupported AI fields produce safe exact-schema repair feedback", () => {
   assert.doesNotMatch(feedback, /stack|at validate/i);
 });
 
-test("schema failure and transient generation failure both permit trusted fallback", () => {
-  assert.equal(isTrustedAiBuilderFallbackError({ statusCode: 422 }), true);
-  assert.equal(isTrustedAiBuilderFallbackError({ statusCode: 503 }), true);
-  assert.equal(isTrustedAiBuilderFallbackError({ statusCode: 400 }), false);
+test("duplicate Package coverage receives specific safe repair guidance", () => {
+  const feedback = buildAiBuilderRepairFeedback(
+    new Error("AI selected an unnecessary standalone duplicate.")
+  );
+
+  assert.match(feedback, /Base Package already fully covers that requirement/);
+  assert.match(feedback, /Do not add a standalone Rental, Shop Item, or Service/);
+  assert.match(feedback, /coverage is insufficient or the requirement is not included/);
+  assert.doesNotMatch(feedback, /stack|\b(?:SELECT|INSERT|UPDATE|DELETE)\b/i);
 });

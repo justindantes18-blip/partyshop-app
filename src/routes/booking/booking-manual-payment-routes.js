@@ -9,6 +9,14 @@ const {
 } = require("../../database/transaction");
 
 const {
+  markServiceTeamReservationsBookedInTransaction
+} = require("../../services/booking/service-team-reservations");
+
+const {
+  updateBookingEventDateReservationStatusInTransaction
+} = require("../../services/booking/event-date-reservations");
+
+const {
   INVALID_QR_MESSAGE,
   preventQrResponseCaching,
   qrActionIpLimiter,
@@ -24,6 +32,26 @@ const {
   requireBackOffice,
   getBackOfficeActor
 } = require("../../middleware/auth");
+
+const {
+  insertBookingCollectionTransactionInTransaction
+} = require("../../services/finance/booking-transaction-finalization");
+
+const {
+  REALTIME_EVENTS
+} = require("../../services/realtime/realtime-events");
+
+const {
+  queuePaymentRealtimeEventAfterCommit
+} = require("../../services/realtime/payment-realtime");
+
+const {
+  activateConfirmedCustomizationRequestsInTransaction
+} = require("../../services/custom-requests/customization-request-activation");
+
+const {
+  tryAutoCompleteBookingFromQr
+} = require("../../services/booking/booking-qr-auto-completion");
 
 function qrMoneyToCents(value) {
   const amount = Number(value);
@@ -97,6 +125,16 @@ function createBookingManualPaymentRoutes({
           ""
         ).trim();
 
+      const idempotencyKey = String(
+        req.body?.idempotency_key || ""
+      ).trim();
+
+      if (!/^[A-Za-z0-9-]{16,100}$/.test(idempotencyKey)) {
+        return res.status(400).json({
+          message: "A valid manual payment attempt key is required."
+        });
+      }
+
       if (
         referenceNumber.length > 100
       ) {
@@ -141,6 +179,7 @@ function createBookingManualPaymentRoutes({
                   `SELECT
                      id,
                      booking_code,
+                     customer_id,
                      subtotal,
                      amount,
                      amount_paid,
@@ -163,6 +202,33 @@ function createBookingManualPaymentRoutes({
 
               const booking =
                 rows[0];
+
+              const duplicateRows = await transactionQuery(
+                connection,
+                `SELECT receipt_no, amount, balance_after, payment_status
+                 FROM transactions
+                 WHERE booking_id = ?
+                   AND source_type = 'manual_booking_payment'
+                   AND source_label = ?
+                 LIMIT 1
+                 FOR UPDATE`,
+                [booking.id, idempotencyKey]
+              );
+              if (duplicateRows.length) {
+                await activateConfirmedCustomizationRequestsInTransaction(connection, {
+                  bookingId: booking.id
+                });
+                return {
+                  booking,
+                  receiptNo: duplicateRows[0].receipt_no,
+                  amountReceived: Number(duplicateRows[0].amount || 0),
+                  newPaid: Number(booking.amount_paid || 0),
+                  newBalance: Number(duplicateRows[0].balance_after || 0),
+                  newPaymentStatus: duplicateRows[0].payment_status,
+                  newBookingStatus: booking.status,
+                  alreadyProcessed: true
+                };
+              }
 
               const currentStatus =
                 String(
@@ -333,35 +399,45 @@ function createBookingManualPaymentRoutes({
                 ]
               );
 
-              await transactionQuery(
+              if (["confirmed", "completed"].includes(newBookingStatus)) {
+                await updateBookingEventDateReservationStatusInTransaction(
+                  connection,
+                  {
+                    bookingId: booking.id,
+                    reservationStatus: "booked",
+                    holdExpiresAt: null
+                  }
+                );
+                await markServiceTeamReservationsBookedInTransaction(
+                  connection,
+                  booking.id
+                );
+                await activateConfirmedCustomizationRequestsInTransaction(connection, {
+                  bookingId: booking.id
+                });
+              }
+
+              await insertBookingCollectionTransactionInTransaction(
                 connection,
-                `INSERT INTO transactions
-                 (
-                   booking_id,
-                   receipt_no,
-                   payment_type,
-                   total_amount,
-                   amount,
-                   balance_after,
-                   method,
-                   status,
-                   transaction_date
-                 )
-                 VALUES (
-                   ?, ?, ?, ?, ?,
-                   ?, ?, ?, NOW()
-                 )`,
-                [
-                  booking.id,
+                {
+                  bookingId: booking.id,
                   receiptNo,
                   paymentType,
                   totalAmount,
-                  amountReceived,
-                  newBalance,
-                  paymentMethod,
-                  newPaymentStatus
-                ]
+                  amount: amountReceived,
+                  balanceAfter: newBalance,
+                  method: paymentMethod,
+                  paymentStatus: newPaymentStatus,
+                  sourceType: "manual_booking_payment",
+                  sourceLabel: idempotencyKey
+                }
               );
+
+              queuePaymentRealtimeEventAfterCommit(connection, {
+                eventName: REALTIME_EVENTS.PAYMENT_UPDATED,
+                bookingId: booking.id,
+                customerId: booking.customer_id
+              });
 
               return {
                 booking,
@@ -392,7 +468,7 @@ function createBookingManualPaymentRoutes({
           );
         }
 
-        logAdminActivity({
+        if (!result.alreadyProcessed) logAdminActivity({
           admin_id:
             actor.id,
 
@@ -415,12 +491,25 @@ function createBookingManualPaymentRoutes({
             `${auditParts.join(", ")}.`
         });
 
+        const qrCompletion =
+          await tryAutoCompleteBookingFromQr({
+            bookingId: result.booking.id,
+            actor,
+            logAdminActivity
+          });
+
         return res.json({
           success: true,
 
           message:
-            `Payment recorded for booking ` +
-            `${result.booking.booking_code}.`,
+            qrCompletion.changed
+              ? `Payment recorded and Booking ${result.booking.booking_code} completed successfully.`
+              : result.alreadyProcessed
+              ? `Payment was already recorded for booking ${result.booking.booking_code}.`
+              : `Payment recorded for booking ${result.booking.booking_code}.`,
+
+          already_processed:
+            Boolean(result.alreadyProcessed),
 
           receipt_no:
             result.receiptNo,
@@ -435,7 +524,12 @@ function createBookingManualPaymentRoutes({
             result.newPaymentStatus,
 
           status:
-            result.newBookingStatus
+            qrCompletion.completed
+              ? "completed"
+              : result.newBookingStatus,
+
+          booking_completed:
+            Boolean(qrCompletion.completed)
         });
       } catch (error) {
         if (!error?.isPublicQrError) {

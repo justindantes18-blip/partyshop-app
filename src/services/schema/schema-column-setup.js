@@ -98,6 +98,8 @@ function createSchemaColumnSetup({
     const columns = [
       "request_type",
       "booking_id",
+      "sales_order_id",
+      "customization_draft_id",
       "service_id",
       "event_date",
       "event_type"

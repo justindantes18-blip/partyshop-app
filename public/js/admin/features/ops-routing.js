@@ -1,4 +1,4 @@
-// Shared operational page routing, shortcuts, and sidebar behavior.
+
 
 function handleAiRiskNavigation(
   risk = {}
@@ -261,6 +261,24 @@ function applyShortcutFilter(filterName) {
 
 function showPage(pageName) {
   if (!appState.adminUser) return;
+  if (
+    pageName === "account-management" &&
+    normalize(appState.adminUser.role) !== "admin"
+  ) return;
+  if (
+    pageName === "customer-media" &&
+    !canManageCustomerMedia()
+  ) return;
+  if (appState.currentPage === "video-studio" && pageName !== "video-studio") {
+    resetVideoStudioState();
+  }
+  if (
+    appState.currentPage === "ai-workspace" &&
+    pageName !== "ai-workspace" &&
+    typeof cancelAiWorkspaceVoiceInput === "function"
+  ) {
+    cancelAiWorkspaceVoiceInput();
+  }
   appState.currentPage = pageName;
   $all(".page").forEach((page) => page.classList.toggle("is-active", page.id === `page-${pageName}`));
   $all(".nav-item").forEach((item) => item.classList.toggle("is-active", item.dataset.pageTarget === pageName));
@@ -274,6 +292,13 @@ function showPage(pageName) {
   $("#profileBtn")?.setAttribute("aria-expanded", "false");
   $("#notifDropdown")?.classList.remove("is-open");
   $("#notifBtn")?.setAttribute("aria-expanded", "false");
+
+  if (
+    pageName !== "customer-media" &&
+    window.location.pathname === "/admin/customer-media"
+  ) {
+    window.history.replaceState({}, "", "/admin");
+  }
 
   const loader = pageLoaders[pageName];
   if (loader) loader();
@@ -298,15 +323,52 @@ function setupSidebar() {
 
 const pageLoaders = {
   dashboard: () => loadDashboard(),
-  bookings: () => { if (!appState.data.bookings.length) loadBookings(); else renderBookings(); },
+  bookings: () => {
+    if (
+      globalThis.BackofficeRealtimeInvalidation?.isDirty("bookings") ||
+      globalThis.BackofficeRealtimeInvalidation?.isDirty("bookingConflicts") ||
+      !appState.data.bookings.length
+    ) loadBookings();
+    else renderBookings();
+  },
   packages: () => { if (!appState.data.packages.length) loadPackages(); else renderPackages(); },
   services: () => { if (!appState.data.services.length) loadInventoryAndServices(); else renderServices(); },
-  inventory: () => { if (!appState.data.inventory.length) loadInventoryAndServices(); else renderInventory(); },
-  "shop-items": () => { if (!appState.data.inventory.length) loadInventoryAndServices(); else renderShopItems(); },
-  transactions: () => { if (!appState.data.transactions.length && !appState.data.salesOrders.length) loadTransactions(); else renderTransactions(); },
+  inventory: () => {
+    if (
+      globalThis.BackofficeRealtimeInvalidation?.isDirty("inventory") ||
+      !appState.data.inventory.length
+    ) loadInventoryAndServices();
+    else renderInventory();
+  },
+  "shop-items": () => {
+    if (
+      globalThis.BackofficeRealtimeInvalidation?.isDirty("inventory") ||
+      !appState.data.inventory.length
+    ) loadInventoryAndServices();
+    else renderShopItems();
+  },
+  transactions: () => {
+    if (
+      globalThis.BackofficeRealtimeInvalidation?.isDirty("transactions") ||
+      (!appState.data.transactions.length && !appState.data.salesOrders.length)
+    ) loadTransactions();
+    else {
+      renderTransactions();
+      if (typeof loadRefundRequests === 'function') loadRefundRequests();
+    }
+  },
   customers: () => { if (!appState.data.customers.length) loadCustomers(); else renderCustomers(); },
-  requests: () => { if (!appState.data.requests.length) loadRequests(); else renderRequests(); },
+  "customer-media": () => loadCustomerMediaPage(),
+  requests: () => {
+    if (
+      globalThis.BackofficeRealtimeInvalidation?.isDirty("requests") ||
+      !appState.data.requests.length
+    ) loadRequests();
+    else renderRequests();
+  },
   "ai-workspace": () => renderAiWorkspace(),
+  "ai-caption": () => loadMediaCaptionPage(),
+  "video-studio": () => loadVideoStudioPage(),
   ai: () => {
     if (!appState.data.insights) {
       loadInsights();
@@ -330,6 +392,7 @@ const pageLoaders = {
     }
   },
   activity: () => { if (!appState.data.logs.length) loadActivityLogs(); else renderActivityLogs(); },
+  "account-management": () => loadManagedAccounts(),
   "account-profile": () => renderAdminAccountPages(),
   "account-settings": () => renderAdminAccountPages(),
   settings: () => renderSettings(),

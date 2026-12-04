@@ -111,7 +111,7 @@ async function validateTrustedSalesItems(
           item.inventory_id
       )
     )
-  ];
+  ].sort((left, right) => left - right);
 
   const inventoryRows =
     await query(
@@ -125,7 +125,8 @@ async function validateTrustedSalesItems(
          price,
          image
        FROM inventory
-       WHERE id IN (?)${
+       WHERE id IN (?)
+       ORDER BY id ASC${
          lockRows
            ? " FOR UPDATE"
            : ""
@@ -152,7 +153,7 @@ async function validateTrustedSalesItems(
         )
         .filter(Boolean)
     )
-  ];
+  ].sort((left, right) => left - right);
 
   const variantRows =
     variantIds.length
@@ -168,7 +169,8 @@ async function validateTrustedSalesItems(
              image,
              status
            FROM inventory_variants
-           WHERE id IN (?)${
+           WHERE id IN (?)
+           ORDER BY id ASC${
              lockRows
                ? " FOR UPDATE"
                : ""
@@ -195,7 +197,6 @@ async function validateTrustedSalesItems(
          COUNT(*) AS total
        FROM inventory_variants
        WHERE inventory_id IN (?)
-         AND status = 'available'
        GROUP BY inventory_id`,
       [ids]
     );
@@ -284,10 +285,7 @@ async function validateTrustedSalesItems(
           variant.inventory_id
         ) !==
           item.inventory_id ||
-        String(
-          variant.status || ""
-        ).toLowerCase() !==
-          "available"
+        !isAvailableInventoryStatus(variant.status)
       ) {
         throw Object.assign(
           new Error(

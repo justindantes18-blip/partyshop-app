@@ -37,17 +37,30 @@ test("Dashboard CSS defines balanced desktop areas and the required responsive r
   assert.match(cssSource, /cust-dash-side[^{]*\{[^}]*grid-template-columns:\s*1fr/);
 });
 
-test("Selected own-date card has the premium hierarchy and keeps trusted actions", () => {
-  assert.match(dashboardSource, /customer-calendar-own-booking-card/);
-  assert.match(dashboardSource, /customer-calendar-own-kicker[\s\S]*Your Booking/);
-  assert.match(dashboardSource, /customer-calendar-booking-code/);
-  assert.match(dashboardSource, /customer-calendar-booking-event/);
-  assert.match(dashboardSource, /Package \/ Service[\s\S]*Venue[\s\S]*Payment[\s\S]*Booking Status/);
-  assert.match(dashboardSource, /View Booking/);
-  assert.match(dashboardSource, /View Receipt/);
-  assert.match(cssSource, /customer-calendar-own-booking-card/);
-  assert.match(cssSource, /customer-calendar-own-kicker/);
-  assert.match(cssSource, /customer-calendar-booking-meta-grid/);
+test("selected schedule cards keep own-booking navigation and protect other-customer details", () => {
+  const label = {};
+  const content = {};
+  const schedule = { event_date: "2026-12-01", event_start_time: "10:00", event_end_time: "12:00", is_own: true, booking_code: "PRIVATE-CODE", customer_name: "PRIVATE-NAME" };
+  const context = vm.createContext({
+    window: {}, document: { getElementById: id => id === "customer-calendar-selected-label" ? label : content },
+    customerBookingState: { serviceSchedule: [schedule] },
+    dateOnly: value => String(value || "").slice(0, 10),
+    formatCustomerDate: value => value, escHtml: value => String(value),
+    CustomerUiUtils: { getTodayDateValue: () => "2026-11-01" }
+  });
+  vm.runInContext(dashboardSource, context);
+  context.getCustomerDashboardTodayDateValue = () => "2026-11-01";
+  context.customerCalendarScheduleTimeLabel = () => "10:00 - 12:00";
+  context.renderCustomerCalendarDetails("2026-12-01");
+  assert.match(content.innerHTML, /Your Booking/);
+  assert.match(content.innerHTML, /js-customer-nav-bookings/);
+  assert.match(content.innerHTML, /View Booking/);
+  assert.match(content.innerHTML, /customer-calendar-own-booking-card/);
+  assert.match(content.innerHTML, /10:00 - 12:00/);
+  schedule.is_own = false;
+  context.renderCustomerCalendarDetails("2026-12-01");
+  assert.match(content.innerHTML, /Service Booking/);
+  assert.doesNotMatch(content.innerHTML, /View Booking|View Receipt|PRIVATE-CODE|PRIVATE-NAME/);
 });
 
 test("Account Settings renders one Dark Mode switch without the two-card picker", () => {

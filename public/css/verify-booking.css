@@ -20,6 +20,10 @@
       box-sizing: border-box;
     }
 
+    [hidden] {
+      display: none !important;
+    }
+
     body {
       margin: 0;
       min-height: 100vh;
@@ -78,7 +82,14 @@
       align-items: start;
     }
 
+    .verification-side-stack {
+      display: grid;
+      min-width: 0;
+      gap: 18px;
+    }
+
     .card {
+      min-width: 0;
       background: rgba(255, 255, 255, .92);
       border: 1px solid var(--border);
       border-radius: 22px;
@@ -174,6 +185,8 @@
       font-size: 12px;
       font-weight: 800;
       text-transform: capitalize;
+      max-width: 100%;
+      white-space: normal;
     }
 
     .badge .material-symbols-outlined {
@@ -208,6 +221,83 @@
     .item-list {
       display: grid;
       gap: 10px;
+      min-width: 0;
+    }
+
+    .operational-status {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: #fffafd;
+    }
+
+    .operational-status > span {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+    }
+
+    .operational-guidance {
+      margin: 0 0 18px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: var(--yellow-bg);
+      color: var(--yellow-text);
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.5;
+    }
+
+    .panel-section {
+      margin-top: 18px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+
+    #service-items-section:not([hidden]) + #rental-items-section:not([hidden]) {
+      margin-top: 18px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+
+    .panel-section-title {
+      margin: 0 0 10px;
+      font-size: 15px;
+    }
+
+    .shop-item-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--green-text);
+      font-size: 12px;
+      font-weight: 800;
+    }
+
+    .service-item-status {
+      display: inline-flex;
+      color: var(--muted);
+    }
+
+    .service-item-row.is-complete .service-item-status {
+      color: var(--green-text);
+    }
+
+    .service-action-btn {
+      width: auto;
+      min-height: 48px;
+      padding-inline: 14px;
+    }
+
+    .shop-item-status .material-symbols-outlined {
+      font-size: 17px;
     }
 
     .item-row {
@@ -219,9 +309,15 @@
       border: 1px solid var(--border);
       border-radius: 16px;
       background: #fffafd;
+      min-width: 0;
     }
 
-    .item-row > .item-check {
+    .item-row > div {
+      min-width: 0;
+    }
+
+    .item-row > .item-check,
+    .item-row > .delivery-item-check {
       width: 18px;
       height: 18px;
       margin-top: 2px;
@@ -293,6 +389,7 @@
 
     .item-name {
       font-weight: 800;
+      overflow-wrap: anywhere;
     }
 
     .item-meta {
@@ -358,6 +455,7 @@
       justify-content: center;
       gap: 8px;
       font-family: inherit;
+      min-height: 48px;
     }
 
     .btn-primary {
@@ -374,6 +472,68 @@
     .btn:disabled {
       opacity: .55;
       cursor: not-allowed;
+    }
+
+    body.qr-modal-open {
+      overflow: hidden;
+    }
+
+    .qr-confirm-dialog {
+      width: min(440px, calc(100vw - 32px));
+      max-width: none;
+      max-height: calc(100dvh - 32px);
+      margin: auto;
+      padding: 22px;
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 28px 80px rgba(45, 27, 46, .3);
+      overflow-x: hidden;
+      overflow-y: auto;
+    }
+
+    .qr-confirm-dialog::backdrop {
+      background: rgba(45, 27, 46, .62);
+      backdrop-filter: blur(2px);
+    }
+
+    .qr-confirm-dialog__content {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    .qr-confirm-dialog__icon {
+      display: grid;
+      width: 44px;
+      height: 44px;
+      place-items: center;
+      border-radius: 14px;
+      background: var(--surface-2);
+      color: var(--pink);
+    }
+
+    .qr-confirm-dialog h2 {
+      margin: 2px 0 8px;
+      font-family: "Playfair Display", serif;
+      font-size: 22px;
+      line-height: 1.2;
+    }
+
+    .qr-confirm-dialog p {
+      margin: 0;
+      color: var(--muted);
+      line-height: 1.55;
+      overflow-wrap: anywhere;
+    }
+
+    .qr-confirm-dialog__actions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 22px;
     }
 
     .message {
@@ -411,9 +571,12 @@
     }
 
     .payment-panel {
-      margin-top: 18px;
-      padding-top: 18px;
-      border-top: 1px solid var(--border);
+      margin: 0;
+      padding: 0;
+    }
+
+    .payment-panel[hidden] {
+      display: none;
     }
 
     .payment-panel h3 {
@@ -481,6 +644,71 @@
       }
 
       .return-accounting {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 520px) {
+      .verify-page {
+        width: min(100% - 24px, 1120px);
+        padding: 20px 0;
+      }
+
+      .verify-header {
+        margin-bottom: 18px;
+      }
+
+      .brand h1 {
+        font-size: clamp(27px, 10vw, 34px);
+      }
+
+      .card-head,
+      .card-body {
+        padding: 16px;
+      }
+
+      .card {
+        border-radius: 18px;
+      }
+
+      .payment-summary {
+        grid-template-columns: 1fr;
+      }
+
+      .item-row {
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 10px;
+      }
+
+      .item-qty,
+      .service-action-btn {
+        grid-column: 2;
+        justify-self: start;
+        max-width: 100%;
+        white-space: normal;
+      }
+
+      .service-action-btn {
+        width: 100%;
+      }
+
+      .operational-status {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .form-input,
+      .btn {
+        min-width: 0;
+        max-width: 100%;
+      }
+
+      .qr-confirm-dialog {
+        padding: 18px;
+        border-radius: 18px;
+      }
+
+      .qr-confirm-dialog__actions {
         grid-template-columns: 1fr;
       }
     }

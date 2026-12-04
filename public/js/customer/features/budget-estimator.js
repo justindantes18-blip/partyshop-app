@@ -365,7 +365,7 @@ function markBudgetEstimatorResultStale(
         </strong>
 
         <p>
-          Recalculate this estimate to use current pricing and availability.
+          Recalculate this estimate to use current pricing and catalog options.
         </p>
       </div>
 
@@ -431,8 +431,7 @@ function initializeBudgetEstimatorDate(prefix) {
       {
         required: true,
         minDate:
-          getTodayLocalDateString(),
-        blockBookedDates: true
+          getTodayLocalDateString()
       }
     );
 
@@ -450,10 +449,6 @@ function initializeBudgetEstimatorDate(prefix) {
       `${prefix}-event-date-trigger`;
   }
 
-  window
-    .syncUnavailableEventDateControl?.(
-      inputId
-    );
 }
 
 function initializeBudgetEstimatorStyle(prefix) {
@@ -851,9 +846,7 @@ function renderBudgetEstimatorResult(
         </div>
       `;
 
-  /*
-   * Trusted estimate coverage.
-   */
+
   const requirements =
     getTrustedBudgetEstimatorTransferRequirements(
       data
@@ -995,7 +988,7 @@ function renderBudgetEstimatorResult(
             ${
               meta.cached
                 ? "Recent matching estimate reused"
-                : "Catalog and availability checked"
+                : "Current catalog checked"
             }
             at
             ${escHtml(checkedTime)}
@@ -1401,7 +1394,7 @@ function renderBudgetEstimatorResult(
           ${
             escHtml(
               data.disclaimer ||
-              "This is a planning estimate based on current catalog information. Final price and availability are confirmed when you build or book your package."
+              "This is a planning estimate based on current catalog information. Availability will be confirmed when you choose your event schedule during checkout."
             )
           }
         </p>
@@ -1414,32 +1407,6 @@ function renderBudgetEstimatorResult(
 
 async function runBudgetEstimator(prefix = "be") {
   window.initializeBudgetEstimatorUX?.(prefix);
-  const dateAvailability =
-  await window
-    .syncUnavailableEventDateControl?.(
-      `${prefix}-event-date`,
-      {
-        force: true,
-        clearSelected: true
-      }
-    );
-
-if (
-  dateAvailability
-    ?.selectedUnavailable
-) {
-  setBudgetEstimatorFieldError(
-    `${prefix}-event-date`,
-    "That Event Date is already booked. Choose another date."
-  );
-
-  showCustomAlert(
-    "That Event Date has already been booked. Please choose another available date.",
-    "Date Unavailable"
-  );
-
-  return;
-}
   const eventType = getEventTypeWithOther(prefix);
   const guestCount = Number(document.getElementById(`${prefix}-guest-count`)?.value || 0);
   const eventDate = document.getElementById(`${prefix}-event-date`)?.value || "";
@@ -1506,9 +1473,7 @@ const requestKey =
 const now =
   Date.now();
 
-/*
- * Clear expired estimates.
- */
+
 for (
   const [key, entry]
   of window
@@ -1588,7 +1553,7 @@ body:
         : response.status === 429
           ? { title: "Please Wait a Moment", message: "Too many estimate requests. Please wait a moment and try again." }
           : response.status === 422
-            ? { title: "Estimate Unavailable", message: "We couldn't create a trusted estimate from the current options. Your details were kept, so you can try again." }
+            ? { title: "Estimate Unavailable", message: "We couldn't create an estimate from the current options. Your details were kept, so you can try again." }
             : {};
       renderBudgetEstimatorError(prefix, resultBox, statusError);
       return;
@@ -1713,7 +1678,7 @@ if (
   )
 ) {
   return showCustomAlert(
-    "Create a current trusted estimate before opening the Custom Package Builder.",
+    "Create a current estimate before opening the Custom Package Builder.",
     "Estimate Required"
   );
 }
@@ -1734,6 +1699,7 @@ if (
   copy("event-type", "cpb-event-type");
   copy("event-type-other", "cpb-event-type-other");
   copy("event-date", "cpb-event-date");
+  copy("event-date", "cpb-event-end-date");
   copy("guest-count", "cpb-guest-count");
   copy("catering-pax", "cpb-catering-pax");
   copy("budget-goal", "cpb-budget");
@@ -1742,6 +1708,7 @@ if (
   copy("notes", "cpb-customer-request");
   window.setCustomPackageBuilderStylePreference?.(document.getElementById(`${prefix}-style`)?.value || "");
   window.refreshCheckoutDateControl?.("cpb-event-date");
+  window.refreshCheckoutDateControl?.("cpb-event-end-date");
   toggleOtherEventInput("cpb");
   window.initializeCustomPackageBuilderUX?.();
   const builderRequirements = [...document.querySelectorAll("[data-cpb-requirement][data-kind]:not([data-kind='preference'])")];

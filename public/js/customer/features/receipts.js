@@ -9,6 +9,18 @@ function finishCustomerReceiptPrintWindow(printWindow) {
   printWindow.document.close();
 }
 
+let customerRealtimeReceiptState = null;
+let pendingCustomerRealtimeReceiptBookingId = 0;
+let customerRealtimeSalesReceiptOrderId = 0;
+
+function renderCustomerRefundSummary(summary) {
+  if (!(Number(summary?.total) > 0)) return '';
+  return `<section class="customer-receipt-section"><h3>Confirmed refunds</h3>
+    <div class="customer-receipt-total"><span>Refunded amount</span><strong>${formatPesoHtml(Number(summary.total))}</strong></div>
+    <p>Original payment amounts above remain unchanged. These refunds are separate adjustments.</p>
+    ${(summary.refunds || []).map(row => `<p>${escHtml(row.receipt_no)}: ${formatPesoHtml(Number(row.amount))}</p>`).join('')}</section>`;
+}
+
 function renderCustomerReceiptItems(items = []) {
   if (!items.length) {
     return `
@@ -91,9 +103,15 @@ async function openCustomerSalesReceipt(orderId) {
     const order = data.order || {};
     const items = Array.isArray(data.items) ? data.items : [];
     if (Number(order.linked_booking_id || 0) > 0) {
-      await openCustomerBookingReceipt(Number(order.linked_booking_id));
+      customerRealtimeSalesReceiptOrderId = Number(order.id || orderId || 0);
+      await openCustomerBookingReceipt(
+        Number(order.linked_booking_id),
+        false,
+        customerRealtimeSalesReceiptOrderId
+      );
       return;
     }
+    customerRealtimeSalesReceiptOrderId = Number(order.id || orderId || 0);
     const paymentStatus = String(order.payment_status || "unpaid").toLowerCase();
     const orderStatus = String(order.status || "pending").toLowerCase();
     const orderBalance = Math.max(0, Number(order.total_amount || 0) - Number(order.amount_paid || 0));
@@ -104,7 +122,10 @@ async function openCustomerSalesReceipt(orderId) {
         <article class="customer-receipt-sheet" id="customer-sales-receipt-print-area">
         <header class="customer-receipt-paper-header">
           <div>
-            <span class="customer-receipt-brand">Yus Party Shop</span>
+            <div class="customer-receipt-brand-lockup">
+              <img class="receipt-brand-logo" src="/images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
+              <span class="customer-receipt-brand">YUS Party Favors</span>
+            </div>
             <h2>Digital Order Receipt</h2>
             <p class="customer-receipt-subtitle">Customer Payment Receipt</p>
             <div class="customer-receipt-shop-contact">
@@ -142,7 +163,7 @@ async function openCustomerSalesReceipt(orderId) {
               </div>
               <div class="customer-receipt-meta-item">
                 <span>Date Paid</span>
-                <strong>${escHtml(order.paid_at || "Waiting for payment confirmation")}</strong>
+                <strong>${escHtml(formatCustomerReceiptDate(order.paid_at))}</strong>
               </div>
               ${order.payment_method ? `
                 <div class="customer-receipt-meta-item">
@@ -216,6 +237,7 @@ async function openCustomerSalesReceipt(orderId) {
           </div>
           </section>
 
+          ${renderCustomerRefundSummary(order.refund_summary)}
           ${order.notes ? `
             <section class="customer-receipt-section">
               <h3>Order Notes</h3>
@@ -402,12 +424,24 @@ function getReceiptPaidAmount(receipt = {}, booking = {}, receipts = []) {
 
   const sortedReceipts = Array.isArray(receipts)
     ? [...receipts].sort((a, b) => {
-        const aDate = new Date(a.paid_at || 0).getTime();
-        const bDate = new Date(b.paid_at || 0).getTime();
+        const aDate =
+          customerReceiptTimestampMillis(
+            a.paid_at
+          );
 
-        if (aDate !== bDate) return aDate - bDate;
+        const bDate =
+          customerReceiptTimestampMillis(
+            b.paid_at
+          );
 
-        return Number(a.transaction_id || 0) - Number(b.transaction_id || 0);
+        if (aDate !== bDate) {
+          return aDate - bDate;
+        }
+
+        return (
+          Number(a.transaction_id || 0) -
+          Number(b.transaction_id || 0)
+        );
       })
     : [receipt];
 
@@ -467,7 +501,11 @@ function renderCustomerPaymentHistory(receipts = [], booking = {}) {
                   ${escHtml(r.receipt_no || `TXN-${r.transaction_id || "-"}`)}
                 </span>
                 <span class="receipt-item-variant">
-                  ${escHtml(r.paid_at || "-")}
+                  ${escHtml(
+                  r.paid_at
+                    ? formatCustomerReceiptDate(r.paid_at)
+                    : "-"
+                )}
                 </span>
               </td>
               <td>${escHtml(getCustomerReceiptTypeLabel(r.payment_type))}</td>
@@ -483,12 +521,27 @@ function renderCustomerPaymentHistory(receipts = [], booking = {}) {
 }
 
 function formatCustomerReceiptDate(value = "") {
-  if (!value) return "Waiting confirmation";
+  if (!value) {
+    return "Waiting confirmation";
+  }
 
-  return String(value)
-    .replace("T", " ")
-    .replace(".000Z", "")
-    .slice(0, 19);
+  return globalThis
+    .PartyShopBusinessTime
+    ?.formatDateTime?.(value) ||
+    "Waiting confirmation";
+}
+
+function customerReceiptTimestampMillis(
+  value = ""
+) {
+  const parsed =
+    globalThis
+      .PartyShopBusinessTime
+      ?.parseInstant?.(value);
+
+  return parsed
+    ? parsed.getTime()
+    : 0;
 }
 
 function parseMaybeJsonArray(value) {
@@ -674,10 +727,18 @@ function renderCustomerCombinedReceiptSections(booking = {}, items = [], service
   const packageContext = booking.booking_origin === "custom_package_builder" && booking.base_package_name
     ? `Based on ${booking.base_package_name}`
     : (booking.package_name || "Server-confirmed booking portion");
+  const structuredSelections = parseMaybeJsonObject(booking.customer_selections);
+  const structuredServices = Array.isArray(structuredSelections.structured_services)
+    ? structuredSelections.structured_services
+    : [];
+  const hasServices = services.length > 0 || structuredServices.length > 0;
+  const detailHeading = booking.booking_origin === "custom_package_builder"
+    ? "Custom Package Details"
+    : "Booking Details";
 
   return `
     <section class="customer-receipt-section customer-receipt-section--combined">
-      <h3>Booking / Package</h3>
+      <h3>${detailHeading}</h3>
       <div class="customer-receipt-meta">
         <div class="customer-receipt-meta-item customer-receipt-meta-item--wide">
           <span>Booking</span>
@@ -688,23 +749,23 @@ function renderCustomerCombinedReceiptSections(booking = {}, items = [], service
       ${bookingItems.length ? `<div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Booking Item</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(bookingItems)}</tbody></table></div>` : ""}
     </section>
 
-    <section class="customer-receipt-section customer-receipt-section--combined">
+    ${hasServices ? `<section class="customer-receipt-section customer-receipt-section--combined">
       <h3>Services</h3>
-      ${services.length ? `<div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Service</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(services.map(service => ({ ...service, item_name: service.service_name, item_type: service.category })))}</tbody></table></div>` : `<div class="customer-receipt-empty-line">No separately priced services recorded.</div>`}
+      ${services.length ? `<div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Service</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(services.map(service => ({ ...service, item_name: service.service_name, item_type: service.category })))}</tbody></table></div>` : ""}
       ${renderCustomerBookingStructuredServices(booking)}
-    </section>
+    </section>` : ""}
 
-    <section class="customer-receipt-section customer-receipt-section--combined">
+    ${rentals.length ? `<section class="customer-receipt-section customer-receipt-section--combined">
       <h3>Rentals</h3>
-      ${rentals.length ? `<div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Rental</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(rentals)}</tbody></table></div>` : `<div class="customer-receipt-empty-line">No rental items recorded.</div>`}
-    </section>
+      <div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Rental</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(rentals)}</tbody></table></div>
+    </section>` : ""}
 
-    <section class="customer-receipt-section customer-receipt-section--combined">
+    ${bookingAddons.length ? `<section class="customer-receipt-section customer-receipt-section--combined">
       <h3>Booking Add-ons</h3>
-      ${bookingAddons.length ? `<div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Add-on</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(bookingAddons)}</tbody></table></div>` : `<div class="customer-receipt-empty-line">No physical booking add-ons recorded.</div>`}
-    </section>
+      <div class="customer-receipt-table-wrap customer-inner-scroll"><table class="customer-receipt-table"><thead><tr><th>Add-on</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr></thead><tbody>${renderCustomerBookingReceiptItems(bookingAddons)}</tbody></table></div>
+    </section>` : ""}
 
-    <section class="customer-receipt-section customer-receipt-section--combined">
+    ${shopItems.length ? `<section class="customer-receipt-section customer-receipt-section--combined">
       <h3>Shop Items</h3>
       <div class="customer-receipt-table-wrap customer-inner-scroll">
         <table class="customer-receipt-table">
@@ -712,7 +773,7 @@ function renderCustomerCombinedReceiptSections(booking = {}, items = [], service
           <tbody>${renderCustomerBookingReceiptItems(shopItems)}</tbody>
         </table>
       </div>
-    </section>
+    </section>` : ""}
   `;
 }
 
@@ -767,7 +828,12 @@ async function loadCustomerReceiptBundle(bookingId) {
   };
 }
 
-async function openCustomerBookingReceipt(bookingId, forceList = false) {
+async function openCustomerBookingReceipt(
+  bookingId,
+  forceList = false,
+  linkedSalesOrderId = 0
+) {
+    customerRealtimeSalesReceiptOrderId = Number(linkedSalesOrderId || 0);
     try {
     const { booking, receipts, combinedReceipt, bookingId: realBookingId } =
       await loadCustomerReceiptBundle(bookingId);
@@ -782,14 +848,27 @@ async function openCustomerBookingReceipt(bookingId, forceList = false) {
         return;
       }
 
-        const sortedReceipts = [...receipts].sort((a, b) => {
-        const aDate = new Date(a.paid_at || 0).getTime();
-        const bDate = new Date(b.paid_at || 0).getTime();
+      const sortedReceipts =
+        [...receipts].sort((a, b) => {
+          const aDate =
+            customerReceiptTimestampMillis(
+              a.paid_at
+            );
 
-        if (aDate !== bDate) return aDate - bDate;
+          const bDate =
+            customerReceiptTimestampMillis(
+              b.paid_at
+            );
 
-        return Number(a.transaction_id || 0) - Number(b.transaction_id || 0);
-      });
+          if (aDate !== bDate) {
+            return aDate - bDate;
+          }
+
+          return (
+            Number(a.transaction_id || 0) -
+            Number(b.transaction_id || 0)
+          );
+        });
 
       const bookingTotal = getReceiptBookingTotal
         ? getReceiptBookingTotal(booking, sortedReceipts[0] || {})
@@ -818,7 +897,7 @@ async function openCustomerBookingReceipt(bookingId, forceList = false) {
 
 <div class="receipt-list-hero">
   <div>
-    <div class="customer-receipt-brand">Yus Party Shop</div>
+    <div class="customer-receipt-brand">YUS Party Favors</div>
     <div class="customer-receipt-subtitle">Payment Receipts</div>
     <p>
       This booking has ${sortedReceipts.length} payment receipt${sortedReceipts.length === 1 ? "" : "s"}.
@@ -940,6 +1019,12 @@ async function openCustomerBookingReceipt(bookingId, forceList = false) {
     });
 
     showCustomAlert(content, "Select Receipt", true, "customer-receipt-alert");
+    customerRealtimeReceiptState = {
+      mode: "list",
+      bookingId: Number(realBookingId || 0),
+      transactionId: null,
+      salesOrderId: customerRealtimeSalesReceiptOrderId
+    };
   } catch (error) {
     if (customerUnauthorizedHandled) return;
     console.error("Open customer receipt selector error:", error);
@@ -993,16 +1078,27 @@ async function openCustomerSinglePaymentReceipt(bookingId, transactionId) {
 
     const eventStartTime = formatCustomerBookingTime(booking.event_start_time);
 
-    const returnSchedule =
+    const legacyReturnSchedule =
       booking.rental_return_date
         ? `${formatCustomerDate(booking.rental_return_date, { month: "long", day: "numeric", year: "numeric" })} • ${formatCustomerBookingTime(booking.rental_return_time)}`
-        : "Not set";
+        : "";
+    const rentalReturnMethod = String(booking.rental_return_method || "").toLowerCase();
+    const hasRentalLifecycle = ["customer_return", "staff_pickup"].includes(rentalReturnMethod)
+      || Boolean(booking.rental_return_date || booking.rental_return_time || booking.rental_pickup_date);
+    const returnSchedule = rentalReturnMethod === "staff_pickup"
+      ? `Staff Pickup: ${formatCustomerDate(booking.rental_pickup_date, { month: "long", day: "numeric", year: "numeric" })}, ${formatCustomerBookingTime(booking.rental_pickup_window_start)}–${formatCustomerBookingTime(booking.rental_pickup_window_end)} at Event Venue`
+      : `${rentalReturnMethod === "customer_return" ? "Return to Store: " : legacyReturnSchedule ? "Legacy Return Schedule: " : ""}${legacyReturnSchedule}`;
+    const rentalReturnMarkup = hasRentalLifecycle
+      ? `<div class="customer-receipt-meta-item"><span>Rental Return</span><strong>${escHtml(returnSchedule)}</strong></div>`
+      : "";
     const isCombinedReceipt = Boolean(combinedReceipt?.is_combined);
 const totalAmount = isCombinedReceipt ? Number(combinedReceipt.total || 0) : getReceiptBookingTotal(booking, receipt);
 const thisPayment = isCombinedReceipt ? Number(combinedReceipt.amount_paid || 0) : getReceiptPaidAmount(receipt, booking, receipts);
 const balanceAfter = isCombinedReceipt ? Number(combinedReceipt.remaining_balance ?? combinedReceipt.remaining_booking_balance ?? 0) : getReceiptBalanceAfter(receipt, booking, totalAmount, thisPayment);
     const sortedReceipts = [...receipts].sort((a, b) => {
-      const dateDifference = new Date(a.paid_at || 0).getTime() - new Date(b.paid_at || 0).getTime();
+      const dateDifference = customerReceiptTimestampMillis(
+  a.paid_at) - customerReceiptTimestampMillis(
+      b.paid_at)
       return dateDifference || Number(a.transaction_id || 0) - Number(b.transaction_id || 0);
     });
     const selectedReceiptIndex = sortedReceipts.findIndex(item => String(item.transaction_id) === String(receipt.transaction_id));
@@ -1014,9 +1110,10 @@ const balanceAfter = isCombinedReceipt ? Number(combinedReceipt.remaining_balanc
       : sortedReceipts.reduce((sum, item) => sum + getReceiptPaidAmount(item, booking, sortedReceipts), 0);
     const transactionReference = receipt.reference_number || receipt.reference || receipt.transaction_reference || receipt.paymongo_payment_id || "";
 
-    const qrData = booking.booking_qr_token
-      ? `${window.location.origin}/staff-scan.html?token=${encodeURIComponent(booking.booking_qr_token)}`
-      : "";
+    const qrData =
+      getCustomerBookingVerificationUrl(
+        booking
+      );
 
     const receiptTypeLabel = getCustomerReceiptTypeLabel(receipt.payment_type);
     const bookingDisplayTitle = booking.display_title || booking.package_name || booking.pkg || "Booking";
@@ -1030,7 +1127,10 @@ const balanceAfter = isCombinedReceipt ? Number(combinedReceipt.remaining_balanc
         <div class="customer-receipt-sheet" id="customer-booking-receipt-print-area">
           <div class="customer-receipt-paper-header customer-receipt-hero">
             <div>
-              <div class="customer-receipt-brand">Yus Party Shop</div>
+              <div class="customer-receipt-brand-lockup">
+                <img class="receipt-brand-logo" src="/images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
+                <div class="customer-receipt-brand">YUS Party Favors</div>
+              </div>
               <h2>${escHtml(isCombinedReceipt ? "Combined Receipt" : (isCustomPackage ? "Custom Package Receipt" : bookingDisplayTitle))}</h2>
               <div class="customer-receipt-subtitle">Customer Copy &middot; ${escHtml(isCombinedReceipt ? "One Combined Checkout" : receiptTypeLabel)}</div>
               <div class="customer-receipt-shop-contact">
@@ -1093,10 +1193,7 @@ const balanceAfter = isCombinedReceipt ? Number(combinedReceipt.remaining_balanc
               <strong>${escHtml(eventSchedule)} • ${escHtml(eventStartTime)}</strong>
             </div>
 
-            <div class="customer-receipt-meta-item">
-              <span>Rental Return</span>
-              <strong>${escHtml(returnSchedule)}</strong>
-            </div>
+            ${rentalReturnMarkup}
 
             <div class="customer-receipt-meta-item">
               <span>Venue / Address</span>
@@ -1105,13 +1202,14 @@ const balanceAfter = isCombinedReceipt ? Number(combinedReceipt.remaining_balanc
           </div>
           </section>
 
+          ${renderCustomerRefundSummary(booking.refund_summary)}
           <div class="customer-receipt-status-line">
             <span>Payment Type: ${escHtml(receiptTypeLabel)}</span>
             <span>Payment Status: ${escHtml(prettifyCustomerBookingStatus(isCombinedReceipt ? combinedReceipt.payment_status : (receipt.payment_status || booking.payment_status || "paid")))}</span>
             </div>
 
           ${isCombinedReceipt ? renderCustomerCombinedReceiptSections(booking, items, services, shopItems) : `<section class="customer-receipt-section">
-          <h3>${booking.booking_origin === "custom_package_builder" ? "Custom Package Rentals and Items" : "Package / Service / Rental Details"}</h3>
+          <h3>${booking.booking_origin === "custom_package_builder" ? "Custom Package Details" : "Booking Details"}</h3>
           <table class="customer-receipt-table customer-inner-scroll">
             <thead>
               <tr>
@@ -1174,7 +1272,7 @@ const balanceAfter = isCombinedReceipt ? Number(combinedReceipt.remaining_balanc
 
           <div class="customer-receipt-footer-note"><strong>Notes</strong><span>${escHtml(notesLabel)}</span></div>
           <footer class="customer-receipt-paper-footer">
-            <strong>Thank you for choosing Yus Party Shop.</strong>
+            <strong>Thank you for choosing YUS Party Favors.</strong>
             <span>Keep this receipt for your records.</span>
             <span>${isCombinedReceipt ? "This is the customer receipt for the linked Booking and Shop Items checkout." : "This receipt records the payment transaction shown above."}</span>
             <span>Customer Copy.</span>
@@ -1196,6 +1294,12 @@ const balanceAfter = isCombinedReceipt ? Number(combinedReceipt.remaining_balanc
     });
 
     showCustomAlert(content, isCombinedReceipt ? "Combined Receipt" : receiptTypeLabel, true, "customer-receipt-alert");
+    customerRealtimeReceiptState = {
+      mode: "single",
+      bookingId: Number(bookingId || 0),
+      transactionId: String(transactionId || ""),
+      salesOrderId: customerRealtimeSalesReceiptOrderId
+    };
 
     setTimeout(() => {
       const qrBox = document.getElementById("customer-booking-receipt-qr-box");
@@ -1260,4 +1364,113 @@ function printCustomerBookingReceipt() {
   `);
 
   finishCustomerReceiptPrintWindow(printWindow);
+}
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  const scheduleCustomerReceiptRealtimeRefresh =
+    globalThis.PartyShopRealtime?.createDebouncedTask(
+      async () => {
+        const state = customerRealtimeReceiptState;
+        const alert = document.getElementById("custom-alert");
+        const receiptIsOpen =
+          alert?.classList.contains("open") &&
+          Boolean(alert.querySelector(".customer-payment-receipt-modal, .customer-receipt-selector-modal"));
+
+        if (
+          !state ||
+          !receiptIsOpen ||
+          Number(state.bookingId || 0) !== pendingCustomerRealtimeReceiptBookingId
+        ) {
+          return;
+        }
+
+        if (state.mode === "list") {
+          await openCustomerBookingReceipt(
+            state.bookingId,
+            true,
+            state.salesOrderId
+          );
+          return;
+        }
+
+        await openCustomerSinglePaymentReceipt(
+          state.bookingId,
+          state.transactionId
+        );
+      },
+      220
+    ) || (() => {});
+
+  let pendingCustomerRealtimeSalesReceiptOrderId = 0;
+  const scheduleCustomerSalesReceiptRealtimeRefresh =
+    globalThis.PartyShopRealtime?.createDebouncedTask(
+      async () => {
+        if (
+          pendingCustomerRealtimeSalesReceiptOrderId <= 0 ||
+          pendingCustomerRealtimeSalesReceiptOrderId !== customerRealtimeSalesReceiptOrderId ||
+          !document.getElementById("custom-alert")?.classList.contains("open") ||
+          !document.querySelector(
+            "#custom-alert .customer-sales-receipt-modal, " +
+            "#custom-alert .customer-combined-receipt-modal"
+          )
+        ) {
+          return;
+        }
+        await openCustomerSalesReceipt(pendingCustomerRealtimeSalesReceiptOrderId);
+      },
+      220
+    ) || (() => {});
+
+  document.addEventListener("partyshop:realtime", event => {
+    const type = String(event.detail?.type || "");
+    if (type === "payment.updated") {
+      pendingCustomerRealtimeReceiptBookingId = Number(
+        event.detail?.payload?.bookingId || 0
+      );
+      if (pendingCustomerRealtimeReceiptBookingId > 0) {
+        scheduleCustomerReceiptRealtimeRefresh();
+      }
+      return;
+    }
+
+    if (
+      type.startsWith("sales_order.") &&
+      Number(event.detail?.payload?.salesOrderId || 0) ===
+        customerRealtimeSalesReceiptOrderId &&
+      document.getElementById("custom-alert")?.classList.contains("open") &&
+      document.querySelector(
+        "#custom-alert .customer-sales-receipt-modal, " +
+        "#custom-alert .customer-combined-receipt-modal"
+      )
+    ) {
+      pendingCustomerRealtimeSalesReceiptOrderId = Number(
+        event.detail?.payload?.salesOrderId || 0
+      );
+      scheduleCustomerSalesReceiptRealtimeRefresh();
+    }
+  });
+
+  document.addEventListener("partyshop:realtime-resync", () => {
+    pendingCustomerRealtimeReceiptBookingId = Number(
+      customerRealtimeReceiptState?.bookingId || 0
+    );
+    if (pendingCustomerRealtimeReceiptBookingId > 0) {
+      scheduleCustomerReceiptRealtimeRefresh();
+    }
+
+    if (
+      customerRealtimeSalesReceiptOrderId > 0 &&
+      document.getElementById("custom-alert")?.classList.contains("open") &&
+      document.querySelector(
+        "#custom-alert .customer-sales-receipt-modal, " +
+        "#custom-alert .customer-combined-receipt-modal"
+      )
+    ) {
+      pendingCustomerRealtimeSalesReceiptOrderId = customerRealtimeSalesReceiptOrderId;
+      scheduleCustomerSalesReceiptRealtimeRefresh();
+    }
+  });
 }

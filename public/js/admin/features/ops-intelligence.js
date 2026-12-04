@@ -1,5 +1,5 @@
-// Operational AI Business Insights
-// Classic script: consumes the shared appState and central operational helpers.
+
+
 
 function formatAiUsageCost(
   value
@@ -90,7 +90,7 @@ function formatAiUsageFeature(
     ai_package_builder_modification:
       "AI Package Builder — Plan Modification",
     ai_workspace:
-      "AI Workspace",
+      "AI Agent",
     unclassified_openai_request:
       "Unclassified AI Request",
     openai_request:
@@ -995,10 +995,7 @@ function fitInsightSnapshotListToTwoCards() {
     "--ai-snapshot-list-height"
   );
 
-  /*
-   * One or two cards do not need a
-   * restricted scrollable height.
-   */
+
   if (cards.length <= 2) {
     return;
   }
@@ -1664,7 +1661,7 @@ function renderInsightSnapshotHealth(
       >
         <div>
           <span>
-            Deterministic Score
+            Calculated Score
           </span>
 
           <h4>Business Health</h4>

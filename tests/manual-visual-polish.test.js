@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const vm = require("node:vm");
 
 const root = path.resolve(__dirname, "..");
 const read = relativePath => fs.readFileSync(path.join(root, relativePath), "utf8");
@@ -17,12 +18,17 @@ test("Available calendar days use a subtle mint surface and a distinct compact b
     customerCss,
     /#view-customer \.customer-calendar-grid \.available,[\s\S]*?border-color:\s*color-mix\(in srgb, var\(--success\)[\s\S]*?background:\s*color-mix\(in srgb, var\(--success\)/
   );
-  assert.match(
-    customerCss,
-    /#view-customer \.customer-calendar-grid \.available \.customer-cal-booking-label,[\s\S]*?width:\s*max-content[\s\S]*?border-radius:\s*999px/
-  );
+  const badgeRule = [...customerCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .find(([, selector]) => selector.trim().replace(/\s+/g, " ") === "#view-customer .customer-cal-booking-label--event-open");
+  assert.ok(badgeRule, "Scheduling Open has a dedicated badge style");
+  assert.match(badgeRule[2], /width:\s*max-content/);
+  assert.match(badgeRule[2], /border-radius:\s*999px/);
   assert.match(customerCss, /html\[data-theme="dark"\] \.customer-calendar-grid \.available/);
-  assert.match(dashboardSource, /hasOwnBooking \? 'Your Booking' : hasBookings \? 'Booked' : 'Available'/);
+  const context = vm.createContext({ window: {} });
+  vm.runInContext(dashboardSource, context);
+  const labels = context.getCustomerCalendarDateLabels({ hasScheduledEvents: false, hasOwnEvent: false });
+  assert.deepEqual(JSON.parse(JSON.stringify(labels)), [{ text: "Scheduling Open", type: "event-open" }]);
+  assert.equal(context.customerCalendarSemanticClass({ hasScheduledEvents: false }), "available");
 });
 
 test("Add and Edit Package share compact responsive event-type tiles", () => {

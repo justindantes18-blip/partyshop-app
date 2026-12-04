@@ -9,8 +9,6 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,400,0,0" rel="stylesheet">
-  <link rel="stylesheet" href="/css/booking-fulfillment.css">
-
   <link rel="stylesheet" href="./css/verify-booking.css">
 </head>
 
@@ -19,7 +17,7 @@
     <header class="verify-header">
       <div class="brand">
         <h1>Booking Verification</h1>
-        <p>Scan-based rental delivery and return tracking for Yu's Party Shop.</p>
+        <p>Event delivery and post-event fulfillment for Yu's Party Shop.</p>
       </div>
 
       <div class="status-pill">
@@ -38,7 +36,7 @@
       <div class="card">
         <div class="card-head">
           <h2>Booking Details</h2>
-          <p>Review the booking schedule and rental return information before updating the status.</p>
+          <p>Review the event schedule and current fulfillment status before making an update.</p>
         </div>
 
         <div class="card-body">
@@ -46,11 +44,11 @@
 
           <div class="badge-row">
             <div class="badge-box">
-              <span>Release Status</span>
+              <span>Delivery Status</span>
               <div id="release-status"></div>
             </div>
 
-            <div class="badge-box">
+            <div class="badge-box" id="return-status-box">
               <span>Return Status</span>
               <div id="return-status"></div>
             </div>
@@ -58,51 +56,22 @@
         </div>
       </div>
 
-      <aside class="card">
-        <div class="card-head">
-          <h2>Rental Item Checklist</h2>
-          <p>Check all items before confirming release or return.</p>
-        </div>
-
-        <div class="card-body">
-          <div id="items-list" class="item-list"></div>
-
-          <div class="form-spacer"></div>
-
-          <div class="form-group">
-            <span class="form-label">Staff Authorization</span>
-            <small>
-              This action uses the currently signed-in Owner,
-              Admin, or Staff account.
-            </small>
+      <aside class="verification-side-stack">
+        <section class="card payment-panel" id="manual-payment-panel" hidden>
+          <div class="card-head">
+            <h2>Outstanding Balance</h2>
+            <p>Record an in-person payment against the booking's current server-verified balance.</p>
           </div>
 
-          <div class="form-group">
-            <label class="form-label" for="return-notes">Return Notes</label>
-            <textarea id="return-notes" class="form-input" rows="3" maxlength="500" placeholder="Optional notes for returned items"></textarea>
-          </div>
-
-          <div class="actions">
-            <button type="button" class="btn btn-primary" id="deliver-btn">
-              <span class="material-symbols-outlined">local_shipping</span>
-              Confirm Release
-            </button>
-
-            <button type="button" class="btn btn-outline" id="return-btn">
-              <span class="material-symbols-outlined">assignment_return</span>
-              Confirm Return
-            </button>
-          </div>
-
-          <section class="payment-panel">
-            <h3><span class="material-symbols-outlined">payments</span>Manual Payment Recording</h3>
-            <p>Use this only for in-person payments. Online payments remain verified by PayMongo.</p>
-
+          <div class="card-body">
             <div class="payment-summary" id="manual-payment-summary"></div>
+
+            <h3><span class="material-symbols-outlined">payments</span>Manual Payment</h3>
+            <p>Use this only for in-person payments. Online payments remain verified by PayMongo.</p>
 
             <div class="form-group">
               <label class="form-label" for="manual-payment-method">Payment Method</label>
-              <select id="manual-payment-method" class="form-input">
+              <select id="manual-payment-method" class="form-input" disabled>
                 <option value="cash">Cash</option>
                 <option value="manual_gcash">Manual GCash</option>
                 <option value="bank_transfer">Bank Transfer</option>
@@ -112,36 +81,112 @@
 
             <div class="form-group">
               <label class="form-label" for="manual-payment-amount">Amount Received</label>
-              <input id="manual-payment-amount" class="form-input" type="number" min="1" step="0.01" placeholder="Enter amount received">
+              <input id="manual-payment-amount" class="form-input" type="number" min="0.01" step="0.01" placeholder="Enter amount received" disabled>
             </div>
 
             <div class="form-group">
               <label class="form-label" for="manual-payment-reference">Reference Number</label>
-              <input id="manual-payment-reference" class="form-input" maxlength="100" placeholder="Optional reference number">
+              <input id="manual-payment-reference" class="form-input" maxlength="100" placeholder="Optional reference number" disabled>
             </div>
 
             <div class="form-group">
               <label class="form-label" for="manual-payment-notes">Payment Notes</label>
-              <textarea id="manual-payment-notes" class="form-input" rows="2" maxlength="500" placeholder="Optional payment notes"></textarea>
+              <textarea id="manual-payment-notes" class="form-input" rows="2" maxlength="500" placeholder="Optional payment notes" disabled></textarea>
             </div>
 
-            <button type="button" class="btn btn-primary" id="manual-payment-btn">
+            <button type="button" class="btn btn-primary" id="manual-payment-btn" disabled>
               <span class="material-symbols-outlined">receipt_long</span>
-              Record Manual Payment
+              Record Payment
             </button>
-          </section>
-        </div>
+          </div>
+        </section>
+
+        <section class="card operational-card" id="operational-card">
+          <div class="card-head">
+            <h2 id="operational-title">Event Delivery</h2>
+            <p id="operational-description">Confirm the items being delivered for this event. Services remain scheduled until completed after the event.</p>
+          </div>
+
+          <div class="card-body">
+            <div class="operational-status">
+              <span>Delivery Status</span>
+              <div id="operational-delivery-status"></div>
+            </div>
+            <p class="operational-guidance" id="operational-guidance" hidden></p>
+
+            <section id="service-items-section" hidden>
+              <h3 class="panel-section-title">Services</h3>
+              <div id="service-items-list" class="item-list"></div>
+            </section>
+
+            <section id="rental-items-section">
+              <h3 class="panel-section-title">Rental Items</h3>
+              <div id="items-list" class="item-list"></div>
+            </section>
+
+            <section id="shop-items-section" class="panel-section" hidden>
+              <h3 class="panel-section-title">Shop Items</h3>
+              <div id="shop-items-list" class="item-list"></div>
+            </section>
+
+            <div class="form-spacer" id="operational-form-spacer"></div>
+
+            <div class="form-group" id="staff-authorization-group">
+              <span class="form-label">Staff Authorization</span>
+              <small>
+                This action uses the currently signed-in Owner,
+                Admin, or Staff account.
+              </small>
+            </div>
+
+            <div class="form-group" id="return-notes-group">
+              <label class="form-label" for="return-notes">Return Notes</label>
+              <textarea id="return-notes" class="form-input" rows="3" maxlength="500" placeholder="Optional notes for returned items"></textarea>
+            </div>
+
+            <div class="actions" id="operational-actions">
+              <button type="button" class="btn btn-primary" id="deliver-btn">
+                <span class="material-symbols-outlined">local_shipping</span>
+                Confirm Delivery
+              </button>
+
+              <button type="button" class="btn btn-outline" id="return-btn">
+                <span class="material-symbols-outlined">assignment_return</span>
+                Confirm Return
+              </button>
+            </div>
+          </div>
+        </section>
       </aside>
 
-      <section class="card booking-fulfillment-card">
-        <div class="card-head">
-          <h2>Booking Fulfillment</h2>
-          <p>Service, rental, payment, and event readiness from the Booking's current operational record.</p>
-        </div>
-        <div class="card-body" id="booking-fulfillment"></div>
-      </section>
     </section>
   </main>
+
+  <dialog
+    class="qr-confirm-dialog"
+    id="service-confirm-dialog"
+    aria-labelledby="service-confirm-title"
+    aria-describedby="service-confirm-message"
+  >
+    <div class="qr-confirm-dialog__content">
+      <div class="qr-confirm-dialog__icon" aria-hidden="true">
+        <span class="material-symbols-outlined">task_alt</span>
+      </div>
+      <div>
+        <h2 id="service-confirm-title">Confirm Service Action</h2>
+        <p id="service-confirm-message"></p>
+      </div>
+    </div>
+
+    <div class="qr-confirm-dialog__actions">
+      <button type="button" class="btn btn-outline" id="service-confirm-cancel">
+        Cancel
+      </button>
+      <button type="button" class="btn btn-primary" id="service-confirm-submit">
+        Mark Completed
+      </button>
+    </div>
+  </dialog>
 
   <script src="./js/verify-booking.js"></script>
 </body>

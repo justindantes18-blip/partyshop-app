@@ -9,6 +9,17 @@ const {
 } = require("../../utils/shared/logger");
 
 const {
+  businessCalendarDate,
+  businessDateRangeToUtcMysqlBounds
+} = require(
+  "../../utils/shared/date-time"
+);
+
+const {
+  resolveAdminDateRangeFilter
+} = require("../../utils/shared/admin-transaction-filters");
+
+const {
   loadTrustedCollectionSummary,
   loadTrustedCollectionBuckets,
   loadTrustedCollectionSourceBreakdown
@@ -20,149 +31,236 @@ const {
 
 const adminTransactionCollectionRoutes = express.Router();
 
-adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBackOffice, async (req, res) => {
-    try {
-    const now = new Date();
-    const monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    const monthLongLabels = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    const clean = value => String(value || "").trim();
-    const pad = value => String(value).padStart(2, "0");
-    const parseDateRange = () => {
-      const rawRange = clean(req.query.date_range);
-      const selectedYear = clean(req.query.selected_year);
-      const selectedMonth = clean(req.query.selected_month);
-      let type = "default";
-      let startDate = `${now.getFullYear()}-01-01`;
-      let endDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate())}`;
+const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH_LONG_LABELS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-      const applyRaw = (raw) => {
-        if (!raw) return false;
-        const parts = raw
-          .replace(/\s+to\s+/i, " - ")
-          .replace(/\s+–\s+/g, " - ")
-          .split(/\s+-\s+/)
-          .map(part => part.trim())
-          .filter(Boolean);
-        const first = parts[0];
-        const last = parts[1] || parts[0];
-        if (!first) return false;
+function cleanQueryValue(value) {
+  return String(value || "").trim();
+}
 
-        if (parts.length === 1 && /^\d{4}$/.test(first)) {
-          const year = Number(first);
-          const lastMonth = year === now.getFullYear() ? now.getMonth() : 11;
-          type = "year";
-          startDate = `${year}-01-01`;
-          endDate = `${year}-${pad(lastMonth + 1)}-${pad(new Date(year, lastMonth + 1, 0).getDate())}`;
-          return true;
-        }
+function padTwo(value) {
+  return String(value).padStart(2, "0");
+}
 
-        if (parts.length === 1 && /^\d{4}-\d{2}$/.test(first)) {
-          const [year, month] = first.split("-").map(Number);
-          type = "month";
-          startDate = `${year}-${pad(month)}-01`;
-          endDate = `${year}-${pad(month)}-${pad(new Date(year, month, 0).getDate())}`;
-          return true;
-        }
+function parseIsoParts(isoDate) {
+  const [year, month, day] = String(isoDate || "").split("-").map(Number);
+  return { year, month, day };
+}
 
-        if (parts.length === 1 && /^\d{4}-\d{2}-\d{2}$/.test(first)) {
-          type = "date";
-          startDate = first;
-          endDate = first;
-          return true;
-        }
+function formatUtcDisplayDate(isoDate, options) {
+  const { year, month, day } = parseIsoParts(isoDate);
+  if (!year || !month || !day) return "";
+  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("en-US", {
+    ...options,
+    timeZone: "UTC"
+  });
+}
 
-        const parseBoundary = (value, useEnd) => {
-          if (/^\d{4}-\d{2}$/.test(value)) {
-            const [year, month] = value.split("-").map(Number);
-            return useEnd
-              ? `${year}-${pad(month)}-${pad(new Date(year, month, 0).getDate())}`
-              : `${year}-${pad(month)}-01`;
-          }
-          return value.slice(0, 10);
-        };
-        type = "range";
-        startDate = parseBoundary(first, false);
-        endDate = parseBoundary(last, true);
-        return true;
-      };
-
-      if (rawRange) applyRaw(rawRange);
-      if (selectedYear && /^\d{4}$/.test(selectedYear)) applyRaw(selectedYear);
-      if (selectedMonth && /^\d{4}-\d{2}$/.test(selectedMonth)) applyRaw(selectedMonth);
-      if (clean(req.query.start_date || req.query.date_from)) {
-        type = clean(req.query.end_date || req.query.date_to) ? "range" : "date";
-        startDate = clean(req.query.start_date || req.query.date_from).slice(0, 10);
-        endDate = clean(req.query.end_date || req.query.date_to).slice(0, 10) || startDate;
-      }
-
-      return { type, startDate, endDate };
+function buildRangeDescription({ type, preset, startDate, endDate, now }) {
+  if (type === "all") {
+    return {
+      collectionLabel: "All-Time Collections",
+      collectionSubtitle: "Collected across all recorded dates",
+      chartTitle: "Collections by Month (All Dates)",
+      chartRangeLabel: "All Dates"
     };
+  }
 
-    const parsedRange = parseDateRange();
-    let { type, startDate, endDate } = parsedRange;
+  if (type === "default") {
+    const year = now.getFullYear();
+    const monthIndex = now.getMonth();
+    return {
+      collectionLabel: "Year-to-Date Collections",
+      collectionSubtitle: `Collected from January through ${MONTH_LONG_LABELS[monthIndex]} ${year}`,
+      chartTitle: `Collections by Month (${year})`,
+      chartRangeLabel: `Jan-${MONTH_LABELS[monthIndex]} ${year}`
+    };
+  }
 
-    const start = new Date(`${startDate}T00:00:00`);
-    const end = new Date(`${endDate}T00:00:00`);
-    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-      return res.status(400).json({ message: "Invalid collection date filter." });
+  const start = parseIsoParts(startDate);
+  const end = parseIsoParts(endDate);
+  const sameYear = start.year === end.year;
+
+  if (type === "year") {
+    const labelMap = {
+      this_year: "This Year's Collections",
+      last_year: "Last Year's Collections"
+    };
+    return {
+      collectionLabel: labelMap[preset] || "Selected Year Collections",
+      collectionSubtitle: `Collected in ${start.year}`,
+      chartTitle: `Collections by Month (${start.year})`,
+      chartRangeLabel: `Jan-${MONTH_LABELS[end.month - 1]} ${start.year}`
+    };
+  }
+
+  if (type === "month") {
+    const labelMap = {
+      this_month: "This Month's Collections",
+      last_month: "Last Month's Collections"
+    };
+    const monthTitle = `${MONTH_LONG_LABELS[start.month - 1]} ${start.year}`;
+    return {
+      collectionLabel: labelMap[preset] || "Selected Month Collections",
+      collectionSubtitle: `Collected in ${monthTitle}`,
+      chartTitle: `Collections by Month (${start.year})`,
+      chartRangeLabel: `${MONTH_LABELS[start.month - 1]} ${start.year}`
+    };
+  }
+
+  if (type === "date") {
+    const fullDate = formatUtcDisplayDate(startDate, { month: "long", day: "numeric", year: "numeric" });
+    return {
+      collectionLabel: preset === "today" ? "Today's Collections" : "Selected Date Collections",
+      collectionSubtitle: `Collected on ${fullDate}`,
+      chartTitle: `Collections by Month (${start.year})`,
+      chartRangeLabel: fullDate
+    };
+  }
+
+  const lastDayOfEndMonth = new Date(Date.UTC(end.year, end.month, 0)).getUTCDate();
+  const isFullMonths = start.day === 1 && end.day === lastDayOfEndMonth;
+  const subtitleStart = isFullMonths
+    ? `${MONTH_LABELS[start.month - 1]} ${start.year}`
+    : formatUtcDisplayDate(startDate, { month: "short", day: "numeric", year: "numeric" });
+  const subtitleEnd = isFullMonths
+    ? `${MONTH_LABELS[end.month - 1]} ${end.year}`
+    : formatUtcDisplayDate(endDate, { month: "short", day: "numeric", year: "numeric" });
+
+  let chartRangeLabel;
+  if (!isFullMonths && sameYear && start.month === end.month) {
+    chartRangeLabel = `${MONTH_LABELS[start.month - 1]} ${start.day}-${end.day}, ${start.year}`;
+  } else if (!isFullMonths) {
+    chartRangeLabel = `${formatUtcDisplayDate(startDate, { month: "short", day: "numeric" })} - ${formatUtcDisplayDate(endDate, { month: "short", day: "numeric", year: "numeric" })}`;
+  } else if (sameYear) {
+    chartRangeLabel = `${MONTH_LABELS[start.month - 1]}-${MONTH_LABELS[end.month - 1]} ${start.year}`;
+  } else {
+    chartRangeLabel = `${MONTH_LABELS[start.month - 1]} ${start.year}-${MONTH_LABELS[end.month - 1]} ${end.year}`;
+  }
+
+  return {
+    collectionLabel: preset === "this_week" ? "This Week's Collections" : "Selected Period Collections",
+    collectionSubtitle: `Collected from ${subtitleStart} to ${subtitleEnd}`,
+    chartTitle: sameYear
+      ? `Collections by Month (${start.year})`
+      : `Collections by Month (${start.year}-${end.year})`,
+    chartRangeLabel
+  };
+}
+
+function buildMonthlyBuckets({ type, startDate, endDate, now, totals }) {
+  if (type === "date") {
+    const start = parseIsoParts(startDate);
+    return [{
+      year: start.year,
+      month: start.month,
+      label: formatUtcDisplayDate(startDate, { month: "short", day: "numeric" }),
+      total: Number(totals.get(`${start.year}-${start.month}`) || 0)
+    }];
+  }
+
+  let startYear;
+  let startMonth;
+  let endYear;
+  let endMonth;
+
+  if (type === "all") {
+    const keys = Array.from(totals.keys()).filter(key => /^\d{4}-\d{1,2}$/.test(key));
+    if (keys.length) {
+      const sorted = keys
+        .map(key => {
+          const [year, month] = key.split("-").map(Number);
+          return { year, month };
+        })
+        .sort((a, b) => (a.year - b.year) || (a.month - b.month));
+      startYear = sorted[0].year;
+      startMonth = sorted[0].month;
+      endYear = sorted[sorted.length - 1].year;
+      endMonth = sorted[sorted.length - 1].month;
+    } else {
+      startYear = now.getFullYear();
+      startMonth = 1;
+      endYear = now.getFullYear();
+      endMonth = 12;
+    }
+  } else {
+    const start = parseIsoParts(startDate);
+    const end = parseIsoParts(endDate);
+    startYear = start.year;
+    startMonth = start.month;
+    endYear = end.year;
+    endMonth = end.month;
+  }
+
+  const multiYear = startYear !== endYear;
+  const buckets = [];
+  let cursorYear = startYear;
+  let cursorMonth = startMonth;
+
+  while (cursorYear < endYear || (cursorYear === endYear && cursorMonth <= endMonth)) {
+    const monthLabel = MONTH_LABELS[cursorMonth - 1];
+    buckets.push({
+      year: cursorYear,
+      month: cursorMonth,
+      label: multiYear ? `${monthLabel} ${cursorYear}` : monthLabel,
+      total: Number(totals.get(`${cursorYear}-${cursorMonth}`) || 0)
+    });
+    cursorMonth += 1;
+    if (cursorMonth > 12) {
+      cursorMonth = 1;
+      cursorYear += 1;
+    }
+  }
+
+  return buckets;
+}
+
+adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBackOffice, async (req, res) => {
+  try {
+    const now = businessCalendarDate();
+    const resolved = resolveAdminDateRangeFilter(req.query);
+
+    if (!resolved.valid) {
+      return res.status(400).json({
+        message: resolved.error || "Invalid collection date filter."
+      });
     }
 
-    const startBound = `${startDate} 00:00:00`;
-    const endBound = `${endDate} 23:59:59`;
-    const paymentType = clean(req.query.payment_type);
-    const source = clean(req.query.source);
-    const status = clean(req.query.status);
-    const search = clean(req.query.search).toLowerCase();
-    const sameYear = start.getFullYear() === end.getFullYear();
-    const collectionLabel =
-      type === "default"
-        ? "Year-to-Date Collections"
-        : type === "year"
-          ? "Selected Year Collections"
-          : type === "month"
-            ? "Selected Month Collections"
-            : "Selected Period Collections";
-  const collectionSubtitle =
-  type === "default"
-    ? `Collected from January through ${monthLongLabels[now.getMonth()]} ${now.getFullYear()}`
-    : type === "year"
-      ? `Collected in ${start.getFullYear()}`
-      : type === "month"
-        ? `Collected in ${monthLongLabels[start.getMonth()]} ${start.getFullYear()}`
-        : type === "date"
-          ? `Collected on ${start.toLocaleDateString("en-US", {
-              month: "long",
-              day: "numeric",
-              year: "numeric"
-            })}`
-          : `Collected from ${monthLabels[start.getMonth()]}${
-              type === "range" && start.getDate() !== 1
-                ? ` ${start.getDate()},`
-                : ""
-            } ${start.getFullYear()} to ${monthLabels[end.getMonth()]}${
-              end.getDate() !==
-              new Date(
-                end.getFullYear(),
-                end.getMonth() + 1,
-                0
-              ).getDate()
-                ? ` ${end.getDate()},`
-                : ""
-            } ${end.getFullYear()}`;
-        const chartRangeLabel =
-      type === "date" ? start.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) :
-      sameYear
-        ? `${monthLabels[start.getMonth()]}${start.getMonth() === end.getMonth() ? "" : `-${monthLabels[end.getMonth()]}`} ${start.getFullYear()}`
-        : `${monthLabels[start.getMonth()]} ${start.getFullYear()}-${monthLabels[end.getMonth()]} ${end.getFullYear()}`;
+    let type = resolved.mode === "empty" ? "default" : resolved.mode;
+    let preset = resolved.preset || "";
+    let startDate = resolved.startDate || "";
+    let endDate = resolved.endDate || "";
+    let startBound = resolved.startBound || null;
+    let endBoundExclusive = resolved.endBoundExclusive || null;
+
+    if (type === "default") {
+      const year = now.getFullYear();
+      const month = now.getMonth() + 1;
+      const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      startDate = `${year}-01-01`;
+      endDate = `${year}-${padTwo(month)}-${padTwo(lastDay)}`;
+      const utcBounds = businessDateRangeToUtcMysqlBounds(startDate, endDate);
+      if (!utcBounds) {
+        return res.status(400).json({ message: "Invalid collection date filter." });
+      }
+      startBound = utcBounds.startBound;
+      endBoundExclusive = utcBounds.endBoundExclusive;
+    }
+
+    const paymentType = cleanQueryValue(req.query.payment_type);
+    const source = cleanQueryValue(req.query.source);
+    const status = cleanQueryValue(req.query.status);
+    const search = cleanQueryValue(req.query.search).toLowerCase();
 
     const trustedOptions = {
       startBound,
-      endBound,
+      endBoundExclusive,
       paymentType,
       source,
       status,
       search
     };
+
     const [transactionRows, categoryRows, trustedSummary] = await Promise.all([
       loadTrustedCollectionBuckets({
         bucket: "month",
@@ -175,27 +273,31 @@ adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBa
     const totals = new Map();
     (transactionRows || []).forEach(row => {
       const [rowYear, month] = String(row.bucket_key || "").split("-").map(Number);
-      if (month < 1 || month > 12) return;
+      if (!rowYear || month < 1 || month > 12) return;
       const key = `${rowYear}-${month}`;
       totals.set(key, (totals.get(key) || 0) + Number(row.total || 0));
     });
 
-    const monthBuckets = [];
-    const cursor = new Date(start.getFullYear(), start.getMonth(), 1);
-    const endCursor = new Date(end.getFullYear(), end.getMonth(), 1);
-    while (cursor <= endCursor) {
-      const bucketYear = cursor.getFullYear();
-      const bucketMonth = cursor.getMonth() + 1;
-      monthBuckets.push({
-        year: bucketYear,
-        month: bucketMonth,
-        label: type === "date"
-          ? start.toLocaleDateString("en-US", { month: "short", day: "numeric" })
-          : monthLabels[bucketMonth - 1],
-        total: Number(totals.get(`${bucketYear}-${bucketMonth}`) || 0)
-      });
-      cursor.setMonth(cursor.getMonth() + 1);
-    }
+    const monthBuckets = buildMonthlyBuckets({
+      type,
+      startDate,
+      endDate,
+      now,
+      totals
+    });
+
+    const {
+      collectionLabel,
+      collectionSubtitle,
+      chartTitle,
+      chartRangeLabel
+    } = buildRangeDescription({
+      type,
+      preset,
+      startDate,
+      endDate,
+      now
+    });
 
     const kpis = {
       total_transactions: trustedSummary.total_transactions,
@@ -206,16 +308,17 @@ adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBa
     const currentMonthKey = `${now.getFullYear()}-${now.getMonth() + 1}`;
     const currentMonthCollections = Number(totals.get(currentMonthKey) || 0);
     const selectedPeriodCollections = Number(kpis.selected_period_collections || 0);
+    const startParts = parseIsoParts(startDate);
+    const endParts = parseIsoParts(endDate);
 
     res.json({
       filter_context: {
         type,
+        preset,
         start_date: startDate,
         end_date: endDate,
         label: chartRangeLabel,
-        chart_title: sameYear
-          ? `Collections by Month (${start.getFullYear()})`
-          : `Collections by Month (${start.getFullYear()}-${end.getFullYear()})`,
+        chart_title: chartTitle,
         chart_range_label: chartRangeLabel,
         collection_label: collectionLabel,
         collection_subtitle: collectionSubtitle
@@ -231,9 +334,9 @@ adminTransactionCollectionRoutes.get("/admin-transaction-collections", requireBa
       category_distribution: (categoryRows || [])
         .map(row => ({ label: row.label, total: Number(row.total || 0) })),
       category_options: OPERATIONAL_SOURCE_CATEGORIES,
-      year: start.getFullYear(),
-      currentMonth: end.getMonth() + 1,
-      startMonth: start.getMonth() + 1,
+      year: startParts.year || now.getFullYear(),
+      currentMonth: endParts.month || (now.getMonth() + 1),
+      startMonth: startParts.month || 1,
       rangeLabel: chartRangeLabel,
       currentMonthTotal: type === "default" ? currentMonthCollections : selectedPeriodCollections,
       monthly: monthBuckets.map(row => ({

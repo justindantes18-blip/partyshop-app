@@ -28,6 +28,7 @@ function renderContext() {
     normalize: value => String(value || "").trim().toLowerCase()
   };
   vm.createContext(context);
+  vm.runInContext(read("public/js/admin/core/ops-formatters.js"), context);
   vm.runInContext(ledger, context);
   return context;
 }

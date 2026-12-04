@@ -1,3 +1,4 @@
+const { businessClosures } = require("../booking/business-closures");
 const {
   transactionQuery
 } = require("../../database/query");
@@ -9,10 +10,6 @@ const {
 const {
   isAvailableInventoryStatus
 } = require("../../utils/inventory/inventory-status");
-
-const {
-  computeRequiredPayment
-} = require("../../utils/booking/booking-payment-plan");
 
 const {
   checkoutReviewRequired,
@@ -28,31 +25,18 @@ const {
 } = require("../booking/booking-availability");
 
 const {
-  reserveBookingEventDatesInTransaction,
   releaseBookingEventDatesInTransaction
 } = require(
   "../booking/event-date-reservations"
 );
 
 const {
-  isTrustedRentalOnlyBooking
-} = require(
-  "../booking/booking-exclusivity"
-);
-
-const {
-  packageSupportsEvent
-} = require("../packages/package-event-compatibility");
-
-const {
-  SERVICE_EVENT_TYPE_LABELS,
-  serviceSupportsEvent
-} = require("../services/service-event-compatibility");
+  validateStoredStructuredVenue
+} = require("../location/structured-venue");
 
 function createPreparedBookingCheckoutRevalidator({
   parseBookingJsonValue,
-  validateStructuredServiceSelections,
-  validateTrustedServiceAddons
+  serviceTeamReservations = null
 }) {
   return async function revalidatePreparedBookingCheckout(
     connection,
@@ -74,7 +58,19 @@ function createPreparedBookingCheckoutRevalidator({
              customer_id,
              event_type,
              event_date,
+             event_start_time,
              event_end_date,
+             event_end_time,
+             venue,
+             venue_name,
+             venue_house_unit,
+             venue_street,
+             venue_barangay,
+             venue_barangay_code,
+             venue_city,
+             venue_city_code,
+             venue_province,
+             venue_province_code,
              package_id,
              guest_count,
              payment_option,
@@ -82,6 +78,7 @@ function createPreparedBookingCheckoutRevalidator({
              downpayment_required,
              amount_paid,
              payment_status,
+             paymongo_checkout_id,
              status,
              customer_selections,
              selected_addons
@@ -103,6 +100,14 @@ function createPreparedBookingCheckoutRevalidator({
     }
 
     const booking = rows[0];
+
+    try {
+      validateStoredStructuredVenue(booking);
+    } catch (_venueError) {
+      throw checkoutReviewRequired(
+        "The prepared Event Venue could not be verified. Please review your checkout."
+      );
+    }
 
     if (
       Number(booking.customer_id) !==
@@ -145,6 +150,17 @@ function createPreparedBookingCheckoutRevalidator({
       throw checkoutReviewRequired(
         "This booking is no longer eligible for payment."
       );
+    }
+
+    // Confirmed commitments and live provider sessions keep their existing
+    // payment lifecycle; advance notice applies only to a new checkout.
+    const acceptedBooking = ["pending", "confirmed"].includes(String(booking.status || "").toLowerCase());
+    if (!acceptedBooking && !booking.paymongo_checkout_id) {
+      await businessClosures.assertNewBooking({
+        startDate: normalizeDateOnly(booking.event_date),
+        startTime: booking.event_start_time,
+        endDate: normalizeDateOnly(booking.event_end_date || booking.event_date)
+      }, { connection });
     }
 
     const bookingItems =
@@ -279,7 +295,7 @@ function createPreparedBookingCheckoutRevalidator({
         []
       );
 
-    const storedServices =
+    const storedCustomerServices =
       Array.isArray(
         customerSelections
           .structured_services
@@ -288,34 +304,43 @@ function createPreparedBookingCheckoutRevalidator({
             .structured_services
         : [];
 
-    const storedCateringPax =
-      storedServices.reduce(
-        (
-          resolved,
-          service
-        ) => {
-          if (resolved !== null) {
-            return resolved;
-          }
-
-          const value = Number(
-            service?.catering_pax ??
-            service?.service_options
-              ?.catering_pax ??
-            0
-          );
-
-          return (
-            Number.isInteger(
-              value
-            ) &&
-            value > 0
-          )
-            ? value
-            : null;
-        },
-        null
+    const storedServiceRows = await transactionQuery(
+      connection,
+      `SELECT service_id, package_id, source_type, selection_json
+       FROM booking_service_selections
+       WHERE booking_id = ?
+       ORDER BY id ASC
+       FOR UPDATE`,
+      [Number(booking.id)]
+    );
+    if (
+      storedCustomerServices.length &&
+      storedServiceRows.length !== new Set(
+        storedCustomerServices.map(service => Number(service?.service_id || 0))
+      ).size
+    ) {
+      throw checkoutReviewRequired(
+        "The stored Service manifest is incomplete. Please ask Owner/Admin to review this checkout."
       );
+    }
+    const storedServices = storedServiceRows.map(row => {
+      let selection;
+      try {
+        selection = typeof row.selection_json === "string"
+          ? JSON.parse(row.selection_json || "{}")
+          : row.selection_json || {};
+      } catch (_error) {
+        throw checkoutReviewRequired(
+          "The stored Service manifest is unreadable. Please ask Owner/Admin to review this checkout."
+        );
+      }
+      return {
+        ...selection,
+        service_id: Number(row.service_id),
+        package_id: Number(row.package_id || 0) || null,
+        source_type: String(row.source_type || selection.source_type || "")
+      };
+    });
 
     const serviceAddonIds =
       new Set(
@@ -351,24 +376,6 @@ function createPreparedBookingCheckoutRevalidator({
             )
           )
       );
-
-    const serviceAddons =
-      selectedAddons
-        .filter(
-          (item) =>
-            Number(
-              item?.service_id ||
-              0
-            ) > 0
-        )
-        .map(
-          (item) => ({
-            ...item,
-            item_type:
-              "event_service",
-            qty: 1
-          })
-        );
 
     const storedSelectionData =
       prepareStoredServiceSelections(
@@ -412,273 +419,78 @@ function createPreparedBookingCheckoutRevalidator({
             )
         );
 
-    let trustedStructured;
-    let trustedServiceAddons;
-
-    try {
-      trustedStructured =
-        await validateStructuredServiceSelections(
-          preparedPrimary,
-          storedSelectionData
-            .uploadedReferences,
-          booking.event_type,
-          booking.package_id,
-          booking.guest_count,
-          null,
-          storedCateringPax
-        );
-
-      trustedServiceAddons =
-        await validateTrustedServiceAddons(
-          serviceAddons,
-          {
-            configurations:
-              preparedAddons.length
-                ? preparedAddons
-                : addonConfigurations,
-
-            eventType:
-              booking.event_type,
-
-            guestCount:
-              booking.guest_count,
-
-            uploadedReferences:
-              storedSelectionData
-                .uploadedReferences,
-
-            trustedCateringPax:
-              storedCateringPax
-          }
-        );
-    } catch {
-      throw checkoutReviewRequired();
-    }
-
-    const rentalOnlyBooking = isTrustedRentalOnlyBooking({
-      packageId: booking.package_id,
-      inventoryItems: normalizedItems,
-      structuredServices:
-        trustedStructured.services,
-      serviceAddons:
-        trustedServiceAddons.items
-    });
-
-    if (rentalOnlyBooking) {
-      await releaseBookingEventDatesInTransaction(
-        connection,
-        {
-          bookingId:
-            Number(booking.id)
-        }
-      );
-    } else {
-      await reserveBookingEventDatesInTransaction(
-        connection,
-        {
-          startDate,
-          endDate,
-
-          bookingId:
-            Number(booking.id),
-
-          customerId:
-            Number(booking.customer_id),
-
-          checkoutAttemptId,
-          checkoutGroupId,
-
-          reservationStatus:
-            "prepared",
-
-          holdExpiresAt:
-            null
-        }
-      );
-    }
-
-    let inventorySubtotal = 0;
-
+    /*
+     * This Booking already has an authoritative stored manifest. Rebuilding it
+     * through today's Package and Service configuration would silently change
+     * historical contents. Availability remains current, while service facts,
+     * timing, teams, and the quoted total come from stored booking evidence.
+     */
     if (
-      Number(
-        booking.package_id || 0
-      ) > 0
+      storedSelectionData.prepared.length !== storedServices.length ||
+      storedSelectionData.prepared.some(service =>
+        !Number.isInteger(Number(service?.service_id || 0)) ||
+        Number(service.service_id) <= 0
+      )
     ) {
-      const packageRows =
-        await transactionQuery(
-          connection,
-          `SELECT
-             id,
-             price,
-             status,
-             event_type,
-             applies_to_all_events
-           FROM packages
-           WHERE id = ?
-           LIMIT 1
-           FOR UPDATE`,
-          [
-            Number(
-              booking.package_id
-            )
-          ]
-        );
-
-      if (
-        !packageRows.length ||
-        String(
-          packageRows[0]
-            .status || ""
-        ).toLowerCase() !==
-          "active"
-      ) {
-        throw checkoutReviewRequired();
-      }
-
-      const packageEventRows = await transactionQuery(
-        connection,
-        `SELECT event_type
-         FROM package_event_types
-         WHERE package_id = ?
-         FOR UPDATE`,
-        [Number(booking.package_id)]
+      throw checkoutReviewRequired(
+        "The stored Service manifest is incomplete. Please ask Owner/Admin to review this checkout."
       );
-
-      if (!packageSupportsEvent({ ...packageRows[0], event_types: packageEventRows.map(row => row.event_type) }, booking.event_type)) {
-        throw checkoutReviewRequired();
-      }
-
-      const packageServices =
-        await transactionQuery(
-          connection,
-          `SELECT
-             ps.service_id,
-             ps.is_included,
-             s.service_name,
-             s.status,
-             s.applies_to_all_events
-           FROM package_services ps
-           LEFT JOIN services s
-             ON s.id = ps.service_id
-           WHERE ps.package_id = ?
-           FOR UPDATE`,
-          [
-            Number(
-              booking.package_id
-            )
-          ]
-        );
-
-      if (
-        packageServices.some(
-          (service) =>
-            !service.service_id ||
-            String(
-              service.status || ""
-            ).toLowerCase() !==
-              "active"
-        )
-      ) {
-        throw checkoutReviewRequired();
-      }
-
-      const packageServiceIds = packageServices.map(service => Number(service.service_id)).filter(Boolean);
-      const serviceEventRows = packageServiceIds.length
-        ? await transactionQuery(
-            connection,
-            `SELECT service_id, event_type
-             FROM service_event_types
-             WHERE service_id IN (?)
-             FOR UPDATE`,
-            [packageServiceIds]
-          )
-        : [];
-      const eventTypesByService = new Map();
-      for (const row of serviceEventRows) {
-        const serviceId = Number(row.service_id);
-        if (!eventTypesByService.has(serviceId)) eventTypesByService.set(serviceId, []);
-        eventTypesByService.get(serviceId).push(row.event_type);
-      }
-      const packageEventTypes = Number(packageRows[0].applies_to_all_events) === 1
-        ? SERVICE_EVENT_TYPE_LABELS
-        : packageEventRows.map(row => row.event_type);
-      const incompatiblePackageService = packageServices
-        .filter(service => Number(service.is_included) === 1)
-        .find(service => packageEventTypes.some(eventType => !serviceSupportsEvent({
-          ...service,
-          event_types: eventTypesByService.get(Number(service.service_id)) || []
-        }, eventType)));
-      if (incompatiblePackageService) throw checkoutReviewRequired();
-
-      inventorySubtotal =
-        Number(
-          packageRows[0].price ||
-          0
-        );
-
-      const inventoryPrices =
-        new Map(
-          normalizedItems.map(
-            (item) => [
-              item.inventory_id,
-              item.price
-            ]
-          )
-        );
-
-      inventorySubtotal +=
-        selectedAddons
-          .filter(
-            (item) =>
-              Number(
-                item?.inventory_id ||
-                0
-              ) > 0 &&
-              !Number(
-                item?.service_id ||
-                0
-              )
-          )
-          .reduce(
-            (sum, item) =>
-              sum +
-              Number(
-                inventoryPrices.get(
-                  Number(
-                    item.inventory_id
-                  )
-                ) || 0
-              ) *
-                Number(
-                  item.qty || 0
-                ),
-            0
-          );
-    } else {
-      inventorySubtotal =
-        normalizedItems.reduce(
-          (sum, item) =>
-            sum +
-            item.price *
-              item.qty,
-          0
-        );
     }
+
+    const trustedStructured = {
+      services: preparedPrimary,
+      total: 0
+    };
+    const trustedServiceAddons = {
+      items: preparedAddons.length ? preparedAddons : addonConfigurations,
+      total: 0
+    };
+
+    const trustedScheduledServices = [
+      ...trustedStructured.services,
+      ...trustedServiceAddons.items
+    ];
+    const serviceTeamScheduling = trustedScheduledServices.length
+      ? await serviceTeamReservations?.checkExistingBookingInTransaction(connection, {
+          booking,
+          preparationItems: normalizedItems,
+          checkoutAttemptId,
+          checkoutGroupId
+        })
+      : { scheduler_covered: false, required_teams: [] };
+
+    if (trustedScheduledServices.length && !serviceTeamScheduling?.scheduler_covered) {
+      throw checkoutReviewRequired("Service Team scheduling could not be verified. Please review your checkout.");
+    }
+
+    await releaseBookingEventDatesInTransaction(
+      connection,
+      { bookingId: Number(booking.id) }
+    );
+
+    const inventorySubtotal = Number(booking.subtotal || 0);
 
     const trustedSubtotal =
       Number(
         (
-          inventorySubtotal +
-          trustedStructured.total +
-          trustedServiceAddons.total
+          inventorySubtotal
         ).toFixed(2)
       );
 
     const trustedRequiredPayment =
-      computeRequiredPayment(
-        trustedSubtotal,
-        booking.payment_option
+      Number(booking.downpayment_required || 0);
+
+    if (
+      !Number.isFinite(trustedSubtotal) ||
+      trustedSubtotal <= 0 ||
+      !Number.isFinite(trustedRequiredPayment) ||
+      trustedRequiredPayment < 0 ||
+      trustedRequiredPayment > trustedSubtotal
+    ) {
+      throw checkoutReviewRequired(
+        "The stored trusted payment totals are incomplete. Please ask Owner/Admin to review this checkout."
       );
+    }
 
     if (
       Math.abs(
@@ -725,7 +537,9 @@ function createPreparedBookingCheckoutRevalidator({
               trustedRequiredPayment
             ).toFixed(2)
           )
-      }
+      },
+
+      serviceTeamScheduling
     };
   };
 }

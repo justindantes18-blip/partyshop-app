@@ -80,8 +80,10 @@ router.post(
       if (coverageId && !(config.coverage_types || []).some(row => Number(row.id ?? row.coverage_type_id) === coverageId)) throw Object.assign(new Error(`The coverage type for ${component.name} is unavailable.`), { statusCode: 400 });
       const deliverableIds = uniqueIds(submitted.deliverable_ids, "deliverable");
       if (deliverableIds.some(value => !(config.deliverables || []).some(row => Number(row.id) === value))) throw Object.assign(new Error(`A deliverable for ${component.name} is unavailable.`), { statusCode: 400 });
-      const durationHours = submitted.duration_hours == null || submitted.duration_hours === "" ? null : Number(submitted.duration_hours);
-      if (durationHours != null && (!Number.isFinite(durationHours) || durationHours <= 0 || durationHours > 24)) throw Object.assign(new Error(`The duration for ${component.name} is invalid.`), { statusCode: 400 });
+      const durationHours = config.requires_duration_selection
+        ? Number(config.max_duration ?? config.min_duration)
+        : null;
+      if (config.requires_duration_selection && (!Number.isFinite(durationHours) || durationHours <= 0 || durationHours > 24)) throw Object.assign(new Error(`The trusted duration for ${component.name} is invalid.`), { statusCode: 409 });
       let complete = !component.configuration_required || !selected;
       if (component.configuration_required && selected) {
         complete = true;

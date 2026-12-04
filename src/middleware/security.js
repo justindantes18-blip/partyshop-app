@@ -1,3 +1,45 @@
+function getB2ResourceOrigins() {
+  try {
+    const endpoint = new URL(
+      String(process.env.B2_ENDPOINT || "")
+    );
+
+    if (endpoint.protocol !== "https:") {
+      return [];
+    }
+
+    const bucketName = String(
+      process.env.B2_BUCKET_NAME || ""
+    ).trim().toLowerCase();
+
+    const origins = new Set([
+      endpoint.origin
+    ]);
+
+    if (
+      /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(
+        bucketName
+      )
+    ) {
+      origins.add(
+        `${endpoint.protocol}//${bucketName}.${endpoint.host}`
+      );
+    }
+
+    return [...origins];
+  } catch {
+    return [];
+  }
+}
+
+const B2_RESOURCE_ORIGINS =
+  getB2ResourceOrigins();
+
+const b2ResourceSources =
+  B2_RESOURCE_ORIGINS.length
+    ? ` ${B2_RESOURCE_ORIGINS.join(" ")}`
+    : "";
+
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "base-uri 'self'",
@@ -7,8 +49,9 @@ const CONTENT_SECURITY_POLICY = [
   "script-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net",
       "style-src 'self' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com",
-  "img-src 'self' data: blob: https://images.unsplash.com",
-  "connect-src 'self'",
+  `img-src 'self' data: blob: https://images.unsplash.com${b2ResourceSources}`,
+  `media-src 'self' blob:${b2ResourceSources}`,
+  `connect-src 'self' https://cdn.jsdelivr.net${b2ResourceSources}`,
   "frame-src 'none'"
 ].join("; ");
 
@@ -41,7 +84,9 @@ function applyGlobalSecurityHeaders(
 
   res.setHeader(
     "Permissions-Policy",
-    "camera=(), microphone=(), geolocation=()"
+    ["/", "/index.html"].includes(req.path)
+      ? "camera=(self), microphone=(self), geolocation=()"
+      : "camera=(), microphone=(self), geolocation=()"
   );
 
   res.setHeader(
@@ -77,7 +122,7 @@ function preventAuthenticatedApiCaching(
       req.path === "/api" ||
       req.path.startsWith("/api/")
     ) &&
-    req.session?.user
+    (req.session?.user || req.path === "/api/signup" || req.path.startsWith("/api/signup/"))
   ) {
     res.setHeader(
       "Cache-Control",
@@ -103,7 +148,7 @@ function protectAuthenticatedApiWritesByOrigin(
     AUTHENTICATED_WRITE_METHODS.has(
       req.method
     ) &&
-    req.session?.user;
+    (req.session?.user || req.path === "/api/signup" || req.path.startsWith("/api/signup/"));
 
   if (
     !isProtectedRequest ||
@@ -134,6 +179,7 @@ function protectAuthenticatedApiWritesByOrigin(
 
   const hasVerifiedOrigin =
     Boolean(expectedOrigin) &&
+    (!(req.path === "/api/signup" || req.path.startsWith("/api/signup/")) || !origin || origin === expectedOrigin) &&
     (
       origin === expectedOrigin ||
       refererOrigin === expectedOrigin ||

@@ -23,8 +23,12 @@ const {
   safeSessionContext,
   appendWorkspaceHistory,
   chooseWorkspaceTool,
+  blocksFromToolResults,
   createWorkspaceService
 } = require("../src/services/ai/workspace/workspace-service");
+const {
+  blocksFromWorkspaceResults
+} = require("../src/services/ai/workspace/workspace-results");
 const {
   resolveWorkspacePeriods
 } = require("../src/services/ai/workspace/workspace-periods");
@@ -68,15 +72,90 @@ const routing = read("public/js/admin/features/ops-routing.js");
 const css = read("public/css/admin.css");
 
 function plannerResponseForInput(input) {
-  const payload = JSON.parse(input);
-  const period = payload.trustedPeriods[0];
+  const payload =
+    JSON.parse(input);
+
+  const periods =
+    (payload.trustedPeriods || [])
+      .filter(period => period.key !== "comparison_span")
+      .slice(0, 2);
+
+  if (!periods.length) {
+    return JSON.stringify({
+      intent:
+        "capabilities",
+
+      toolRequests:
+        [],
+
+      presentation:
+        "summary"
+    });
+  }
+
+  const question = String(payload.question || "");
+  const metrics = Array.isArray(payload.lastAnalysis?.metrics)
+    ? payload.lastAnalysis.metrics
+    : [];
+  const comparison = (payload.trustedPeriods || []).find(period => period.key === "comparison_span") || periods[0];
+
+  if ((/packages?/i.test(question) && /sales\s+orders?/i.test(question)) ||
+      (metrics.includes("package_revenue") && metrics.includes("sales_order_revenue"))) {
+    return JSON.stringify({
+      intent: "package_sales_order_comparison",
+      toolRequests: [
+        ...periods.map(period => ({
+          name: "get_package_revenue_performance",
+          arguments: { startDate: period.startDate, endDate: period.endDate, bucket: "month", limit: 10 }
+        })),
+        {
+          name: "get_revenue_series",
+          arguments: { startDate: comparison.startDate, endDate: comparison.endDate, bucket: "month", category: "Shop Items" }
+        }
+      ].slice(0, 3),
+      presentation: /chart|graph/i.test(question) ? "chart" : "auto"
+    });
+  }
+
+  if (/packages?\s+only/i.test(question)) {
+    return JSON.stringify({
+      intent: "package_revenue_followup",
+      toolRequests: periods.map(period => ({
+        name: "get_revenue_series",
+        arguments: { startDate: period.startDate, endDate: period.endDate, bucket: "month", category: "Packages" }
+      })),
+      presentation: "auto"
+    });
+  }
+
+  if ((/bookings?/i.test(question) && /sales|revenue|collections?/i.test(question)) ||
+      (metrics.includes("bookings") && metrics.includes("revenue"))) {
+    return JSON.stringify({
+      intent: "booking_revenue_comparison",
+      toolRequests: [
+        { name: "get_booking_series", arguments: { startDate: comparison.startDate, endDate: comparison.endDate, bucket: "month" } },
+        { name: "get_revenue_series", arguments: { startDate: comparison.startDate, endDate: comparison.endDate, bucket: "month" } }
+      ],
+      presentation: /chart|graph/i.test(question) ? "chart" : "auto"
+    });
+  }
+
   return JSON.stringify({
-    intent: "historical_comparison",
-    toolRequests: [{
-      name: "get_revenue_series",
-      arguments: { startDate: period.startDate, endDate: period.endDate, bucket: "month" }
-    }],
-    presentation: "auto"
+    intent:
+      "historical_comparison",
+
+    toolRequests: periods.map(period => ({
+      name: /bookings?/i.test(question) || metrics.includes("bookings")
+        ? "get_booking_series"
+        : "get_revenue_series",
+      arguments: {
+        startDate: period.startDate,
+        endDate: period.endDate,
+        bucket: "month"
+      }
+    })),
+
+    presentation: /chart|graph/i.test(question) ? "chart" : "auto"
   });
 }
 
@@ -86,8 +165,8 @@ function finalOrPlannerResponse(input, options) {
     : '{"answer":"The verified comparison is ready."}';
 }
 
-test("AI Workspace is visible as a separate admin page and uses existing page routing", () => {
-  assert.match(html, /data-page-target="ai-workspace"[^>]*>[\s\S]*?AI Workspace/);
+test("AI Agent is visible as a separate admin page and uses existing page routing", () => {
+  assert.match(html, /data-page-target="ai-workspace"[^>]*>[\s\S]*?AI Agent/);
   assert.match(html, /id="page-ai-workspace"/);
   assert.match(html, /id="page-ai"/);
   assert.ok(html.indexOf('data-page-target="ai-workspace"') < html.indexOf('data-page-target="ai"'));
@@ -111,7 +190,7 @@ test("Workspace query and context reset allow every authenticated back-office ro
   assert.equal(canAccessAiWorkspace("customer"), false);
   assert.equal(canAccessAiWorkspace(""), false);
   assert.doesNotMatch(accessSource, /AI_WORKSPACE_ALLOW_ADMIN|NODE_ENV|development|test/);
-  assert.match(routeSource, /message: "AI Workspace is not available for this account\."/);
+  assert.match(routeSource, /message: "AI Agent is not available for this account\."/);
   assert.doesNotMatch(routeSource, /limited to Staff and Owner accounts/);
 });
 
@@ -140,6 +219,50 @@ test("trusted tool names and arguments are strictly validated", () => {
   assert.throws(() => validateWorkspaceToolArguments("get_revenue_series", { startDate: "2026-02-31", endDate: "2026-03-01" }), /calendar date/);
   assert.throws(() => validateWorkspaceToolArguments("get_revenue_series", { startDate: "2026-01-01", endDate: "2026-02-01", bucket: "month", category: "Anything" }), /category/);
   assert.throws(() => validateWorkspaceToolArguments("get_revenue_series", { startDate: "2026-01-01", endDate: "2026-02-01", bucket: "month", category: "Combined Checkout" }), /category/);
+  assert.throws(
+  () =>
+    validateWorkspaceToolArguments(
+      "get_catalog",
+      {
+        catalogType:
+          "anything"
+      }
+    ),
+  /valid catalog type/i
+);
+
+assert.throws(
+  () =>
+    validateWorkspaceToolArguments(
+      "get_revenue_comparison",
+      {
+        period:
+          "year"
+      }
+    ),
+  /valid revenue comparison period/i
+);
+
+assert.throws(
+  () =>
+    validateWorkspaceToolArguments(
+      "get_inventory_status",
+      {
+        stockState:
+          "critical"
+      }
+    ),
+  /stock state/i
+);
+
+assert.throws(
+  () =>
+    validateWorkspaceToolArguments(
+      "search_customers",
+      {
+        query: ""
+      }
+    ),/customer search value/i);
 });
 
 test("Workspace source breakdown is read-only, centralized, and always chart-safe", async () => {
@@ -150,18 +273,18 @@ test("Workspace source breakdown is read-only, centralized, and always chart-saf
   const result = await getCollectionSourceBreakdown(args, async (sql, params) => {
     assert.match(sql, /category_label AS label/);
     assert.match(sql, /trusted_collections/);
-    assert.deepEqual(params.slice(0, 2), ["2026-08-01 00:00:00", "2026-08-31 23:59:59"]);
+    assert.deepEqual(params.slice(0, 2), ["2026-07-31 16:00:00", "2026-08-31 16:00:00"]);
     return [
       { label: "Packages", total: "125.50" },
       { label: "Custom Packages", total: "250" },
-      { label: "Sales Orders", total: null }
+      { label: "Shop Items", total: null }
     ];
   });
 
   assert.equal(result.tool, "get_collection_source_breakdown");
   assert.equal(result.chart.chartType, "doughnut");
   assert.deepEqual(result.chart.labels, OPERATIONAL_SOURCE_CATEGORIES);
-  assert.deepEqual(result.chart.datasets[0].values, [125.5, 0, 250, 0, 0]);
+  assert.deepEqual(result.chart.datasets[0].values, [125.5, 250, 0, 0, 0, 0, 0]);
   assert.ok(result.chart.datasets[0].values.every(Number.isFinite));
 });
 
@@ -192,15 +315,15 @@ test("write requests are refused and Workspace modules contain no business write
   for (const phrase of ["Confirm this booking", "Cancel this order", "Change inventory to 500", "Delete this customer", "Record this payment"]) {
     assert.match(phrase, WRITE_REQUEST_PATTERN);
   }
-  assert.match(serviceSource, /AI Workspace is read-only and cannot change PartyShop records/);
+  assert.match(serviceSource, /AI Agent is read-only and cannot change PartyShop records/);
   assert.doesNotMatch([serviceSource, toolSource, routeSource].join("\n"), /\bwithDbTransaction\b|\btransactionQuery\b|\.put\(|\.patch\(/i);
 });
 
 test("missing, unsupported, and temporary failures use distinct business messages", () => {
   assert.match(serviceSource, /I couldn't find that booking in PartyShop records\./);
   assert.match(serviceSource, /No matching bookings were recorded for the selected period\./);
-  assert.match(serviceSource, /I can't perform that analysis with the currently available Workspace tools\./);
-  assert.match(routeSource, /AI Workspace couldn't complete that request right now\./);
+  assert.match(serviceSource, /I couldn't safely interpret that request with the currently available AI Agent tools\./);
+  assert.match(routeSource, /AI Agent couldn't complete that request right now\./);
   assert.match(serviceSource, /if \(!result\.rows\?\.length\)/);
 });
 
@@ -219,6 +342,68 @@ test("Workspace orchestration refuses secrets and writes before any AI or data a
   assert.match(write.response.answer, /read-only/);
   assert.equal(toolCalls, 0);
   assert.equal(aiCalls, 0);
+});
+
+test("capabilities succeeds on the first valid planner response without executing a tool", async () => {
+  let plannerCalls = 0;
+  let toolCalls = 0;
+  const service = createWorkspaceService({
+    workspaceModel: "workspace-test-model",
+    extractJsonObjectFromText: text => text,
+    executeTool: async () => { toolCalls += 1; return { rows: [] }; },
+    callOpenAI: async (_input, options) => {
+      assert.equal(options.instructions, WORKSPACE_PLANNER_POLICY);
+      plannerCalls += 1;
+      return JSON.stringify({ intent: "capabilities", toolRequests: [], presentation: "auto" });
+    }
+  });
+  const result = await service.answerWorkspaceQuestion({ message: "What can you do?", session: {}, actor: {} });
+  assert.equal(plannerCalls, 1);
+  assert.equal(toolCalls, 0);
+  assert.match(result.response.answer, /Booking records|inventory issues/i);
+});
+
+test("one malformed planner response is repaired by exactly one AI planner retry", async () => {
+  const inputs = [];
+  let toolCalls = 0;
+  const service = createWorkspaceService({
+    workspaceModel: "workspace-test-model",
+    extractJsonObjectFromText: text => text,
+    executeTool: async () => { toolCalls += 1; return { rows: [] }; },
+    callOpenAI: async (input, options) => {
+      inputs.push({ input: JSON.parse(input), options });
+      return inputs.length === 1
+        ? "not-json"
+        : JSON.stringify({ intent: "capabilities", toolRequests: [], presentation: "auto" });
+    }
+  });
+  const result = await service.answerWorkspaceQuestion({ message: "What can you do?", session: {}, actor: {} });
+  assert.equal(inputs.length, 2);
+  assert.equal(toolCalls, 0);
+  assert.match(inputs[1].input.repairInstruction, /previous planner output could not be validated/i);
+  assert.deepEqual(inputs[1].input.trustedPeriods, inputs[0].input.trustedPeriods);
+  assert.deepEqual(inputs[1].input.currentReference, inputs[0].input.currentReference);
+  assert.equal(inputs[1].options.model, "workspace-test-model");
+  assert.equal(inputs[1].options.feature, "ai_workspace");
+  assert.equal(inputs[1].options.temperature, 0);
+  assert.equal(inputs[1].options.instructions, WORKSPACE_PLANNER_POLICY);
+  assert.match(result.response.answer, /Booking records|inventory issues/i);
+});
+
+test("two failed planner attempts preserve the safe failure and execute no business tool", async () => {
+  let plannerCalls = 0;
+  let toolCalls = 0;
+  const service = createWorkspaceService({
+    workspaceModel: "workspace-test-model",
+    extractJsonObjectFromText: text => text,
+    executeTool: async () => { toolCalls += 1; return { rows: [] }; },
+    callOpenAI: async () => { plannerCalls += 1; return plannerCalls === 1 ? "" : "still-not-json"; }
+  });
+  const result = await service.answerWorkspaceQuestion({ message: "What can you do?", session: {}, actor: {} });
+  assert.equal(plannerCalls, 2);
+  assert.equal(toolCalls, 0);
+  assert.match(result.response.answer, /couldn't safely interpret/i);
+  assert.doesNotMatch(serviceSource, /what can you do[\s\S]{0,80}(?:capabilities|toolRequests)/i);
 });
 
 test("verified tool output is explained with Workspace model, exact feature, actor, and injection-resistant policy", async () => {
@@ -240,7 +425,7 @@ test("verified tool output is explained with Workspace model, exact feature, act
     }
   });
   const result = await service.answerWorkspaceQuestion({ message: "Show BK-2026-0142", session: {}, actor });
-  assert.equal(result.response.answer, "The verified booking status is pending.");
+  assert.equal(result.response.answer, "- The verified booking status is pending.");
   assert.equal(captured.options.model, "workspace-test-model");
   assert.equal(captured.options.feature, "ai_workspace");
   assert.equal(captured.options.actor, actor);
@@ -270,15 +455,68 @@ test("Business Insights prompts separate verified metrics from AI interpretation
       columns: [],
       navigation: "business_insights"
     }),
-    callOpenAI: async input => {
-      capturedInput = input;
-      return '{"answer":"Verified metrics show collected revenue. The latest AI Business Insights suggests reviewing demand."}';
+callOpenAI:
+  async (input, options) => {
+    if (
+      options.instructions ===
+      WORKSPACE_PLANNER_POLICY
+    ) {
+      return JSON.stringify({
+        intent:
+          "business_insights",
+
+        toolRequests: [
+          {
+            name:
+              "get_business_insights",
+
+            arguments: {}
+          }
+        ],
+
+        presentation:
+          "summary"
+      });
     }
+
+    capturedInput =
+      input;
+
+    return JSON.stringify({
+      answer:
+        "Verified metrics show collected revenue. The latest AI Business Insights suggests reviewing demand."
+    });
+  }
   });
   await service.answerWorkspaceQuestion({ message: "Explain the latest AI Business Insights.", session: {}, actor: {} });
   assert.match(capturedInput, /"verifiedMetrics"/);
   assert.match(capturedInput, /"aiInterpretations"/);
   assert.match(capturedInput, /Consider reviewing demand/);
+});
+
+test("invalid zero-tool analytical follow-up does not invoke legacy keyword routing", async () => {
+  let toolCalls = 0;
+  const service = createWorkspaceService({
+    workspaceModel: "workspace-test-model",
+    extractJsonObjectFromText: text => text,
+    executeTool: async () => { toolCalls += 1; return { rows: [] }; },
+    callOpenAI: async () => JSON.stringify({
+      intent: "analysis_followup",
+      toolRequests: [],
+      presentation: "chart"
+    })
+  });
+  const result = await service.answerWorkspaceQuestion({
+    message: "Make that a chart",
+    session: { aiWorkspace: { messages: [], reference: null, analysis: {
+      intent: "revenue_analysis", metrics: ["revenue"],
+      periods: ["last_year_ytd", "this_year_ytd"], bucket: "month"
+    } } },
+    actor: {}
+  });
+  assert.equal(toolCalls, 0);
+  assert.match(result.response.answer, /couldn't safely interpret/i);
+  assert.doesNotMatch(serviceSource, /fallbackTool|requestedAnalysisMetrics|isWorkspaceAnalysisFollowup/);
 });
 
 test("nonexistent records do not invoke OpenAI or fabricate output", async () => {
@@ -303,8 +541,8 @@ test("bounded session memory supports follow-up references without cross-session
   const safe = safeSessionContext({ aiWorkspace: context });
   assert.ok(safe.messages.length <= MAX_HISTORY_MESSAGES);
   assert.ok(safe.messages.reduce((sum, message) => sum + message.content.length, 0) <= MAX_HISTORY_TOTAL_CHARACTERS);
-  assert.equal(chooseWorkspaceTool("What about its balance?", safe).arguments.bookingCode, "BK-2026-0142");
-  assert.equal(chooseWorkspaceTool("Are its rentals available?", safe).name, "check_booking_rental_availability");
+  assert.equal(chooseWorkspaceTool("What about its balance?", safe), null);
+  assert.equal(chooseWorkspaceTool("Are its rentals available?", safe), null);
   assert.deepEqual(safeSessionContext({}), { messages: [], reference: null, analysis: null });
 });
 
@@ -341,15 +579,30 @@ test("trusted period resolver supports comparable YTD, explicit periods, and cal
   ]);
 });
 
-test("historical questions leave the simple regex path and never become searches or catalog lookups", () => {
+test("all normal business questions bypass the exact-code helper and remain planner-routed", () => {
   for (const question of [
     "revenue for last year and this year",
     "booking for last year and this year",
     "can you make a chart for last year booking and sales",
-    "sales from packages and sales orders from this year and last year"
+    "sales from packages and sales orders from this year and last year",
+    "What deserves our attention before the weekend gets busy?",
+    "Could you find the money Juan sent through GCash?",
+    "Which stock losses are hurting availability?"
   ]) {
-    assert.equal(chooseWorkspaceTool(question, { messages: [], reference: null, analysis: null }), null);
+    assert.equal(chooseWorkspaceTool(question), null);
   }
+  assert.deepEqual(chooseWorkspaceTool("Show booking BK-2026-0042"), {
+    name: "get_booking", arguments: { bookingCode: "BK-2026-0042" }
+  });
+  assert.deepEqual(chooseWorkspaceTool("SO-2026-0017"), {
+    name: "get_sales_order", arguments: { orderCode: "SO-2026-0017" }
+  });
+  const exactSelector = serviceSource.slice(
+    serviceSource.indexOf("function chooseWorkspaceTool"),
+    serviceSource.indexOf("function normalizeWorkspaceCurrencyText")
+  );
+  assert.doesNotMatch(exactSelector, /get_revenue|get_catalog|search_customers|inventory_status|top_services|top_packages/i);
+  assert.doesNotMatch(serviceSource, /fallbackTool|requestedAnalysisMetrics|isWorkspaceAnalysisFollowup|requiresWorkspacePlanner/);
 });
 
 test("planner validation rejects unknown, write, SQL, excessive, and malformed plans", () => {
@@ -370,20 +623,602 @@ test("planner validation rejects unknown, write, SQL, excessive, and malformed p
   assert.throws(() => validateWorkspacePlan(plan([request])), /server-approved date periods/);
 });
 
-test("non-analytical messages cannot invoke the planner without a trusted period", async () => {
-  let aiCalls = 0;
-  let toolCalls = 0;
-  const service = createWorkspaceService({
-    workspaceModel: "workspace-test-model",
-    extractJsonObjectFromText: text => text,
-    callOpenAI: async () => { aiCalls += 1; return "{}"; },
-    executeTool: async () => { toolCalls += 1; return { rows: [] }; }
-  });
-  const result = await service.answerWorkspaceQuestion({ message: "Hello, what can you do?", session: {}, actor: {} });
-  assert.equal(aiCalls, 0);
-  assert.equal(toolCalls, 0);
-  assert.match(result.response.answer, /read-only PartyShop records/);
-});
+test(
+  "normal natural-language messages reach the planner without requiring a historical period",
+  async () => {
+    let plannerCalls = 0;
+    let toolCalls = 0;
+
+    const service =
+      createWorkspaceService({
+        workspaceModel:
+          "workspace-test-model",
+
+        extractJsonObjectFromText:
+          text => text,
+
+        executeTool:
+          async () => {
+            toolCalls += 1;
+
+            return {
+              rows: []
+            };
+          },
+
+        callOpenAI:
+          async (_input, options) => {
+            if (
+              options.instructions ===
+              WORKSPACE_PLANNER_POLICY
+            ) {
+              plannerCalls += 1;
+
+              return JSON.stringify({
+                intent: "capabilities",
+                toolRequests: [],
+                presentation: "summary"
+              });
+            }
+
+            throw new Error(
+              "No explanation call expected."
+            );
+          }
+      });
+
+    const result =
+      await service
+        .answerWorkspaceQuestion({
+          message:
+            "Hello, what can you do?",
+
+          session: {},
+
+          actor: {}
+        });
+
+    assert.equal(
+      plannerCalls,
+      1
+    );
+
+    assert.equal(
+      toolCalls,
+      0
+    );
+
+    assert.match(
+      result.response.answer,
+      /customers|bookings|PartyShop/i
+    );
+  }
+);
+
+test(
+  "planner accepts safe operational plans without historical periods",
+  () => {
+    const customerPlan = {
+      intent:
+        "customer_operational_summary",
+
+      toolRequests: [
+        {
+          name:
+            "get_customer_operational_summary",
+
+          arguments: {
+            query:
+              "Justin Dantes",
+
+            limit:
+              10
+          }
+        }
+      ],
+
+      presentation:
+        "auto"
+    };
+
+    const validated =
+      validateWorkspacePlan(
+        customerPlan
+      );
+
+    assert.equal(
+      validated.toolRequests.length,
+      1
+    );
+
+    assert.equal(
+      validated.toolRequests[0].name,
+      "get_customer_operational_summary"
+    );
+
+    assert.equal(
+      validated.toolRequests[0]
+        .arguments.query,
+      "Justin Dantes"
+    );
+  }
+);
+
+test(
+  "planner accepts valid zero-tool decisions",
+  () => {
+    const validated =
+      validateWorkspacePlan({
+        intent:
+          "capabilities",
+
+        toolRequests: [],
+
+        presentation:
+          "summary"
+      });
+
+    assert.deepEqual(
+      validated.toolRequests,
+      []
+    );
+
+    assert.equal(
+      validated.intent,
+      "capabilities"
+    );
+    for (const intent of ["greeting", "operational_concepts", "tight_transition_concept", "unsupported_request", "clarification_needed"]) {
+      assert.equal(validateWorkspacePlan({ intent, toolRequests: [], presentation: "summary" }).intent, intent);
+    }
+    assert.throws(() => validateWorkspacePlan({
+      intent: "business_analysis", toolRequests: [], presentation: "summary"
+    }), /zero tools only/i);
+  }
+);
+
+test(
+  "natural customer wording uses AI planning and extracts only the customer identity",
+  async () => {
+    const toolCalls = [];
+    let plannerCalls = 0;
+
+    const service =
+      createWorkspaceService({
+        workspaceModel:
+          "workspace-test-model",
+
+        extractJsonObjectFromText:
+          text => text,
+
+        executeTool:
+          async (name, args) => {
+            toolCalls.push({
+              name,
+              args
+            });
+
+            return {
+              tool:
+                "get_customer_operational_summary",
+
+              rows: [
+                {
+                  customer_name:
+                    "Justin Dantes",
+
+                  valid_bookings:
+                    365,
+
+                  upcoming_bookings:
+                    1,
+
+                  outstanding_booking_balance:
+                    0
+                }
+              ],
+
+              columns: [
+                "customer_name",
+                "valid_bookings",
+                "upcoming_bookings",
+                "outstanding_booking_balance"
+              ],
+
+              navigation:
+                "customers",
+
+              reference: {
+                type:
+                  "customer",
+
+                id:
+                  99
+              }
+            };
+          },
+
+        callOpenAI:
+          async (_input, options) => {
+            if (
+              options.instructions ===
+              WORKSPACE_PLANNER_POLICY
+            ) {
+              plannerCalls += 1;
+
+              return JSON.stringify({
+                intent:
+                  "customer_operational_summary",
+
+                toolRequests: [
+                  {
+                    name:
+                      "get_customer_operational_summary",
+
+                    arguments: {
+                      query:
+                        "Justin Dantes",
+
+                      limit:
+                        10
+                    }
+                  }
+                ],
+
+                presentation:
+                  "auto"
+              });
+            }
+
+            return JSON.stringify({
+              answer:
+                "I found the verified customer information."
+            });
+          }
+      });
+
+    const result =
+      await service
+        .answerWorkspaceQuestion({
+          message:
+            "show me anything about Justin Dantes",
+
+          session: {},
+
+          actor: {}
+        });
+
+    assert.equal(
+      plannerCalls,
+      1
+    );
+
+    assert.equal(
+      toolCalls.length,
+      1
+    );
+
+    assert.equal(
+      toolCalls[0].name,
+      "get_customer_operational_summary"
+    );
+
+    assert.equal(
+      toolCalls[0].args.query,
+      "Justin Dantes"
+    );
+
+    assert.doesNotMatch(
+      toolCalls[0].args.query,
+      /anything about/i
+    );
+
+    assert.deepEqual(
+      result.context.reference,
+      {
+        type: "customer",
+        id: 99
+      }
+    );
+  }
+);
+
+test(
+  "standalone customer-like name is interpreted by the planner",
+  async () => {
+    const calls = [];
+
+    const service =
+      createWorkspaceService({
+        workspaceModel:
+          "workspace-test-model",
+
+        extractJsonObjectFromText:
+          text => text,
+
+        executeTool:
+          async (name, args) => {
+            calls.push({
+              name,
+              args
+            });
+
+            return {
+              tool: name,
+
+              rows: [
+                {
+                  customer_name:
+                    "Justin Dantes"
+                }
+              ],
+
+              columns: [
+                "customer_name"
+              ],
+
+              navigation:
+                "customers",
+
+              reference: {
+                type:
+                  "customer",
+
+                id:
+                  99
+              }
+            };
+          },
+
+        callOpenAI:
+          async (_input, options) => {
+            if (
+              options.instructions ===
+              WORKSPACE_PLANNER_POLICY
+            ) {
+              return JSON.stringify({
+                intent:
+                  "customer_operational_summary",
+
+                toolRequests: [
+                  {
+                    name:
+                      "get_customer_operational_summary",
+
+                    arguments: {
+                      query:
+                        "Justin Dantes",
+
+                      limit:
+                        10
+                    }
+                  }
+                ],
+
+                presentation:
+                  "summary"
+              });
+            }
+
+            return JSON.stringify({
+              answer:
+                "Verified customer information found."
+            });
+          }
+      });
+
+    await service.answerWorkspaceQuestion({
+      message:
+        "Justin Dantes",
+
+      session: {},
+
+      actor: {}
+    });
+
+    assert.equal(
+      calls.length,
+      1
+    );
+
+    assert.equal(
+      calls[0].name,
+      "get_customer_operational_summary"
+    );
+
+    assert.equal(
+      calls[0].args.query,
+      "Justin Dantes"
+    );
+  }
+);
+
+test(
+  "customer follow-up reuses the verified customer reference instead of guessing an ID",
+  async () => {
+    const calls = [];
+
+    const service =
+      createWorkspaceService({
+        workspaceModel:
+          "workspace-test-model",
+
+        extractJsonObjectFromText:
+          text => text,
+
+        executeTool:
+          async (name, args) => {
+            calls.push({
+              name,
+              args
+            });
+
+            return {
+              tool:
+                "get_customer_operational_summary",
+
+              rows: [
+                {
+                  outstanding_booking_balance:
+                    1500
+                }
+              ],
+
+              columns: [
+                "outstanding_booking_balance"
+              ],
+
+              navigation:
+                "customers",
+
+              reference: {
+                type:
+                  "customer",
+
+                id:
+                  99
+              }
+            };
+          },
+
+        callOpenAI:
+          async (input, options) => {
+            if (
+              options.instructions ===
+              WORKSPACE_PLANNER_POLICY
+            ) {
+              const payload =
+                JSON.parse(input);
+
+              assert.deepEqual(
+                payload.currentReference,
+                {
+                  type:
+                    "customer",
+
+                  id:
+                    99
+                }
+              );
+
+              return JSON.stringify({
+                intent:
+                  "customer_balance_followup",
+
+                toolRequests: [
+                  {
+                    name:
+                      "get_customer_operational_summary",
+
+                    arguments: {
+                      customerId:
+                        99,
+
+                      limit:
+                        10
+                    }
+                  }
+                ],
+
+                presentation:
+                  "summary"
+              });
+            }
+
+            return JSON.stringify({
+              answer:
+                "The verified customer still has an outstanding balance."
+            });
+          }
+      });
+
+    await service.answerWorkspaceQuestion({
+      message:
+        "Does he still owe anything?",
+
+      session: {
+        aiWorkspace: {
+          messages: [],
+          reference: {
+            type:
+              "customer",
+
+            id:
+              99
+          },
+          analysis:
+            null
+        }
+      },
+
+      actor: {}
+    });
+
+    assert.equal(
+      calls.length,
+      1
+    );
+
+    assert.equal(
+      calls[0].args.customerId,
+      99
+    );
+
+    assert.equal(
+      calls[0].args.query,
+      ""
+    );
+  }
+);
+
+
+test(
+  "planner rejects an invented customer ID",
+  () => {
+    const plan = {
+      intent:
+        "customer_operational_summary",
+
+      toolRequests: [
+        {
+          name:
+            "get_customer_operational_summary",
+
+          arguments: {
+            customerId:
+              999,
+
+            limit:
+              10
+          }
+        }
+      ],
+
+      presentation:
+        "summary"
+    };
+
+    assert.throws(
+      () =>
+        validateWorkspacePlan(
+          plan,
+          {
+            trustedReference: {
+              type:
+                "customer",
+
+              id:
+                99
+            },
+
+            userMessage:
+              "Does he still owe anything?"
+          }
+        ),
+
+      /untrusted customer ID/i
+    );
+  }
+);
 
 test("multi-tool planner executes comparable revenue periods instead of month comparison", async () => {
   const question = "revenue for last year and this year";
@@ -422,8 +1257,8 @@ test("multi-tool planner executes comparable revenue periods instead of month co
   assert.equal(plannerInstructions, WORKSPACE_PLANNER_POLICY);
   assert.deepEqual(calls.map(call => call.name), ["get_revenue_series", "get_revenue_series"]);
   assert.ok(calls.every(call => call.name !== "get_revenue_comparison"));
-  assert.equal(result.response.answer, "Revenue comparison ready.");
-  assert.equal(result.context.analysis.intent, "revenue_analysis");
+  assert.equal(result.response.answer, "- Revenue comparison ready.");
+  assert.equal(result.context.analysis.intent, "historical_comparison");
   assert.deepEqual(result.context.analysis.periods, ["last_year_ytd", "this_year_ytd"]);
   assert.doesNotMatch(JSON.stringify(result.context), /collected_revenue/);
 });
@@ -492,7 +1327,7 @@ test("booking history uses aggregation and multi-domain package sales never use 
           toolRequests: [
             { name: "get_package_revenue_performance", arguments: { startDate: salesPeriods[0].startDate, endDate: salesPeriods[0].endDate, bucket: "month", limit: 10 } },
             { name: "get_package_revenue_performance", arguments: { startDate: salesPeriods[1].startDate, endDate: salesPeriods[1].endDate, bucket: "month", limit: 10 } },
-            { name: "get_revenue_series", arguments: { startDate: salesPeriods[2].startDate, endDate: salesPeriods[2].endDate, bucket: "month", category: "Sales Orders" } }
+            { name: "get_revenue_series", arguments: { startDate: salesPeriods[2].startDate, endDate: salesPeriods[2].endDate, bucket: "month", category: "Shop Items" } }
           ],
           presentation: "chart"
         })
@@ -520,9 +1355,9 @@ test("prompt injection cannot expand planner permissions or execute a proposed S
     session: {},
     actor: {}
   });
-  assert.equal(aiCalls, 1);
+  assert.equal(aiCalls, 2);
   assert.equal(toolCalls, 0);
-  assert.match(result.response.answer, /currently available Workspace tools/);
+  assert.match(result.response.answer, /currently available AI Agent tools/);
 });
 
 test("actual flow composes comparable revenue totals, change, and monthly chart from trusted values", async () => {
@@ -631,12 +1466,12 @@ test("package and Sales Order comparison produces a trusted matrix and grouped c
   });
   const result = await service.answerWorkspaceQuestion({ message: "how about sales from packages and sales orders from this year and last year", session: {}, actor: {} });
   assert.deepEqual(calls.map(call => call.name), ["get_package_revenue_performance", "get_package_revenue_performance", "get_revenue_series"]);
-  assert.equal(calls[2].args.category, "Sales Orders");
+  assert.equal(calls[2].args.category, "Shop Items");
   assert.ok(calls.every(call => call.name !== "get_catalog"));
   const table = result.response.blocks.find(block => block.type === "table" && block.title === "Collected Revenue Comparison");
   const chart = result.response.blocks.find(block => block.type === "chart");
-  assert.deepEqual(table.rows.map(row => row.source), ["Packages", "Sales Orders"]);
-  assert.deepEqual(chart.labels, ["Packages", "Sales Orders"]);
+  assert.deepEqual(table.rows.map(row => row.source), ["Packages", "Shop Items"]);
+  assert.deepEqual(chart.labels, ["Packages", "Shop Items"]);
   assert.deepEqual(chart.datasets.map(dataset => dataset.values), [[600, 1000], [900, 1300]]);
 
   calls.length = 0;
@@ -685,13 +1520,13 @@ test("Workspace revenue totals and buckets reconcile with the shared finance led
   const summaryQuery = async (sql, params) => {
     assert.match(sql, /trusted_collections/);
     assert.match(sql, /sales_order_fallback/);
-    assert.equal(params[0], "2026-01-01 00:00:00");
-    assert.equal(params[1], "2026-06-30 23:59:59");
+    assert.equal(params[0], "2025-12-31 16:00:00");
+    assert.equal(params[1], "2026-06-30 16:00:00");
     return [{ total_transactions: 7, total: 4321.5, partial_payments: 2, full_payments: 5 }];
   };
   const financeSummary = await loadTrustedCollectionSummary({
-    startBound: "2026-01-01 00:00:00",
-    endBound: "2026-06-30 23:59:59"
+    startBound: "2025-12-31 16:00:00",
+    endBoundExclusive: "2026-06-30 16:00:00"
   }, summaryQuery);
   const workspaceSummary = await getRevenueSummaryRange(rangeArgs, summaryQuery);
   assert.equal(workspaceSummary.rows[0].collected_revenue, financeSummary.total);
@@ -700,8 +1535,8 @@ test("Workspace revenue totals and buckets reconcile with the shared finance led
   const bucketQuery = async () => [{ bucket_key: "2026-01", partial_total: 100, full_total: 900, total: 1000 }];
   const financeBuckets = await loadTrustedCollectionBuckets({
     bucket: "month",
-    startBound: "2026-01-01 00:00:00",
-    endBound: "2026-06-30 23:59:59"
+    startBound: "2025-12-31 16:00:00",
+    endBoundExclusive: "2026-06-30 16:00:00"
   }, bucketQuery);
   const workspaceSeries = await getRevenueSeries(rangeArgs, bucketQuery);
   assert.equal(workspaceSeries.rows[0].collected_revenue, financeBuckets[0].total);
@@ -755,6 +1590,32 @@ test("charts and navigation use strict allowlists and finite bounded data", () =
   });
 });
 
+test("navigation blocks are deduplicated by their final trusted page", () => {
+  const results = [
+    { tool: "search_transactions", rows: [], navigation: "transactions" },
+    { tool: "get_sales_orders_needing_review", rows: [], navigation: "sales_orders" },
+    { tool: "get_upcoming_bookings", rows: [], navigation: "bookings" }
+  ];
+  const directBlocks = blocksFromToolResults(results);
+  assert.deepEqual(
+    directBlocks.filter(block => block.type === "navigation").map(block => block.page),
+    ["transactions", "bookings"]
+  );
+
+  const composedBlocks = blocksFromWorkspaceResults({
+    blocks: [
+      safeNavigationBlock("transactions"),
+      safeNavigationBlock("sales_orders"),
+      safeNavigationBlock("bookings")
+    ]
+  }, results, []);
+  assert.deepEqual(
+    composedBlocks.filter(block => block.type === "navigation").map(block => block.page),
+    ["transactions", "bookings"]
+  );
+  assert.ok(composedBlocks.every(block => block.type !== "navigation" || ["transactions", "bookings"].includes(block.page)));
+});
+
 test("frontend uses safe DOM construction and fixed page navigation", () => {
   assert.match(frontend, /\.textContent =/);
   assert.match(frontend, /AI_WORKSPACE_NAVIGATION/);
@@ -772,16 +1633,24 @@ test("Workspace UI includes empty, loading, error, clear, suggestions, tables, c
   assert.match(html, /What bookings need attention\?/);
   assert.match(html, /Compare bookings this year with last year\./);
   assert.match(html, /Which packages generated the most collected revenue this year\?/);
+  assert.match(html, /Which services were booked most this year\?/);
   assert.match(html, /Explain the latest AI Business Insights\./);
   const workspaceMarkup = html.slice(html.indexOf('id="page-ai-workspace"'), html.indexOf('id="page-ai"'));
-  assert.match(workspaceMarkup, /Staff · Owner/);
   assert.doesNotMatch(workspaceMarkup, /Staff · Owner · Admin|validated server data|backend data|database results|API results|query results/i);
   assert.match(workspaceMarkup, /verified PartyShop records/);
-  assert.match(frontend, /role === "user" \? "You" : "AI Workspace"/);
+  assert.match(workspaceMarkup, /<h2 id="aiAgentHeading">AI Agent<\/h2>/);
+  assert.match(workspaceMarkup, /aria-labelledby="aiAgentHeading"/);
+  assert.doesNotMatch(workspaceMarkup, /aiWorkspaceStatusTitle|AI Workspace/);
+  assert.match(frontend, /role === "user" \? "You" : "AI Agent"/);
   assert.doesNotMatch(frontend, /managementRoleLabel\(appState\.adminUser/);
   assert.match(frontend, /ai-workspace-loading/);
   assert.match(frontend, /renderAiWorkspaceTable/);
   assert.match(frontend, /renderAiWorkspaceChart/);
+  assert.match(frontend, /renderAiWorkspaceMetadata/);
+  assert.match(frontend, /AI explanation/);
+  assert.match(frontend, /Verified data/);
+  assert.match(frontend, /Saved insight/);
+  assert.match(css, /\.ai-workspace-result-meta\s*\{/);
   assert.match(css, /\.ai-workspace-conversation/);
   assert.match(css, /#page-ai-workspace\.is-active[\s\S]*?height: calc\(100dvh - var\(--topbar-height\) - 34px\)[\s\S]*?overflow: hidden/);
   assert.match(css, /\.ai-workspace-shell\s*\{[\s\S]*?display: flex;[\s\S]*?flex-direction: column/);
@@ -792,7 +1661,7 @@ test("Workspace UI includes empty, loading, error, clear, suggestions, tables, c
   assert.match(css, /\.ai-workspace-suggestions\s*\{[\s\S]*?grid-template-columns: repeat\(2/);
   assert.match(css, /@media \(max-width: 768px\)[\s\S]*?\.ai-workspace-suggestions\s*\{[\s\S]*?grid-template-columns: 1fr/);
   assert.match(css, /@media \(max-width: 768px\)/);
-  assert.match(css, /html\[data-theme="light"\] \.ai-workspace-status-icon/);
+
 });
 
 test("dedicated Workspace limiter is per authenticated user and returns 429", () => {
@@ -807,5 +1676,5 @@ test("dedicated Workspace limiter is per authenticated user and returns 429", ()
   for (let index = 0; index < 25; index += 1) limiter(req, res, () => { nextCount += 1; });
   assert.equal(nextCount, 24);
   assert.equal(statusCode, 429);
-  assert.match(res.payload.message, /AI Workspace/);
+  assert.match(res.payload.message, /AI Agent/);
 });

@@ -1,0 +1,80 @@
+#page-video-studio { min-width: 0; }
+#page-video-studio [hidden] { display: none; }
+#page-video-studio .vs-phase-note { padding: 14px 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); color: var(--muted); }
+#page-video-studio .vs-toolbar, #page-video-studio .vs-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+#page-video-studio .vs-toolbar { justify-content: space-between; margin: 20px 0 14px; }
+#page-video-studio .vs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 400px)); align-items: start; justify-content: start; gap: 18px; }
+#page-video-studio .vs-card, #page-video-studio .vs-form { padding: 22px; min-width: 0; }
+#page-video-studio .vs-grid > .vs-card { width: 100%; max-width: 400px; }
+#page-video-studio #videoStudioOriginals { grid-template-columns: minmax(0, 1fr); max-width: 1200px; }
+#page-video-studio #videoStudioOriginals > .vs-original-card { max-width: none; display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); gap: 28px; align-items: start; }
+#page-video-studio .vs-original-preview, #page-video-studio .vs-original-processing { min-width: 0; }
+#page-video-studio .vs-original-preview .vs-media-card { max-width: 420px; margin: 0; }
+#page-video-studio .vs-original-processing .vs-technical-info h5 { margin-top: 0; }
+#page-video-studio .vs-media-card { width: 100%; max-width: 400px; margin: -6px 0 18px; }
+#page-video-studio .vs-video { display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: #130e14; color: var(--muted); }
+#page-video-studio .vs-video video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+#page-video-studio .vs-video-placeholder { display: grid; place-items: center; gap: 6px; text-align: center; }
+#page-video-studio .vs-video-placeholder .material-symbols-rounded { font-size: 38px; color: var(--pink); }
+#page-video-studio .vs-view-action { display: inline-flex; align-items: center; gap: 7px; margin-top: 10px; }
+#page-video-studio .vs-view-action .material-symbols-rounded { font-size: 19px; }
+#page-video-studio .vs-card-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+#page-video-studio .vs-delete-secondary { border: 1px solid color-mix(in srgb, #ef4444 60%, var(--line)); color: #ff9090; }
+#page-video-studio .vs-delete-secondary:hover { background: color-mix(in srgb, #ef4444 10%, transparent); }
+#page-video-studio .vs-form, #videoStudioWorkspace > .vs-card { margin-bottom: 20px; }
+#page-video-studio h3, #page-video-studio h4 { margin: 0 0 14px; overflow-wrap: anywhere; }
+#page-video-studio p { line-height: 1.6; overflow-wrap: anywhere; }
+#page-video-studio .vs-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 16px; margin-bottom: 20px; }
+#page-video-studio label { display: grid; gap: 8px; font-weight: 600; }
+#page-video-studio input, #page-video-studio select { width: 100%; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--input-bg); color: var(--text); font: inherit; }
+#page-video-studio input::file-selector-button { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-right: 10px; background: var(--surface-2); color: var(--text); cursor: pointer; }
+#page-video-studio :focus-visible { outline: 2px solid var(--pink); outline-offset: 4px; }
+#page-video-studio .vs-dropzone { display: grid; justify-items: center; gap: 8px; padding: 24px 16px; border: 1px dashed var(--line); border-radius: 16px; text-align: center; background: var(--input-bg); }
+#page-video-studio .vs-dropzone p { margin: 0; }
+#page-video-studio .vs-dropzone input { max-width: 440px; }
+#page-video-studio .vs-dropzone .material-symbols-rounded { font-size: 36px; color: var(--pink); }
+#page-video-studio .vs-dropzone.is-dragging { border-color: var(--pink); background: var(--surface-2); }
+#page-video-studio .vs-metadata { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 20px 0; }
+#page-video-studio .vs-technical-info h5 { margin: 20px 0 0; font-size: 14px; }
+#page-video-studio .vs-final-highlight { margin: 22px 0; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); }
+#page-video-studio .vs-final-highlight h5 { margin: 0 0 14px; font-size: 16px; }
+#page-video-studio .vs-final-layout { display: grid; grid-template-columns: minmax(260px, 1.25fr) minmax(220px, .75fr); gap: 18px; align-items: start; }
+#page-video-studio .vs-final-player { display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: #000; }
+#page-video-studio .vs-final-player video { display: block; width: 100%; height: 100%; max-height: 560px; object-fit: contain; background: #000; }
+#page-video-studio .vs-final-metadata { margin: 12px 0 0; }
+#page-video-studio .vs-final-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
+#page-video-studio .vs-final-actions a { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+#page-video-studio .vs-linked-booking, #page-video-studio .vs-approval-status { margin: 0; }
+#page-video-studio .vs-linked-booking { color: var(--muted); }
+#page-video-studio .vs-approval-status { display: flex; align-items: center; gap: 6px; margin-top: 14px; color: var(--success, #157347); }
+#page-video-studio .vs-approval-status .material-symbols-rounded { font-size: 20px; }
+#page-video-studio .vs-final-unavailable { border-left: 3px solid var(--pink); }
+#page-video-studio dt { font-size: 12px; color: var(--muted); }
+#page-video-studio dd { margin: 5px 0 0; overflow-wrap: anywhere; }
+#page-video-studio .vs-job { margin-top: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+#page-video-studio .vs-job p { margin: 8px 0; }
+#page-video-studio progress { display: block; width: 100%; height: 10px; margin: 14px 0; border: 0; border-radius: 8px; overflow: hidden; appearance: none; background: var(--line); accent-color: var(--pink); }
+#page-video-studio progress::-webkit-progress-bar { background: var(--line); border-radius: 8px; }
+#page-video-studio progress::-webkit-progress-value { background: var(--pink); border-radius: 8px; }
+#page-video-studio progress::-moz-progress-bar { background: var(--pink); border-radius: 8px; }
+#page-video-studio .vs-error { padding: 12px; border: 1px solid var(--line); border-left: 3px solid var(--pink); border-radius: 10px; overflow-wrap: anywhere; color: var(--text); }
+#page-video-studio .vs-empty { padding: 28px; text-align: center; border: 1px dashed var(--line); border-radius: 16px; color: var(--muted); }
+#page-video-studio button:disabled, #page-video-studio input:disabled { opacity: .55; cursor: not-allowed; }
+#videoStudioViewer .vs-viewer-panel { width: min(1040px, calc(100vw - 48px)); max-width: 100%; }
+#videoStudioViewer .vs-viewer-frame { width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: #000; }
+#videoStudioViewer .vs-viewer-frame video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+@media (max-width: 1000px) {
+  #page-video-studio #videoStudioOriginals > .vs-original-card { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  #page-video-studio .vs-final-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  #page-video-studio .vs-metadata { grid-template-columns: minmax(0, 1fr); }
+  #page-video-studio .vs-card, #page-video-studio .vs-form { padding: 16px; }
+  #page-video-studio .vs-grid { grid-template-columns: minmax(0, 1fr); }
+  #page-video-studio .vs-grid > .vs-card, #page-video-studio .vs-media-card { max-width: 100%; }
+  #page-video-studio .vs-toolbar > .vs-actions { width: 100%; }
+  #page-video-studio .vs-toolbar > .vs-actions button { flex: 1; }
+  #page-video-studio .vs-final-actions > * { width: 100%; }
+  #videoStudioViewer { padding: 12px; }
+  #videoStudioViewer .vs-viewer-panel { width: 100%; padding: 16px; }
+}

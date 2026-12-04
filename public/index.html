@@ -4,27 +4,29 @@
 <script src="./js/customer/core/preload.js"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Yus Party Shop</title>
+<title>YUS Party Favors</title>
+<link rel="icon" type="image/png" href="./images/yus-logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0,0" rel="stylesheet">
 <link rel="stylesheet" href="./css/style.css">
+<link rel="stylesheet" href="./css/customer-media-gallery.css">
+  <link rel="stylesheet" href="./css/refund-chat.css">
+<link rel="stylesheet" href="./css/signup-identity.css">
 </head>
 <body>
 
 <div id="toast" class="toast-host" aria-live="polite" aria-atomic="false"></div>
 
-<!-- ====================================
-     GUEST VIEW
-==================================== -->
+
 <div id="view-guest" class="view active public-layout">
   <nav class="guest-nav lp-nav public-navbar" aria-label="Public navigation">
-    <button type="button" class="nav-logo lp-brand" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="home" data-csp-arg-1-kind="string" aria-label="Yus Party Shop home">
-      <span class="lp-brand-mark">Y</span>
+    <button type="button" class="nav-logo lp-brand" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="home" data-csp-arg-1-kind="string" aria-label="YUS Party Favors home">
+      <img class="lp-brand-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
       <span class="lp-brand-copy">
-        <strong>Yus Party Shop</strong>
+        <strong>YUS Party Favors</strong>
       </span>
     </button>
 
@@ -76,28 +78,33 @@
           Sign Up
           <span class="material-symbols-rounded">arrow_forward</span>
         </button>
+        <button type="button" class="btn btn-outline btn-sm lp-theme-toggle" data-public-theme-toggle data-csp-click="togglePublicTheme" aria-label="Switch to Dark Mode" aria-pressed="false" title="Switch to Dark Mode">
+          <span class="material-symbols-rounded" data-public-theme-icon aria-hidden="true">dark_mode</span>
+        </button>
       </div>
     </div>
   </nav>
 
-  <!-- Sections -->
+  
   <main id="guest-home" class="lp-home public-main">
     <section class="lp-hero">
       <div class="lp-container lp-hero-grid">
-        <div class="lp-hero-text lp-reveal-left">
-          <span class="lp-eyebrow">Event planning, simplified</span>
-          <h1>Plan every celebration with confidence.</h1>
-          <p class="lp-hero-copy">Browse complete packages, professional services, event rentals, and party items through one organized planning experience.</p>
+        <div class="lp-hero-left lp-reveal-left">
+          <div class="lp-hero-text">
+            <span class="lp-eyebrow">EVENT PLANNING, MADE EASY</span>
+            <h1>Your Celebration,<br>Our Passion</h1>
+            <p class="lp-hero-copy">From intimate gatherings to grand celebrations, YUS Party Favors helps you create unforgettable moments with complete packages, professional services, and high-quality party essentials.</p>
 
-          <div class="lp-hero-actions">
-            <button class="btn btn-primary js-guest-packages" type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="packages" data-csp-arg-1-kind="string">
-              Explore Packages
-              <span class="material-symbols-rounded" aria-hidden="true">arrow_forward</span>
-            </button>
-            <button class="btn btn-outline" type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="budget" data-csp-arg-1-kind="string">
-              Estimate Your Budget
-              <span class="material-symbols-rounded" aria-hidden="true">auto_awesome</span>
-            </button>
+            <div class="lp-hero-actions">
+              <button class="btn btn-primary js-guest-packages" type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="packages" data-csp-arg-1-kind="string">
+                Explore Packages
+                <span class="material-symbols-rounded" aria-hidden="true">arrow_forward</span>
+              </button>
+              <button class="btn btn-outline" type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="budget" data-csp-arg-1-kind="string">
+                Estimate Your Budget
+                <span class="material-symbols-rounded" aria-hidden="true">auto_awesome</span>
+              </button>
+            </div>
           </div>
 
           <div class="lp-trust-row" aria-label="Planning benefits">
@@ -106,42 +113,17 @@
             <span><span class="material-symbols-rounded" aria-hidden="true">receipt_long</span>Digital receipts</span>
             <span><span class="material-symbols-rounded" aria-hidden="true">auto_awesome</span>AI planning support</span>
           </div>
+
+          <div class="lp-hero-stats" aria-label="YUS Party Favors at a glance">
+            <div class="lp-stat-item"><strong>10+</strong><span>Packages</span></div>
+            <div class="lp-stat-item"><strong>8+</strong><span>Services</span></div>
+            <div class="lp-stat-item"><strong>30+</strong><span>Shop Items</span></div>
+            <div class="lp-stat-item"><strong>All-in-One</strong><span>Planning Platform</span></div>
+          </div>
         </div>
 
-        <div class="lp-planning-preview lp-reveal-right" aria-hidden="true">
-          <div class="lp-preview-toolbar">
-            <div class="lp-preview-brand"><span>Y</span><strong>Event workspace</strong></div>
-            <span class="lp-preview-status"><i></i>Planning</span>
-          </div>
-          <div class="lp-preview-layout">
-            <div class="lp-event-plan-card">
-              <div class="lp-preview-card-heading">
-                <span class="material-symbols-rounded">celebration</span>
-                <div><small>Event plan</small><strong>Build the celebration</strong></div>
-              </div>
-              <div class="lp-progress-track"><span></span></div>
-              <div class="lp-preview-checklist">
-                <span class="is-complete"><i class="material-symbols-rounded">check</i>Choose a starting point</span>
-                <span class="is-complete"><i class="material-symbols-rounded">check</i>Review event details</span>
-                <span><i class="material-symbols-rounded">more_horiz</i>Prepare for booking</span>
-              </div>
-            </div>
-            <div class="lp-availability-card">
-              <span class="material-symbols-rounded">calendar_month</span>
-              <div><small>Availability</small><strong>Review your event date</strong><p>Confirm availability before continuing.</p></div>
-            </div>
-            <div class="lp-service-checklist-card">
-              <div class="lp-preview-card-heading"><span class="material-symbols-rounded">checklist</span><strong>Planning checklist</strong></div>
-              <div class="lp-checklist-line"><span>Package or service</span><i></i></div>
-              <div class="lp-checklist-line"><span>Event rentals</span><i></i></div>
-              <div class="lp-checklist-line"><span>Party essentials</span><i></i></div>
-            </div>
-            <div class="lp-budget-preview-card">
-              <div class="lp-preview-card-heading"><span class="material-symbols-rounded">account_balance_wallet</span><strong>Budget overview</strong></div>
-              <div class="lp-budget-bars"><span></span><span></span><span></span></div>
-              <small>Organize the event plan around your target budget.</small>
-            </div>
-          </div>
+        <div class="lp-hero-visual lp-reveal-right">
+          <img src="./images/yus-event-hero-collage.png" alt="YUS Party Favors event setups" class="lp-hero-event-collage" width="1520" height="1090" fetchpriority="high" decoding="async">
         </div>
       </div>
     </section>
@@ -149,7 +131,7 @@
     <section id="lp-category-showcase" class="lp-section lp-category-showcase" aria-labelledby="lp-category-showcase-title">
       <div class="lp-container">
         <div class="lp-section-header lp-reveal">
-          <div class="lp-section-kicker">Explore Yus Party Shop</div>
+          <div class="lp-section-kicker">Explore YUS Party Favors</div>
           <h2 id="lp-category-showcase-title">Everything you need for the event</h2>
           <p>Start with a complete package, choose professional support, reserve event assets, or shop party essentials.</p>
         </div>
@@ -158,7 +140,7 @@
           <div class="lp-category-carousel-viewport">
             <div class="lp-category-carousel-track">
               <article class="lp-category-slide is-active" data-category-slide data-category-route="packages" tabindex="0" role="group" aria-roledescription="slide" aria-label="Packages, category 1 of 4. Select to explore packages." aria-hidden="false" aria-current="true">
-                <div class="lp-category-slide-image"><img src="https://images.unsplash.com/photo-1519671482749-fd09be7ccebf?auto=format&amp;fit=crop&amp;w=1400&amp;q=85" alt="Complete decorated celebration setup" width="1400" height="900" loading="lazy"></div>
+                <div class="lp-category-slide-image"><img src="./images/packages-complete-event-setup.jpg" alt="Complete decorated celebration setup" width="1448" height="1086" loading="lazy"></div>
                 <div class="lp-category-slide-content">
                   <span class="lp-slide-count">01 / 04</span>
                   <span class="lp-category-slide-icon material-symbols-rounded" aria-hidden="true">featured_seasonal_and_gifts</span>
@@ -169,7 +151,7 @@
                 </div>
               </article>
               <article class="lp-category-slide" data-category-slide data-category-route="services" tabindex="0" role="group" aria-roledescription="slide" aria-label="Services, category 2 of 4. Select to bring services to the front." aria-hidden="false" aria-current="false">
-                <div class="lp-category-slide-image"><img src="https://images.unsplash.com/photo-1555244162-803834f70033?auto=format&amp;fit=crop&amp;w=1400&amp;q=85" alt="Professional catering and event service" width="1400" height="900" loading="lazy"></div>
+                <div class="lp-category-slide-image"><img src="./images/services-catering-buffet.jpg" alt="Professional catering and event service" width="1448" height="1086" loading="lazy"></div>
                 <div class="lp-category-slide-content">
                   <span class="lp-slide-count">02 / 04</span>
                   <span class="lp-category-slide-icon material-symbols-rounded" aria-hidden="true">design_services</span>
@@ -180,7 +162,7 @@
                 </div>
               </article>
               <article class="lp-category-slide" data-category-slide data-category-route="rentals" tabindex="0" role="group" aria-roledescription="slide" aria-label="Rentals, category 3 of 4. Select to bring rentals to the front." aria-hidden="true" aria-current="false">
-                <div class="lp-category-slide-image"><img src="https://images.unsplash.com/photo-1519167758481-83f550bb49b3?auto=format&amp;fit=crop&amp;w=1400&amp;q=85" alt="Tables and chairs prepared at an event venue" width="1400" height="900" loading="lazy"></div>
+                <div class="lp-category-slide-image"><img src="./images/rentals-event-setup.jpg" alt="Tables and chairs prepared at an event venue" width="1448" height="1086" loading="lazy"></div>
                 <div class="lp-category-slide-content">
                   <span class="lp-slide-count">03 / 04</span>
                   <span class="lp-category-slide-icon material-symbols-rounded" aria-hidden="true">event_seat</span>
@@ -273,7 +255,7 @@
     <section class="lp-section lp-why-section" id="lp-about" aria-labelledby="lp-why-title">
       <div class="lp-container">
         <div class="lp-section-header lp-reveal">
-          <div class="lp-section-kicker">Why choose Yus Party Shop</div>
+          <div class="lp-section-kicker">Why choose YUS Party Favors</div>
           <h2 id="lp-why-title">One organized place for the moving parts</h2>
           <p>Browse, compare, prepare, and keep the important records connected throughout the planning process.</p>
         </div>
@@ -322,11 +304,23 @@
           <h2 id="lp-use-cases-title">Plan around the kind of event you are creating</h2>
           <p>Each celebration has different priorities. Start with the occasion, then choose the planning path that fits.</p>
         </div>
-        <div class="lp-use-case-grid">
-          <article class="lp-use-case-card lp-reveal"><img src="https://images.unsplash.com/photo-1464349153735-7db50ed83c84?auto=format&amp;fit=crop&amp;w=900&amp;q=82" alt="Colorful birthday celebration" width="900" height="700" loading="lazy"><div><span class="material-symbols-rounded" aria-hidden="true">cake</span><h3>Birthday celebrations</h3><p>Bring together food, entertainment, rentals, and party supplies.</p></div></article>
-          <article class="lp-use-case-card lp-reveal lp-delay-1"><img src="https://images.unsplash.com/photo-1519225421980-715cb0215aed?auto=format&amp;fit=crop&amp;w=900&amp;q=82" alt="Wedding celebration setup" width="900" height="700" loading="lazy"><div><span class="material-symbols-rounded" aria-hidden="true">favorite</span><h3>Weddings and debuts</h3><p>Coordinate milestone details with complete packages and professional support.</p></div></article>
-          <article class="lp-use-case-card lp-reveal lp-delay-2"><img src="https://images.unsplash.com/photo-1505373877841-8d25f7d46678?auto=format&amp;fit=crop&amp;w=900&amp;q=82" alt="Conference stage prepared for a corporate event" width="900" height="700" loading="lazy"><div><span class="material-symbols-rounded" aria-hidden="true">business_center</span><h3>Corporate events</h3><p>Prepare technical, venue, program, and service requirements in one flow.</p></div></article>
-          <article class="lp-use-case-card lp-reveal"><img src="https://images.unsplash.com/photo-1503454537195-1dcabb73ffb9?auto=format&amp;fit=crop&amp;w=900&amp;q=82" alt="Children enjoying a celebration" width="900" height="700" loading="lazy"><div><span class="material-symbols-rounded" aria-hidden="true">toys</span><h3>Kids parties</h3><p>Plan playful, age-appropriate entertainment and celebration essentials.</p></div></article>
+        <div class="lp-use-case-grid lp-reveal" role="region" aria-label="Event showcase">
+          <div class="lp-use-case-track">
+            <div class="lp-use-case-sequence" role="list">
+              <article class="lp-use-case-card" role="listitem" data-event-card data-event-key="wedding"><img src="./images/event-wedding-celebration.jpg" alt="Wedding ceremony seating and floral event setup" width="2048" height="1536" loading="lazy"><div class="lp-use-case-card-info"><span class="material-symbols-rounded" aria-hidden="true">favorite</span><h3>Wedding Celebrations</h3><button class="lp-use-case-expand" type="button" aria-expanded="false" aria-label="Show full description for Wedding Celebrations"><span class="material-symbols-rounded" aria-hidden="true">expand_more</span></button><p>Elegant ceremony setups with seating, floral décor, and event styling for a memorable wedding day.</p></div></article>
+              <article class="lp-use-case-card" role="listitem" data-event-card data-event-key="kids"><img src="./images/event-kids-themed-party.jpg" alt="Colorful children's themed party setup" width="2048" height="1152" loading="lazy"><div class="lp-use-case-card-info"><span class="material-symbols-rounded" aria-hidden="true">toys</span><h3>Kids' Themed Parties</h3><button class="lp-use-case-expand" type="button" aria-expanded="false" aria-label="Show full description for Kids' Themed Parties"><span class="material-symbols-rounded" aria-hidden="true">expand_more</span></button><p>Colorful themed setups with balloons, décor, and party details designed for children's celebrations.</p></div></article>
+              <article class="lp-use-case-card" role="listitem" data-event-card data-event-key="corporate"><img src="./images/event-corporate-large-event.jpg" alt="Large-scale event venue and stage setup" width="2048" height="1542" loading="lazy"><div class="lp-use-case-card-info"><span class="material-symbols-rounded" aria-hidden="true">business_center</span><h3>Corporate &amp; Large Events</h3><button class="lp-use-case-expand" type="button" aria-expanded="false" aria-label="Show full description for Corporate and Large Events"><span class="material-symbols-rounded" aria-hidden="true">expand_more</span></button><p>Organized setups for corporate, school, community, and large-scale gatherings.</p></div></article>
+              <article class="lp-use-case-card" role="listitem" data-event-card data-event-key="debut"><img src="./images/event-debut-18th-birthday.jpg" alt="18th birthday debut entrance and dining setup" width="2048" height="1542" loading="lazy"><div class="lp-use-case-card-info"><span class="material-symbols-rounded" aria-hidden="true">auto_awesome</span><h3>Debuts &amp; 18th Birthdays</h3><button class="lp-use-case-expand" type="button" aria-expanded="false" aria-label="Show full description for Debuts and 18th Birthdays"><span class="material-symbols-rounded" aria-hidden="true">expand_more</span></button><p>Elegant debut celebrations with formal event styling, stage décor, dining setups, and memorable entrances.</p></div></article>
+              <article class="lp-use-case-card" role="listitem" data-event-card data-event-key="milestone"><img src="./images/event-milestone-birthday.jpg" alt="Milestone birthday backdrop and event styling" width="2048" height="1542" loading="lazy"><div class="lp-use-case-card-info"><span class="material-symbols-rounded" aria-hidden="true">cake</span><h3>Milestone Birthdays</h3><button class="lp-use-case-expand" type="button" aria-expanded="false" aria-label="Show full description for Milestone Birthdays"><span class="material-symbols-rounded" aria-hidden="true">expand_more</span></button><p>Celebrate milestone years with personalized backdrops, décor, seating, and statement party setups.</p></div></article>
+            </div>
+            <div class="lp-use-case-sequence" aria-hidden="true">
+              <article class="lp-use-case-card" data-event-card data-event-key="wedding"><img src="./images/event-wedding-celebration.jpg" alt="" width="2048" height="1536" loading="lazy"><div class="lp-use-case-card-info"><span class="material-symbols-rounded" aria-hidden="true">favorite</span><h3>Wedding Celebrations</h3><button class="lp-use-case-expand" type="button" tabindex="-1" aria-expanded="false" aria-label="Show full description for Wedding Celebrations"><span class="material-symbols-rounded" aria-hidden="true">expand_more</span></button><p>Elegant ceremony setups with seating, floral décor, and event styling for a memorable wedding day.</p></div></article>
+              <article class="lp-use-case-card" data-event-card data-event-key="kids"><img src="./images/event-kids-themed-party.jpg" alt="" width="2048" height="1152" loading="lazy"><div class="lp-use-case-card-info"><span class="material-symbols-rounded" aria-hidden="true">toys</span><h3>Kids' Themed Parties</h3><button class="lp-use-case-expand" type="button" tabindex="-1" aria-expanded="false" aria-label="Show full description for Kids' Themed Parties"><span class="material-symbols-rounded" aria-hidden="true">expand_more</span></button><p>Colorful themed setups with balloons, décor, and party details designed for children's celebrations.</p></div></article>
+              <article class="lp-use-case-card" data-event-card data-event-key="corporate"><img src="./images/event-corporate-large-event.jpg" alt="" width="2048" height="1542" loading="lazy"><div class="lp-use-case-card-info"><span class="material-symbols-rounded" aria-hidden="true">business_center</span><h3>Corporate &amp; Large Events</h3><button class="lp-use-case-expand" type="button" tabindex="-1" aria-expanded="false" aria-label="Show full description for Corporate and Large Events"><span class="material-symbols-rounded" aria-hidden="true">expand_more</span></button><p>Organized setups for corporate, school, community, and large-scale gatherings.</p></div></article>
+              <article class="lp-use-case-card" data-event-card data-event-key="debut"><img src="./images/event-debut-18th-birthday.jpg" alt="" width="2048" height="1542" loading="lazy"><div class="lp-use-case-card-info"><span class="material-symbols-rounded" aria-hidden="true">auto_awesome</span><h3>Debuts &amp; 18th Birthdays</h3><button class="lp-use-case-expand" type="button" tabindex="-1" aria-expanded="false" aria-label="Show full description for Debuts and 18th Birthdays"><span class="material-symbols-rounded" aria-hidden="true">expand_more</span></button><p>Elegant debut celebrations with formal event styling, stage décor, dining setups, and memorable entrances.</p></div></article>
+              <article class="lp-use-case-card" data-event-card data-event-key="milestone"><img src="./images/event-milestone-birthday.jpg" alt="" width="2048" height="1542" loading="lazy"><div class="lp-use-case-card-info"><span class="material-symbols-rounded" aria-hidden="true">cake</span><h3>Milestone Birthdays</h3><button class="lp-use-case-expand" type="button" tabindex="-1" aria-expanded="false" aria-label="Show full description for Milestone Birthdays"><span class="material-symbols-rounded" aria-hidden="true">expand_more</span></button><p>Celebrate milestone years with personalized backdrops, décor, seating, and statement party setups.</p></div></article>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -343,7 +337,7 @@
     <footer class="lp-contact-section" id="lp-contact">
       <div class="lp-container">
         <div class="lp-footer-grid">
-          <div class="lp-footer-brand"><span class="lp-footer-mark">Y</span><div><h3>Yus Party Shop</h3><p>An organized online planning experience for event packages, professional services, rentals, party items, and budget guidance.</p></div></div>
+          <div class="lp-footer-brand"><img class="footer-brand-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500"><div><h3>YUS Party Favors</h3><p>An organized online planning experience for event packages, professional services, rentals, party items, and budget guidance.</p></div></div>
           <div class="lp-footer-col"><strong>Explore</strong><button type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="packages" data-csp-arg-1-kind="string">Packages</button><button type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="services" data-csp-arg-1-kind="string">Services</button><button type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="rentals" data-csp-arg-1-kind="string">Rentals</button><button type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="products" data-csp-arg-1-kind="string">Shop Items</button><button type="button" data-csp-click="showSection" data-csp-arg-0="guest" data-csp-arg-0-kind="string" data-csp-arg-1="budget" data-csp-arg-1-kind="string">AI Helper</button></div>
           <div class="lp-footer-col"><strong>Company</strong><button type="button" data-csp-click="scrollElement" data-csp-arg-0="lp-about" data-csp-arg-0-kind="string">About</button></div>
           <div class="lp-footer-col"><strong>Account</strong><button type="button" data-csp-click="switchView" data-csp-arg-0="auth" data-csp-arg-0-kind="string" data-csp-arg-1="login" data-csp-arg-1-kind="string">Log In</button><button type="button" data-csp-click="switchView" data-csp-arg-0="auth" data-csp-arg-0-kind="string" data-csp-arg-1="signup" data-csp-arg-1-kind="string">Sign Up</button></div>
@@ -704,7 +698,7 @@
   </div>
 </div>
 </div>
-<!-- Booking Selection Panel -->
+
 <div class="overlay" id="cart-overlay" data-csp-click="toggleCart"></div>
 <div class="cart-sidebar" id="cart-sidebar" role="dialog" aria-modal="true" aria-labelledby="cart-title-label" aria-hidden="true" tabindex="-1">
   <div class="cart-header">
@@ -773,9 +767,7 @@
   <button type="button" class="service-image-viewer-nav service-image-viewer-nav--next js-service-image-viewer-next" aria-label="Next image"><span class="material-symbols-rounded">chevron_right</span></button>
 </div>
 
-<!-- ====================================
-     AUTH VIEW
-==================================== -->
+
 <div id="view-auth" class="view auth-layout">
   <div class="auth-shell">
     <button type="button" class="auth-back" data-csp-click="goBackToHome">
@@ -783,25 +775,19 @@
       Back to Home
     </button>
 
-    <div class="auth-showcase" aria-hidden="true">
-      <div class="auth-showcase-card">
-        <span class="auth-showcase-kicker">YUS PARTY SHOP</span>
-        <h1>Plan your celebration with packages, services, and AI help.</h1>
-        <p>Save bookings, payment records, receipts, QR records, and custom package recommendations in one account.</p>
-        <div class="auth-showcase-tags">
-          <span><span class="material-symbols-rounded">calendar_month</span> Booking</span>
-          <span><span class="material-symbols-rounded">payments</span> Payment</span>
-          <span><span class="material-symbols-rounded">receipt_long</span> Receipt</span>
-        </div>
-      </div>
-    </div>
-
     <div class="auth-panel">
-      <div id="auth-login" class="auth-box">
+      <div id="auth-login" class="auth-box auth-box--split auth-box--login">
+        <aside class="auth-story-panel auth-celebration-panel" aria-label="Celebrate with YUS Party Favors">
+          <div class="auth-promo-brand"><img src="./images/yus-logo.png" alt="YUS Party Favors" width="80" height="80"><span>Your celebration, our passion</span></div>
+          <div class="auth-promo-message"><h1 id="auth-promo-title">Make every celebration memorable.</h1><p id="auth-promo-copy">Bring your ideas together with packages, services, and party essentials in one place.</p></div>
+          <div class="auth-promo-footer"><span>Plan a little. Celebrate a lot.</span><button type="button" id="auth-promo-pause" class="auth-promo-motion-control" aria-pressed="false">Pause promotional messages</button></div>
+        </aside>
+
+        <div class="auth-form-card">
         <div class="auth-logo">
-          <span class="auth-logo-mark">Y</span>
+          <img class="auth-brand-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
           <div>
-            <div class="logo-text">Yus Party Shop</div>
+            <div class="logo-text">YUS Party Favors</div>
             <p>Your celebration, our passion</p>
           </div>
         </div>
@@ -852,20 +838,86 @@
         <div class="auth-switch">
           Don&apos;t have an account? <button type="button" data-csp-click="showAuthSection" data-csp-arg-0="signup" data-csp-arg-0-kind="string">Sign Up</button>
         </div>
+        </div>
       </div>
 
-      <div id="auth-signup" class="auth-box" hidden>
-        <div class="auth-logo">
-          <span class="auth-logo-mark">Y</span>
+      <div id="auth-signup" class="auth-box auth-box--split auth-box--signup" hidden>
+        <aside class="auth-story-panel auth-story-panel--signup" aria-label="YUS Party Favors account benefits">
           <div>
-            <div class="logo-text">Yus Party Shop</div>
-            <p>Create an account to book directly.</p>
+            <img class="auth-story-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
+            <span class="auth-story-kicker">START PLANNING WITH YUS</span>
+            <h1>Join YUS Party Favors</h1>
+            <p>Create an account and start planning your celebration with ease.</p>
+          </div>
+
+          <div class="auth-onboarding-benefits">
+            <article>
+              <span class="material-symbols-rounded" aria-hidden="true">event_available</span>
+              <div><strong>Manage bookings</strong><p>Keep your event schedules and bookings organized.</p></div>
+            </article>
+            <article>
+              <span class="material-symbols-rounded" aria-hidden="true">receipt_long</span>
+              <div><strong>Track payments &amp; receipts</strong><p>Access payment records and digital receipts in one place.</p></div>
+            </article>
+            <article>
+              <span class="material-symbols-rounded" aria-hidden="true">event_note</span>
+              <div><strong>Save your event plans</strong><p>Keep your planning details organized for future access.</p></div>
+            </article>
+          </div>
+
+          <section class="auth-onboarding-steps" aria-label="How it works">
+            <div><strong>How it works</strong><p>Simple, secure, and designed to make planning easier.</p></div>
+            <ol>
+              <li><span>1</span>Create your account</li>
+              <li><span>2</span>Verify your email</li>
+              <li><span>3</span>Start planning your celebration</li>
+            </ol>
+          </section>
+
+          <section class="auth-signup-accent" aria-labelledby="auth-signup-accent-title">
+            <div class="auth-signup-accent__content">
+              <div class="auth-signup-accent__copy">
+                <span class="material-symbols-rounded" aria-hidden="true">celebration</span>
+                <div>
+                  <strong id="auth-signup-accent-title">Make event planning easier with YUS</strong>
+                  <p>Create an account to organize your celebration more easily using guided planning tools, helpful booking support, and AI-assisted recommendations for packages, services, rentals, and party essentials.</p>
+                </div>
+              </div>
+              <div class="auth-signup-accent__chips" aria-label="Smart planning, AI support, and easy booking">
+                <span><i class="material-symbols-rounded" aria-hidden="true">lightbulb</i>Smart planning</span>
+                <span><i class="material-symbols-rounded" aria-hidden="true">auto_awesome</i>AI support</span>
+                <span><i class="material-symbols-rounded" aria-hidden="true">event_available</i>Easy booking</span>
+              </div>
+            </div>
+            <div class="auth-signup-accent__visual" aria-hidden="true">
+              <span class="auth-signup-accent__orbit"></span>
+              <span class="material-symbols-rounded auth-signup-accent__visual-icon auth-signup-accent__visual-icon--calendar">calendar_month</span>
+              <span class="material-symbols-rounded auth-signup-accent__visual-icon auth-signup-accent__visual-icon--checklist">checklist</span>
+              <span class="material-symbols-rounded auth-signup-accent__visual-icon auth-signup-accent__visual-icon--ai">auto_awesome</span>
+              <span class="material-symbols-rounded auth-signup-accent__visual-icon auth-signup-accent__visual-icon--gift">featured_seasonal_and_gifts</span>
+            </div>
+          </section>
+        </aside>
+
+        <div class="auth-form-card">
+        <div class="auth-logo">
+          <img class="auth-brand-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
+          <div>
+            <div class="logo-text">YUS Party Favors</div>
+            <p>Your celebration, our passion</p>
           </div>
         </div>
 
         <h2 class="auth-title">Create an account</h2>
-        <p class="auth-subtitle">Save your bookings, receipts, and AI recommendations.</p>
+        <p class="auth-subtitle">Plan, book, and manage your celebrations in one place.</p>
 
+        <p id="signup-step-label" class="form-label" aria-live="polite">Step 1 of 3: Account information</p>
+        <ol class="signup-step-progress" aria-hidden="true">
+          <li><span>1</span>Account</li>
+          <li><span>2</span>Email</li>
+          <li><span>3</span>Identity</li>
+        </ol>
+        <div id="signup-account-step">
         <div class="form-group icon-field">
           <label class="form-label is-required" for="su-name">Full Name</label>
           <small id="su-name-feedback" class="form-label signup-field-feedback" aria-live="polite"></small>
@@ -921,16 +973,70 @@
         </div>
 
         <div id="signup-form-status" class="form-label signup-form-status" role="status" aria-live="polite"></div>
-        <button type="button" class="btn btn-primary w-full auth-submit-btn" id="signup-btn" data-csp-click="doSignup" disabled>Create Account</button>
+        <button type="button" class="btn btn-primary w-full auth-submit-btn" id="signup-btn" data-csp-click="doSignup" disabled>Continue to Email Verification</button>
+        </div>
+
+        <div id="signup-email-step" hidden>
+          <p class="auth-subtitle">Enter the six-digit code sent to your email. It expires in 10 minutes.</p>
+          <div class="form-group">
+            <label class="form-label" for="signup-email-code">Email verification code</label>
+            <input id="signup-email-code" class="form-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}">
+          </div>
+          <button id="signup-verify-email" class="btn btn-primary w-full" type="button">Verify Email</button>
+          <button id="signup-resend-email" class="btn btn-outline w-full" type="button">Resend Code</button>
+        </div>
+
+        <div id="signup-identity-step" hidden>
+          <h3>Identity Verification</h3>
+          <p class="signup-identity-intro">Verify your identity to complete your PartyShop account.</p>
+          <label class="signup-consent" for="signup-identity-consent">
+            <input id="signup-identity-consent" type="checkbox" autocomplete="off">
+            <span>I consent to PartyShop temporarily processing my government ID image and camera-captured selfie for Identity Verification during account registration.</span>
+          </label>
+          <section class="signup-identity-section" aria-labelledby="signup-id-heading">
+            <h4 id="signup-id-heading">Government ID</h4>
+            <p id="signup-id-help" class="signup-privacy">Upload a clear JPEG or PNG image of your government ID. Make sure the main portrait is visible and unobstructed. Maximum 5 MB and 16 megapixels.</p>
+            <div id="signup-id-upload-card" class="signup-id-upload-card">
+              <span class="material-symbols-rounded signup-upload-icon" aria-hidden="true">upload_file</span>
+              <div class="signup-upload-description">
+                <label id="signup-id-upload-title" for="signup-government-id">Upload Government ID</label>
+                <span id="signup-id-filename">JPEG or PNG · Maximum 5 MB</span>
+              </div>
+              <input id="signup-government-id" class="signup-file-input" type="file" accept="image/jpeg,image/png" aria-describedby="signup-id-help signup-id-filename" disabled>
+              <button id="signup-choose-id" class="btn btn-outline" type="button" aria-controls="signup-government-id" disabled>Choose ID Image</button>
+            </div>
+            <div id="signup-id-preview-card" class="signup-id-preview-card" hidden>
+              <img id="signup-id-preview" class="signup-photo-preview" alt="Selected government ID preview" hidden>
+            </div>
+          </section>
+          <section class="signup-identity-section" aria-labelledby="signup-selfie-heading">
+            <h4 id="signup-selfie-heading">Selfie</h4>
+            <p class="signup-privacy">Face the camera in good lighting and make sure only you are in the frame.</p>
+            <video id="signup-camera" class="signup-photo-preview" autoplay playsinline muted hidden></video>
+            <img id="signup-selfie-preview" class="signup-photo-preview" alt="Captured selfie preview" hidden>
+            <div class="signup-camera-actions">
+              <button id="signup-open-camera" class="btn btn-outline" type="button" disabled>Open Camera</button>
+              <button id="signup-capture-selfie" class="btn btn-outline" type="button" disabled hidden>Capture Selfie</button>
+              <button id="signup-retake-selfie" class="btn btn-outline" type="button" hidden>Retake Selfie</button>
+            </div>
+          </section>
+          <button id="signup-verify-identity" class="btn btn-primary w-full" type="button" disabled>Verify Identity &amp; Create Account</button>
+        </div>
+        <div id="signup-verification-status" class="signup-verification-message" role="status" aria-live="polite" aria-atomic="true" hidden>
+          <span id="signup-verification-status-icon" class="material-symbols-rounded" aria-hidden="true">info</span>
+          <span id="signup-verification-status-text"></span>
+        </div>
+        <button id="signup-start-over" class="btn btn-outline w-full" type="button" hidden>Start Over</button>
 
         <div class="auth-switch">
           Already have an account? <button type="button" data-csp-click="showAuthSection" data-csp-arg-0="login" data-csp-arg-0-kind="string">Log In</button>
+        </div>
         </div>
       </div>
 
       <div id="auth-forgot" class="auth-box" hidden>
         <div class="auth-logo">
-          <span class="auth-logo-mark">Y</span>
+          <img class="auth-brand-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
           <div>
             <div class="logo-text">Password Help</div>
             <p>Request a reset link for your account.</p>
@@ -958,7 +1064,7 @@
 
       <div id="auth-reset" class="auth-box" hidden>
         <div class="auth-logo">
-          <span class="auth-logo-mark">Y</span>
+          <img class="auth-brand-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
           <div>
             <div class="logo-text">Reset Password</div>
             <p>Enter the token and new password.</p>
@@ -1019,18 +1125,16 @@
   </div>
 </div>
 
-<!-- ====================================
-     CUSTOMER VIEW
-==================================== -->
+
 <div id="view-customer" class="view">
 
-  <!-- -- Topbar -- -->
+  
   <header class="app-header customer-topbar">
     <button type="button" class="customer-menu-toggle" data-csp-click="toggleCustomerSidebar" aria-label="Open navigation" aria-controls="customer-sidebar" aria-expanded="false">
       <span class="material-symbols-rounded">menu</span>
     </button>
     <button type="button" class="header-logo customer-topbar-logo" data-csp-click="custNav" data-csp-arg-0="dashboard" data-csp-arg-0-kind="string" aria-label="Go to dashboard">
-      <span class="material-symbols-rounded">celebration</span>
+      <img class="customer-brand-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
       <span>Customer Portal</span>
     </button>
     <div class="customer-topbar-context">
@@ -1039,7 +1143,7 @@
     </div>
     <div class="header-right">
 
-      <!-- Messages -->
+      
       <div class="header-pop-wrap">
         <button type="button" class="icon-btn" data-csp-click="toggleMessageDrop" data-csp-arg-0="c" data-csp-arg-0-kind="string" aria-label="Messages" aria-haspopup="true" aria-expanded="false" aria-controls="message-c">
           <span class="material-symbols-rounded">forum</span>
@@ -1048,13 +1152,13 @@
         <div class="message-dropdown" id="message-c"></div>
       </div>
 
-      <!-- Cart -->
+      
       <button class="icon-btn cart-btn" type="button" data-csp-click="toggleCart" aria-label="Open cart" aria-controls="cart-sidebar" aria-expanded="false">
         <span class="material-symbols-rounded">shopping_cart</span>
         <span class="cart-badge" id="cart-badge-c"></span>
       </button>
 
-      <!-- Notifications -->
+      
       <div class="header-pop-wrap">
         <button type="button" class="icon-btn" data-csp-click="toggleNotif" data-csp-arg-0="c" data-csp-arg-0-kind="string" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" aria-controls="notif-c">
           <span class="material-symbols-rounded">notifications</span>
@@ -1062,7 +1166,7 @@
         </button>
         <div class="notif-dropdown" id="notif-c"></div>
       </div>
-<!-- Profile -->
+
       <div class="header-pop-wrap">
         <button type="button" class="profile-btn" data-csp-click="toggleProfileDrop" data-csp-arg-0="c" data-csp-arg-0-kind="string" aria-label="Open profile menu" aria-haspopup="true" aria-expanded="false" aria-controls="profile-drop-c">
           <div class="avatar js-customer-initial">C</div>
@@ -1089,6 +1193,10 @@
               <span class="material-symbols-rounded">manage_accounts</span>
               Account Settings
             </button>
+            <button type="button" class="profile-dropdown-item" id="customer-take-tour">
+              <span class="material-symbols-rounded">explore</span>
+              Take a Tour
+            </button>
             <label class="profile-dropdown-item customer-profile-theme-menu-toggle" for="customer-profile-dark-mode-toggle">
               <span class="material-symbols-rounded">dark_mode</span>
               <span>Dark Mode</span>
@@ -1109,14 +1217,14 @@
     </div>
   </header>
 
-  <!-- -- Layout -- -->
+  
   <div class="customer-layout">
 
-    <!-- Sidebar -->
+    
     <aside class="customer-sidebar customer-inner-scroll" id="customer-sidebar" aria-label="Customer navigation">
       <button type="button" class="customer-sidebar-brand" data-csp-click="custNav" data-csp-arg-0="dashboard" data-csp-arg-0-kind="string">
-        <span class="material-symbols-rounded">celebration</span>
-        <span>Yus Party Shop</span>
+        <img class="customer-brand-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
+        <span>YUS Party Favors</span>
       </button>
 
       <div class="customer-sidebar-section-label">Main</div>
@@ -1126,15 +1234,15 @@
           <span class="material-symbols-rounded">home</span>
           Dashboard
         </button>
-        <button type="button" class="customer-side-link" id="cnav-packages" data-csp-click="custNav" data-csp-arg-0="packages" data-csp-arg-0-kind="string">
+        <button type="button" class="customer-side-link" id="cnav-packages" data-tour="packages" data-csp-click="custNav" data-csp-arg-0="packages" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">redeem</span>
           Packages
         </button>
-        <button type="button" class="customer-side-link" id="cnav-services" data-csp-click="custNav" data-csp-arg-0="services" data-csp-arg-0-kind="string">
+        <button type="button" class="customer-side-link" id="cnav-services" data-tour="services" data-csp-click="custNav" data-csp-arg-0="services" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">design_services</span>
           Services
         </button>
-        <button type="button" class="customer-side-link" id="cnav-rentals" data-csp-click="custNav" data-csp-arg-0="rentals" data-csp-arg-0-kind="string">
+        <button type="button" class="customer-side-link" id="cnav-rentals" data-tour="rentals-shop" data-csp-click="custNav" data-csp-arg-0="rentals" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">event_seat</span>
           Rentals
         </button>
@@ -1148,7 +1256,7 @@
       <div class="customer-sidebar-section-label">My Records</div>
 
       <nav class="customer-sidebar-nav">
-        <button type="button" class="customer-side-link" id="cnav-bookings" data-csp-click="custNav" data-csp-arg-0="bookings" data-csp-arg-0-kind="string">
+        <button type="button" class="customer-side-link" id="cnav-bookings" data-tour="bookings-orders" data-csp-click="custNav" data-csp-arg-0="bookings" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">event_note</span>
           My Bookings
         </button>
@@ -1156,9 +1264,13 @@
           <span class="material-symbols-rounded">receipt_long</span>
           My Orders
         </button>
-        <button type="button" class="customer-side-link" id="cnav-requests" data-csp-click="custNav" data-csp-arg-0="requests" data-csp-arg-0-kind="string">
+        <button type="button" class="customer-side-link" id="cnav-requests" data-tour="requests-media" data-csp-click="custNav" data-csp-arg-0="requests" data-csp-arg-0-kind="string">
           <span class="material-symbols-rounded">forum</span>
           My Custom Requests
+        </button>
+        <button type="button" class="customer-side-link" id="cnav-media" data-csp-click="custNav" data-csp-arg-0="media" data-csp-arg-0-kind="string">
+          <span class="material-symbols-rounded">photo_library</span>
+          My Media
         </button>
       </nav>
 
@@ -1188,17 +1300,62 @@
     </aside>
     <button type="button" class="customer-sidebar-backdrop" data-csp-click="closeCustomerSidebar" aria-label="Close navigation" tabindex="-1"></button>
 
-    <!-- Main content -->
+    
     <main class="customer-main" id="customer-content"></main>
   </div>
 </div>
 
 
 
+<div class="confirm-modal customer-tour-modal" id="customer-tour-welcome" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="customer-tour-welcome-title" aria-describedby="customer-tour-welcome-description">
+  <div class="confirm-box customer-tour-modal-card" tabindex="-1">
+    <div class="confirm-icon customer-tour-modal-icon"><span class="material-symbols-rounded" aria-hidden="true">celebration</span></div>
+    <h3 id="customer-tour-welcome-title">Welcome to YUS Party Favors</h3>
+    <p id="customer-tour-welcome-description">Take a quick tour of the tools that can help you plan and manage your celebration.</p>
+    <div class="customer-tour-modal-actions">
+      <button type="button" class="btn btn-primary" id="customer-tour-start">Start Tour</button>
+      <button type="button" class="btn btn-ghost" id="customer-tour-welcome-skip">Skip for now</button>
+    </div>
+  </div>
+</div>
 
-<!-- ====================================
-     CONFIRM MODAL (reusable)
-==================================== -->
+<div class="customer-tour-layer" id="customer-tour-layer" aria-hidden="true" hidden>
+  <div class="customer-tour-shade" data-tour-shade="top"></div>
+  <div class="customer-tour-shade" data-tour-shade="left"></div>
+  <div class="customer-tour-shade" data-tour-shade="right"></div>
+  <div class="customer-tour-shade" data-tour-shade="bottom"></div>
+  <div class="customer-tour-focus-ring" id="customer-tour-focus-ring" aria-hidden="true"></div>
+  <div class="customer-tour-target-blocker" id="customer-tour-target-blocker" aria-hidden="true"></div>
+  <section class="customer-tour-tooltip" id="customer-tour-tooltip" role="dialog" aria-modal="true" aria-labelledby="customer-tour-tooltip-title" aria-describedby="customer-tour-tooltip-description" tabindex="-1">
+    <span class="customer-tour-kicker">Dashboard tour</span>
+    <div class="customer-tour-copy" aria-live="polite">
+      <h2 id="customer-tour-tooltip-title"></h2>
+      <p id="customer-tour-tooltip-description"></p>
+    </div>
+    <div class="customer-tour-controls">
+      <button type="button" class="btn btn-ghost btn-sm" id="customer-tour-back">Back</button>
+      <span class="customer-tour-progress" id="customer-tour-progress" aria-live="polite">1 of 9</span>
+      <button type="button" class="btn btn-primary btn-sm" id="customer-tour-next">Next</button>
+    </div>
+    <button type="button" class="customer-tour-skip" id="customer-tour-skip">Skip Tour</button>
+  </section>
+</div>
+
+<div class="confirm-modal customer-tour-modal" id="customer-tour-complete" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="customer-tour-complete-title" aria-describedby="customer-tour-complete-description">
+  <div class="confirm-box customer-tour-modal-card" tabindex="-1">
+    <div class="confirm-icon customer-tour-modal-icon"><span class="material-symbols-rounded" aria-hidden="true">task_alt</span></div>
+    <h3 id="customer-tour-complete-title">You&apos;re ready to plan your celebration</h3>
+    <p id="customer-tour-complete-description">You can now explore YUS Party Favors and use the other tools in the sidebar whenever you need them.</p>
+    <div class="customer-tour-modal-actions">
+      <button type="button" class="btn btn-primary" id="customer-tour-finish">Start Planning</button>
+    </div>
+  </div>
+</div>
+
+
+
+
+
 <div class="confirm-modal" id="confirm-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="confirm-title" aria-describedby="confirm-msg">
   <div class="confirm-box">
     <div class="confirm-icon" id="confirm-icon"><span class="material-symbols-rounded">warning</span></div>
@@ -1212,9 +1369,7 @@
   </div>
 </div>
 
-<!-- ====================================
-     PASSKEY RE-AUTHENTICATION MODAL
-==================================== -->
+
 <div
   class="confirm-modal"
   id="customer-passkey-reauth-modal"
@@ -1320,16 +1475,39 @@
 
     </form>
 
+    <div
+      id="customer-passkey-reauth-confirmed"
+      class="customer-passkey-reauth-form"
+      hidden
+    >
+      <div class="confirm-actions">
+        <button
+          type="button"
+          class="btn btn-ghost"
+          id="customer-passkey-reauth-confirmed-cancel"
+        >
+          Cancel
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-primary"
+          id="customer-passkey-reauth-continue"
+        >
+          Continue to Add Passkey
+        </button>
+      </div>
+    </div>
+
   </div>
 </div>
 
-<!-- ====================================
-     CHATBOT (Customer only)
-==================================== -->
+
 <button
   type="button"
   class="chatbot-fab"
   id="chatbot-fab"
+  data-tour="ai-chatbot"
   data-csp-click="toggleChatbot"
   title="Chat with Yus Party Assistant"
   aria-label="Open Yus Party Assistant"
@@ -1365,10 +1543,14 @@
   <div class="chat-messages customer-inner-scroll" id="chat-messages" aria-live="polite" aria-relevant="additions text"></div>
   <div class="chat-quick customer-inner-scroll" id="chat-quick"></div>
   <div class="chat-input-row">
-    <div class="chat-input-shell">
-      <input class="chat-input" id="chat-input" placeholder="Type a message..." aria-label="Message Yus Party Assistant" data-csp-keydown="sendChat" data-csp-key="Enter">
-      <button type="button" class="chat-send" data-csp-click="sendChat" aria-label="Send message"><span class="material-symbols-rounded" aria-hidden="true">send</span></button>
+    <div class="chat-input-controls">
+      <button type="button" class="chat-microphone" id="chat-microphone" data-csp-click="toggleCustomerChatRecording" aria-label="Record a message to transcribe" aria-pressed="false"><span class="material-symbols-rounded" aria-hidden="true">mic</span></button>
+      <div class="chat-input-shell">
+        <input class="chat-input" id="chat-input" placeholder="Type a message..." aria-label="Message Yus Party Assistant" data-csp-keydown="sendChat" data-csp-key="Enter">
+        <button type="button" class="chat-send" data-csp-click="sendChat" aria-label="Send message"><span class="material-symbols-rounded" aria-hidden="true">send</span></button>
+      </div>
     </div>
+    <div class="chat-recording-status" id="chat-recording-status" role="status" aria-live="polite" hidden></div>
   </div>
 </div>
 
@@ -1395,14 +1577,21 @@
 
 
 <script src="./js/shared/custom-request-helpers.js"></script>
+<script src="./js/shared/realtime-client.js"></script>
+<script src="./js/shared/business-availability.js"></script>
+<script src="./js/shared/calendar-days.js"></script>
+<script src="./js/shared/payment-policy.js"></script>
+<script src="./js/shared/voice-transcription.js"></script>
 <script src="./js/customer/core/storage.js"></script>
 <script src="./js/customer/core/ui.js"></script>
+<script src="./js/customer/core/realtime.js"></script>
 <script src="./js/customer/features/chatbot.js"></script>
 <script src="./js/customer/features/customer-ui-utils.js"></script>
 <script src="./js/customer/features/package-builder.js"></script>
 <script src="./js/customer/features/budget-estimator.js"></script>
 <script src="/vendor/simplewebauthn/index.umd.min.js"></script>
 <script src="./js/customer/features/auth.js"></script>
+<script src="./js/customer/features/signup-identity.js"></script>
 <script src="./js/customer/features/passkeys.js"></script>
 <script src="./js/customer/features/profile.js"></script>
 <script src="./js/customer/features/catalog.js"></script>
@@ -1410,13 +1599,20 @@
 <script src="./js/customer/features/checkout.js"></script>
 <script src="./js/customer/features/customer-booking-fulfillment.js"></script>
 <script src="./js/customer/features/bookings.js"></script>
+<script src="./js/customer/features/media-gallery.js"></script>
 <script src="./js/customer/features/sales-orders.js"></script>
 <script src="./js/customer/features/payments.js"></script>
+<script src="./js/shared/refund-chat.js"></script>
+  <script src="./js/customer/features/refunds.js"></script>
+<script src="./js/customer/features/payment-consent.js"></script>
+<script src="./js/customer/features/checkout-recovery.js"></script>
+<script src="./js/customer/features/login-promotion.js"></script>
 <script src="./js/customer/features/receipts.js"></script>
 <script src="./js/customer/features/navigation.js"></script>
 <script src="./js/customer/features/dashboard.js"></script>
 <script src="./js/customer/features/notifications.js"></script>
 <script src="./js/customer/app.js"></script>
+<script src="./js/customer/features/dashboard-tour.js"></script>
 <script src="./js/customer/core/actions.js"></script>
 
 </body>

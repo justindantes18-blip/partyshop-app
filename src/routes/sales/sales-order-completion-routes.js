@@ -37,6 +37,14 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  REALTIME_EVENTS
+} = require("../../services/realtime/realtime-events");
+
+const {
+  queueSalesOrderRealtimeEventAfterCommit
+} = require("../../services/realtime/sales-order-realtime");
+
 const salesOrderCompletionRoutes =
   express.Router();
 
@@ -64,6 +72,7 @@ salesOrderCompletionRoutes.post(
                 `SELECT
                    id,
                    order_code,
+                   customer_id,
                    customer_name,
                    payment_status,
                    status
@@ -123,6 +132,12 @@ salesOrderCompletionRoutes.post(
               ]
             );
 
+            queueSalesOrderRealtimeEventAfterCommit(connection, {
+              eventName: REALTIME_EVENTS.SALES_ORDER_UPDATED,
+              salesOrderId: order.id,
+              customerId: order.customer_id
+            });
+
             return {
               order,
               alreadyCompleted: false
@@ -172,6 +187,17 @@ salesOrderCompletionRoutes.post(
 
             ref_id:
               result.order.id
+          });
+
+          await createNotification({
+            user_role: "customer",
+            user_id: result.order.customer_id,
+            title:
+              `Sales order ${result.order.order_code} completed`,
+            message:
+              "Your Shop order has been completed successfully.",
+            type: "sales_order",
+            ref_id: result.order.id
           });
         } catch (notifyError) {
           logServerError(

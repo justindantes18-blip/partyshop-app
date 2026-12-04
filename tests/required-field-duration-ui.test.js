@@ -19,17 +19,21 @@ test("Budget Estimator and Custom Package Builder preserve their existing requir
   assert.match(customerApp, /label\?\.classList\.toggle\("is-required", show\)/);
 });
 
-test("service duration hints use the selected trusted service limits", () => {
+test("service duration is canonical and customer duration controls are read-only", () => {
   const catalog = read("public/js/customer/features/catalog.js");
   const checkout = read("public/js/customer/features/checkout.js");
   const builder = read("public/js/customer/features/package-builder.js");
 
   assert.match(catalog, /minimum: service\.min_coverage_hours/);
   assert.match(catalog, /maximum: service\.max_coverage_hours/);
-  assert.match(catalog, /service-duration-range/);
+  assert.match(catalog, /getCanonicalDuration/);
+  assert.match(catalog, /data-host-duration/);
+  assert.doesNotMatch(catalog, /Requested Hosting Duration/);
   assert.match(checkout, /minimum: service\.min_allowed_hours \?\? service\.min_coverage_hours/);
   assert.match(checkout, /maximum: service\.max_allowed_hours \?\? service\.max_coverage_hours/);
   assert.match(builder, /minimum: config\.min_duration, maximum: config\.max_duration/);
+  assert.match(builder, /type="hidden" data-config-duration/);
+  assert.doesNotMatch(builder, /type="number"[^>]*data-config-duration/);
   assert.doesNotMatch(builder, /max="\$\{Number\(config\.max_duration \|\| 24\)\}"/);
 });
 

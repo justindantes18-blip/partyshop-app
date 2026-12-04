@@ -1,4 +1,4 @@
-// Shared Owner, Admin, and Staff personal account presentation and actions.
+
 
 let adminAccountProfileImageRemoveRequested = false;
 let adminPasswordUpdateSubmitting = false;
@@ -8,6 +8,7 @@ let adminPasskeysLoading = false;
 let adminPasskeyRegistrationSubmitting = false;
 let adminPasskeyReauthSubmitting = false;
 let adminPasskeyReauthContinuation = null;
+let adminPasskeyReauthRequiresExplicitContinue = false;
 
 const adminPasskeyDeleteSubmitting =
   new Set();
@@ -41,20 +42,12 @@ function formatAdminPasskeyDate(value) {
     return "Never";
   }
 
-  const date =
-    new Date(value);
+  const formatted =
+    globalThis.PartyShopBusinessTime
+      ?.formatDateTime?.(value);
 
-  if (Number.isNaN(date.getTime())) {
-    return "Unavailable";
-  }
-
-  return date.toLocaleString([], {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit"
-  });
+  return formatted ||
+    "Unavailable";
 }
 
 
@@ -397,7 +390,7 @@ async function saveAdminAccountProfile(event) {
     if (photo) body.append("profile_image", photo);
     if (adminAccountProfileImageRemoveRequested) body.append("remove_profile_image", "1");
 
-    const response = await fetch("/api/profile/me", {
+    const response = await apiFetch("/api/profile/me", {
       method: "PUT",
       credentials: "same-origin",
       headers: { "Accept": "application/json" },
@@ -614,8 +607,58 @@ function setAdminPasskeyAddLoading(
 }
 
 
+function setAdminPasskeyReauthStep(
+  identityConfirmed = false,
+  message = ""
+) {
+  const title =
+    $("#adminPasskeyReauthTitle");
+  const description =
+    $("#adminPasskeyReauthDescription");
+  const form =
+    $("#adminPasskeyReauthForm");
+  const confirmed =
+    $("#adminPasskeyReauthConfirmed");
+  const continueButton =
+    $("#adminPasskeyReauthContinue");
+
+  if (title) {
+    title.textContent = identityConfirmed
+      ? "Identity Confirmed"
+      : "Confirm Your Identity";
+  }
+
+  if (description) {
+    description.textContent = identityConfirmed
+      ? "Your identity has been confirmed. Continue to add a Passkey to this device. Use Face ID, Touch ID, or your device passcode when prompted."
+      : (
+          message ||
+          "Enter your current password before changing Passkeys."
+        );
+  }
+
+  if (form) {
+    form.hidden = identityConfirmed;
+  }
+
+  if (confirmed) {
+    confirmed.hidden = !identityConfirmed;
+  }
+
+  if (continueButton) {
+    continueButton.disabled = false;
+    continueButton.textContent =
+      "Continue to Add Passkey";
+  }
+}
+
+
 function openAdminPasskeyReauth(
-  continuation
+  continuation,
+  {
+    requireExplicitContinue = false,
+    message = ""
+  } = {}
 ) {
   const modal =
     $("#adminPasskeyReauthModal");
@@ -627,14 +670,22 @@ function openAdminPasskeyReauth(
     $("#adminPasskeyReauthError");
 
   if (
-    !modal ||
-    typeof continuation !== "function"
+    !modal
   ) {
     return;
   }
 
   adminPasskeyReauthContinuation =
-    continuation;
+    typeof continuation === "function"
+      ? continuation
+      : null;
+  adminPasskeyReauthRequiresExplicitContinue =
+    Boolean(requireExplicitContinue);
+
+  setAdminPasskeyReauthStep(
+    false,
+    message
+  );
 
   if (passwordInput) {
     passwordInput.value = "";
@@ -704,6 +755,10 @@ function closeAdminPasskeyReauth(
 
   adminPasskeyReauthContinuation =
     null;
+  adminPasskeyReauthRequiresExplicitContinue =
+    false;
+
+  setAdminPasskeyReauthStep(false);
 
   syncAdminModalScrollLock();
 }
@@ -780,7 +835,7 @@ async function submitAdminPasskeyReauth(
 
   try {
     const response =
-      await fetch(
+      await apiFetch(
         API.passkeyManagementReauth,
         {
           method: "POST",
@@ -837,15 +892,24 @@ async function submitAdminPasskeyReauth(
       return;
     }
 
+    if (passwordInput) {
+      passwordInput.value = "";
+    }
+
+    if (
+      adminPasskeyReauthRequiresExplicitContinue
+    ) {
+      setAdminPasskeyReauthStep(true);
+      return;
+    }
+
     const continuation =
       adminPasskeyReauthContinuation;
 
     adminPasskeyReauthContinuation =
       null;
 
-    closeAdminPasskeyReauth(
-      true
-    );
+    closeAdminPasskeyReauth(true);
 
     if (
       typeof continuation ===
@@ -887,27 +951,50 @@ async function submitAdminPasskeyReauth(
 }
 
 
-async function addAdminPasskey(
-  identityConfirmed = false
+function adminPasskeyRegistrationErrorMessage(
+  error
 ) {
+  const name = String(error?.name || "");
+
+  if (name === "NotAllowedError") {
+    return "Passkey setup was cancelled or could not start. Please try again.";
+  }
+
+  if (name === "InvalidStateError") {
+    return "A Passkey for this account may already exist on this device.";
+  }
+
+  if (name === "NotSupportedError") {
+    return "Passkeys are not supported by this browser or device.";
+  }
+
+  if (name === "SecurityError") {
+    return "Passkey setup could not verify this website. Please reopen the secure site and try again.";
+  }
+
+  return "Unable to add the Passkey right now.";
+}
+
+
+function addAdminPasskey() {
   if (
     adminPasskeyRegistrationSubmitting
   ) {
     return;
   }
 
-  /*
-   * Always ask for the account password
-   * before beginning Passkey registration.
-   */
-  if (!identityConfirmed) {
-    openAdminPasskeyReauth(
-      () =>
-        addAdminPasskey(
-          true
-        )
-    );
+  openAdminPasskeyReauth(
+    null,
+    {
+      requireExplicitContinue: true
+    }
+  );
+}
 
+async function continueAdminPasskeyRegistration() {
+  if (
+    adminPasskeyRegistrationSubmitting
+  ) {
     return;
   }
 
@@ -915,7 +1002,7 @@ async function addAdminPasskey(
     !adminPasskeyRegistrationSupported()
   ) {
     showToast(
-      "Passkeys are not available in this browser or connection.",
+      "Passkeys are not supported by this browser or device.",
       "error"
     );
 
@@ -925,13 +1012,18 @@ async function addAdminPasskey(
   adminPasskeyRegistrationSubmitting =
     true;
 
-  setAdminPasskeyAddLoading(
-    true
-  );
+  const registrationButton =
+    $("#adminPasskeyReauthContinue");
+
+  if (registrationButton) {
+    registrationButton.disabled = true;
+    registrationButton.textContent =
+      "Preparing...";
+  }
 
   try {
     const optionsResponse =
-      await fetch(
+      await apiFetch(
         API.passkeyRegisterOptions,
         {
           method: "POST",
@@ -957,8 +1049,29 @@ async function addAdminPasskey(
         .catch(() => ({}));
 
     if (!optionsResponse.ok) {
+      if (
+        optionsResponse.status === 428 &&
+        optionsJSON.code ===
+          "PASSKEY_REAUTH_REQUIRED"
+      ) {
+        openAdminPasskeyReauth(
+          null,
+          {
+            requireExplicitContinue: true,
+            message:
+              "Confirm your identity again before adding a Passkey."
+          }
+        );
+
+        return;
+      }
+
+      if (optionsResponse.status === 401) {
+        handleAdminSessionExpired();
+        return;
+      }
+
       throw new Error(
-        optionsJSON.message ||
         "Unable to start Passkey registration."
       );
     }
@@ -971,7 +1084,7 @@ async function addAdminPasskey(
         });
 
     const verifyResponse =
-      await fetch(
+      await apiFetch(
         API.passkeyRegisterVerify,
         {
           method: "POST",
@@ -1005,8 +1118,9 @@ async function addAdminPasskey(
 
     if (!verifyResponse.ok) {
       throw new Error(
-        data.message ||
-        "Passkey registration could not be verified."
+        verifyResponse.status === 409
+          ? "A Passkey for this account may already exist on this device."
+          : "Passkey setup could not be verified. Please try again."
       );
     }
 
@@ -1015,29 +1129,36 @@ async function addAdminPasskey(
       "success"
     );
 
+    closeAdminPasskeyReauth();
+
     await loadAdminPasskeys();
 
   } catch (error) {
     console.warn(
       "Management Passkey registration failed:",
-      error
+      {
+        name: String(error?.name || "Error"),
+        message: String(error?.message || "")
+      }
     );
 
-    if (
-      String(error?.name || "") ===
-        "NotAllowedError"
-    ) {
-      showToast(
-        "Passkey setup was cancelled.",
-        "info"
-      );
-
-      return;
-    }
+    const errorName =
+      String(error?.name || "");
 
     showToast(
-      error.message ||
-        "Unable to add the Passkey right now.",
+      [
+        "NotAllowedError",
+        "InvalidStateError",
+        "NotSupportedError",
+        "SecurityError"
+      ].includes(errorName)
+        ? adminPasskeyRegistrationErrorMessage(
+            error
+          )
+        : (
+            error.message ||
+            "Unable to add the Passkey right now."
+          ),
       "error"
     );
 
@@ -1045,9 +1166,11 @@ async function addAdminPasskey(
     adminPasskeyRegistrationSubmitting =
       false;
 
-    setAdminPasskeyAddLoading(
-      false
-    );
+    if (registrationButton) {
+      registrationButton.disabled = false;
+      registrationButton.textContent =
+        "Continue to Add Passkey";
+    }
   }
 }
 
@@ -1066,10 +1189,7 @@ async function removeAdminPasskey(
     return;
   }
 
-  /*
-   * Removing a Passkey is a sensitive action.
-   * Require the current account password first.
-   */
+
   if (!identityConfirmed) {
     openAdminPasskeyReauth(
       () =>
@@ -1109,7 +1229,7 @@ async function removeAdminPasskey(
 
   try {
     const response =
-      await fetch(
+      await apiFetch(
         `${API.passkeys}/${encodeURIComponent(id)}`,
         {
           method: "DELETE",
@@ -1127,11 +1247,7 @@ async function removeAdminPasskey(
         .json()
         .catch(() => ({}));
 
-    /*
-     * Re-auth may have expired or already
-     * been consumed. Ask for the password
-     * again instead of bypassing protection.
-     */
+
     if (
       response.status === 428 &&
       data.code ===
@@ -1177,10 +1293,7 @@ async function removeAdminPasskey(
   } finally {
     adminPasskeyDeleteSubmitting.delete(id);
 
-    /*
-     * The list may already have refreshed
-     * after a successful removal.
-     */
+
     if (
       button &&
       document.body.contains(button)
@@ -1202,6 +1315,19 @@ $("#adminPasskeyReauthForm")
   ?.addEventListener(
     "submit",
     submitAdminPasskeyReauth
+  );
+
+$("#adminPasskeyReauthContinue")
+  ?.addEventListener(
+    "click",
+    continueAdminPasskeyRegistration
+  );
+
+$("#adminPasskeyReauthConfirmedCancel")
+  ?.addEventListener(
+    "click",
+    () =>
+      closeAdminPasskeyReauth()
   );
 
 $("#adminPasskeyReauthCancel")
@@ -1281,6 +1407,6 @@ $("#adminPasskeyReauthModal")
     applyTheme(event.currentTarget.checked ? "dark" : "light");
     syncAdminAccountThemeLabel();
   });
-  renderAdminAccountPages();
+
   updateAdminAccountPasswordUx();
 }

@@ -8,6 +8,7 @@ const {
 
 const {
   cleanAdminFilter,
+  resolveAdminDateRangeFilter,
   addAdminDateFilter
 } = require("../../utils/shared/admin-transaction-filters");
 
@@ -24,10 +25,13 @@ const {
   withOperationalSourceCategory
 } = require("../../services/finance/operational-source-classification");
 
+const {
+  buildTrustedTransactionPaymentStatusSql
+} = require("../../services/finance/trusted-collection-ledger");
+
 const adminSalesRoutes = express.Router();
 
 adminSalesRoutes.get("/admin-sales", requireBackOffice, (req, res) => {
-  const dateRange = cleanAdminFilter(req.query.date_range);
   const paymentType = cleanAdminFilter(req.query.payment_type);
   const source = cleanAdminFilter(req.query.source);
   const status = cleanAdminFilter(req.query.status);
@@ -35,8 +39,17 @@ adminSalesRoutes.get("/admin-sales", requireBackOffice, (req, res) => {
 
   const whereParts = [`x.date_raw IS NOT NULL`];
   const params = [];
+  const trustedPaymentStatusSql = buildTrustedTransactionPaymentStatusSql({
+    bookingPaymentStatus: "COALESCE(linked_b.payment_status, b.payment_status)",
+    salesOrderPaymentStatus: "COALESCE(linked_so.payment_status, so.payment_status)"
+  });
 
-  addAdminDateFilter(whereParts, params, `x.date_raw`, dateRange);
+  const dateFilter = resolveAdminDateRangeFilter(req.query);
+  if (!dateFilter.valid) {
+    return res.status(400).json({ message: dateFilter.error || "Invalid transaction date filter." });
+  }
+
+  addAdminDateFilter(whereParts, params, `x.date_raw`, req.query);
 
   db.query(
     `
@@ -63,12 +76,35 @@ adminSalesRoutes.get("/admin-sales", requireBackOffice, (req, res) => {
         t.method,
         t.payment_method,
         t.status,
-        COALESCE(t.payment_status, b.payment_status, so.payment_status) AS payment_status,
-        DATE_FORMAT(t.transaction_date, '%Y-%m-%d %H:%i:%s') AS transaction_date,
-        DATE_FORMAT(t.paid_at, '%Y-%m-%d %H:%i:%s') AS paid_at,
-        DATE_FORMAT(t.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
+        ${trustedPaymentStatusSql} AS payment_status,
+        DATE_FORMAT(
+          t.transaction_date,
+          '%Y-%m-%dT%H:%i:%s.000Z'
+        ) AS transaction_date,
+
+        DATE_FORMAT(
+          t.paid_at,
+          '%Y-%m-%dT%H:%i:%s.000Z'
+        ) AS paid_at,
+
+        DATE_FORMAT(
+          t.created_at,
+          '%Y-%m-%dT%H:%i:%s.000Z'
+        ) AS created_at,
         COALESCE(t.paid_at, t.transaction_date, t.created_at) AS date_raw,
-        DATE_FORMAT(COALESCE(t.paid_at, t.transaction_date, t.created_at, NOW()), '%Y-%m-%d') AS date,
+        DATE_FORMAT(
+          CONVERT_TZ(
+            COALESCE(
+              t.paid_at,
+              t.transaction_date,
+              t.created_at,
+              NOW()
+            ),
+            '+00:00',
+            '+08:00'
+          ),
+          '%Y-%m-%d'
+        ) AS date,
         t.paymongo_checkout_id,
         t.paymongo_payment_id,
         cg.id AS checkout_group_id,
@@ -104,6 +140,14 @@ adminSalesRoutes.get("/admin-sales", requireBackOffice, (req, res) => {
         COALESCE(linked_b.payment_status, b.payment_status) AS booking_payment_status,
         COALESCE(linked_b.package_id, b.package_id) AS package_id,
         COALESCE(linked_b.customer_selections, b.customer_selections) AS booking_customer_selections,
+        (SELECT COUNT(*)
+         FROM booking_service_selections source_bss
+         WHERE source_bss.booking_id = COALESCE(linked_b.id, b.id)) AS booking_service_count,
+        (SELECT COUNT(*)
+         FROM booking_items source_bi
+         INNER JOIN inventory source_i ON source_i.id = source_bi.inventory_id
+         WHERE source_bi.booking_id = COALESCE(linked_b.id, b.id)
+           AND LOWER(COALESCE(source_i.item_type, '')) = 'for_rent') AS booking_rental_count,
         COALESCE(
           NULLIF(TRIM(p.name), ''),
           NULLIF(TRIM(linked_b.package_name), ''),

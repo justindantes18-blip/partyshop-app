@@ -62,7 +62,7 @@ router.post(
     while (ordered.length > 2) { const [oldest] = ordered.shift(); delete configurations[oldest]; }
     req.session.aiBuilderConfigurations = configurations;
     await saveCurrentSession(req);
-    return res.json({ success: true, data: { configuration_id: configurationId, configuration_version: 1, plan_id: planId, plan_version: snapshot.version, expires_at: new Date(now + AI_BUILDER_PLAN_TTL_MS).toISOString(), plan_type: planType, package_id: manifest.packageId, package_name: manifest.packageName, event_details: { event_type: snapshot.request.eventType, event_date: snapshot.request.eventDate, guest_count: snapshot.request.guestCount, catering_pax: snapshot.request.cateringPax }, trusted_total: manifest.plan.total, components: manifest.components } });
+    return res.json({ success: true, data: { configuration_id: configurationId, configuration_version: 1, plan_id: planId, plan_version: snapshot.version, expires_at: new Date(now + AI_BUILDER_PLAN_TTL_MS).toISOString(), plan_type: planType, package_id: manifest.packageId, package_name: manifest.packageName, event_details: { event_type: snapshot.request.eventType, event_date: snapshot.request.eventDate, event_end_date: snapshot.request.eventEndDate, event_start_time: snapshot.request.eventStartTime, event_end_time: snapshot.request.eventEndTime, guest_count: snapshot.request.guestCount, catering_pax: snapshot.request.cateringPax }, trusted_total: manifest.plan.total, components: manifest.components } });
   } catch (error) {
     return safeAiConfigurationError(res, error, "start AI package configuration");
   }

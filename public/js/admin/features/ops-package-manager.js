@@ -1,5 +1,5 @@
-// Operational package management
-// Classic script: consumes the shared appState and central operational helpers.
+
+
 
 const packageImageObjectUrls = new Map();
 const packageImageThumbnailTasks = new Map();

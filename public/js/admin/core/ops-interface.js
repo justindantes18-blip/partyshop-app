@@ -1,4 +1,4 @@
-// Operational DOM, toast, and modal infrastructure.
+
 
 const ADMIN_EVENT_TYPE_OPTIONS = Object.freeze([
   "Birthday",
@@ -40,7 +40,12 @@ function showToast(message, type = "info") {
   const content = document.createElement("div");
   content.className = "toast-content";
   const title = document.createElement("strong");
-  title.textContent = { success: "Success", error: "Something went wrong", warning: "Please check", info: "Notice" }[normalizedType];
+  title.textContent = {
+  success: "Success",
+  error: "Error",
+  warning: "Please check",
+  info: "Notice"
+  }[normalizedType];
   const body = document.createElement("span");
   body.className = "toast-text";
   body.textContent = text;
@@ -111,6 +116,11 @@ function openConfirmModal({ title = "Confirm Action", message = "Are you sure?",
   confirmOriginalActionText = actionText;
   $("#confirmModalTitle").textContent = title;
   $("#confirmModalMessage").textContent = message;
+  const errorBox = $("#confirmModalError");
+  if (errorBox) {
+  errorBox.textContent = "";
+  errorBox.hidden = true; }
+
   $("#confirmModalAction").textContent = actionText;
   confirmActionHandler = onConfirm;
   $("#confirmModalAction").disabled = false;
@@ -126,6 +136,13 @@ function closeConfirmModal() {
   $("#confirmModal")?.setAttribute("aria-hidden", "true");
   confirmActionHandler = null;
   confirmActionPending = false;
+  const errorBox =
+  $("#confirmModalError");
+
+  if (errorBox) {
+    errorBox.textContent = "";
+    errorBox.hidden = true;
+  }
   const actionButton = $("#confirmModalAction");
   if (actionButton) { actionButton.disabled = false; actionButton.textContent = confirmOriginalActionText; }
   const trigger = confirmTriggerElement;

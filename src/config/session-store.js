@@ -6,10 +6,6 @@ const {
   SESSION_MAX_AGE
 } = require("./session");
 
-const {
-  logServerError
-} = require("../utils/shared/logger");
-
 const MySQLStore =
   MySQLStoreFactory(session);
 
@@ -54,20 +50,18 @@ const sessionStore = new MySQLStore({
   }
 });
 
-sessionStore
-  .onReady()
+const sessionStoreReady = sessionStore.onReady();
+sessionStoreReady
   .then(() => {
     console.log(
       "MySQL session store is ready."
     );
   })
   .catch((error) => {
-    logServerError(
-      "initialize session store",
-      error
-    );
+    console.error("Session store initialization failed:", error?.code || "UNKNOWN_ERROR");
   });
 
 module.exports = {
-  sessionStore
+  sessionStore,
+  sessionStoreReady
 };

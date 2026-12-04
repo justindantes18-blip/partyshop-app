@@ -1,6 +1,38 @@
 const DIRECT_PACKAGE_BOOKING_KEY = "direct_package_booking";
 const CHECKOUT_SELECTION_SOURCE_KEY = "checkout_selection_source";
 const CHECKOUT_SELECTION_SOURCES = new Set(["direct_package", "cart", "ai_package"]);
+const PACKAGE_CUSTOMIZATION_DRAFTS_KEY = "package_customization_drafts";
+
+function getPackageCustomizationDrafts() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(PACKAGE_CUSTOMIZATION_DRAFTS_KEY) || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function packageCustomizationDraftKey(packageId, item = {}) {
+  const serviceId = positiveCartInteger(item.service_id);
+  const inventoryId = positiveCartInteger(item.inventory_id) || (!serviceId ? positiveCartInteger(item.id) : null);
+  return `package:${positiveCartInteger(packageId) || 0}:${serviceId ? `service:${serviceId}` : `inventory:${inventoryId || 0}`}`;
+}
+
+function savePackageCustomizationDraft(key, draft = {}) {
+  const drafts = getPackageCustomizationDrafts();
+  const message = String(draft.message || "").trim().slice(0, 1000);
+  const referenceName = String(draft.reference_name || "").trim().slice(0, 255);
+  if (message || referenceName) drafts[key] = { message, reference_name: referenceName };
+  else delete drafts[key];
+  sessionStorage.setItem(PACKAGE_CUSTOMIZATION_DRAFTS_KEY, JSON.stringify(drafts));
+}
+
+function clearPackageCustomizationDrafts() {
+  sessionStorage.removeItem(PACKAGE_CUSTOMIZATION_DRAFTS_KEY);
+  for (const key of customizationReferenceFiles.keys()) {
+    if (String(key).startsWith("package:")) customizationReferenceFiles.delete(key);
+  }
+}
 
 function buildPackageBookingConfig(pkg = {}) {
   return {
@@ -19,7 +51,7 @@ function buildPackageBookingConfig(pkg = {}) {
     event_types: Array.isArray(pkg.event_types) ? pkg.event_types.map(value => String(value || "").trim()).filter(Boolean) : [],
     rawItems: getPackageInventoryLines(pkg),
     rawServices: getPackageServiceLines(pkg),
-    includedItems: getPackageInventoryLines(pkg),
+    includedItems: getPackageIncludedInventoryLines(pkg),
     includedServices: getPackageServiceLines(pkg),
     availableAddons: getPackageAddonCandidates(pkg),
     selectedAddons: getSelectedCheckoutAddons().filter(addon => Number(addon.source_package_id || 0) === Number(pkg.id || pkg.package_id || 0)),
@@ -28,6 +60,10 @@ function buildPackageBookingConfig(pkg = {}) {
 }
 
 function setDirectPackageBooking(pkg = {}) {
+  const currentPackageId = positiveCartInteger(getDirectPackageBooking()?.package_id);
+  const nextPackageId = positiveCartInteger(pkg.id || pkg.package_id);
+  if (currentPackageId && currentPackageId !== nextPackageId) clearPackageCustomizationDrafts();
+  if (typeof markPendingCheckoutSelectionModified === "function") markPendingCheckoutSelectionModified();
   const config = buildPackageBookingConfig(pkg);
   sessionStorage.setItem(DIRECT_PACKAGE_BOOKING_KEY, JSON.stringify(config));
   return config;
@@ -43,7 +79,9 @@ function getDirectPackageBooking() {
 }
 
 function clearDirectPackageBooking() {
+  if (typeof markPendingCheckoutSelectionModified === "function") markPendingCheckoutSelectionModified();
   sessionStorage.removeItem(DIRECT_PACKAGE_BOOKING_KEY);
+  clearPackageCustomizationDrafts();
 }
 
 function setCheckoutSelectionSource(source) {
@@ -94,6 +132,7 @@ function activeAiCheckoutDraftHasCatering() {
 function applyTrustedAiCheckoutDraftToForm() {
   const review = getActiveAiCheckoutDraftReview();
   const date = document.getElementById("cco-date");
+  const endDate = document.getElementById("cco-end-date");
   const eventType = document.getElementById("cco-event-type");
   if (!review) {
     if (date?.dataset.aiCheckoutLocked === "1") {
@@ -103,6 +142,27 @@ function applyTrustedAiCheckoutDraftToForm() {
       date.removeAttribute("aria-readonly");
       refreshCheckoutDateControl(date);
     }
+    if (endDate?.dataset.aiCheckoutLocked === "1") {
+      endDate.readOnly = false;
+      endDate.value = "";
+      delete endDate.dataset.aiCheckoutLocked;
+      endDate.removeAttribute("aria-readonly");
+      refreshCheckoutDateControl(endDate);
+    }
+    ["cco-start-time", "cco-end-time"].forEach(prefix => {
+      const hidden = document.getElementById(prefix);
+      const trigger = document.getElementById(`${prefix}-trigger`);
+      const slot = document.getElementById(`${prefix}-slot`);
+      const custom = document.getElementById(`${prefix}-custom`);
+      if (hidden?.dataset.aiCheckoutLocked === "1") {
+        hidden.value = "";
+        delete hidden.dataset.aiCheckoutLocked;
+      }
+      if (trigger) trigger.disabled = false;
+      if (slot) slot.disabled = false;
+      if (custom) custom.disabled = false;
+      refreshCustomerTimeControl(prefix);
+    });
     if (eventType?.dataset.aiCheckoutLocked === "1") {
       eventType.disabled = false;
       eventType.value = "";
@@ -119,6 +179,25 @@ function applyTrustedAiCheckoutDraftToForm() {
     date.setAttribute("aria-readonly", "true");
     refreshCheckoutDateControl(date);
   }
+  if (endDate && /^\d{4}-\d{2}-\d{2}$/.test(String(review.event_end_date || ""))) {
+    endDate.value = String(review.event_end_date);
+    endDate.readOnly = true;
+    endDate.dataset.aiCheckoutLocked = "1";
+    endDate.setAttribute("aria-readonly", "true");
+    refreshCheckoutDateControl(endDate);
+  }
+  setCheckoutEventTimeControlValue("cco-start-time", review.event_start_time || "");
+  setCheckoutEventTimeControlValue("cco-end-time", review.event_end_time || "");
+  ["cco-start-time", "cco-end-time"].forEach(prefix => {
+    const hidden = document.getElementById(prefix);
+    const trigger = document.getElementById(`${prefix}-trigger`);
+    const slot = document.getElementById(`${prefix}-slot`);
+    const custom = document.getElementById(`${prefix}-custom`);
+    if (hidden) hidden.dataset.aiCheckoutLocked = "1";
+    if (trigger) trigger.disabled = true;
+    if (slot) slot.disabled = true;
+    if (custom) custom.disabled = true;
+  });
   const trustedEventType = String(review.event_type || "").trim();
   if (eventType && trustedEventType) {
     if (!Array.from(eventType.options).some(option => option.value === trustedEventType)) eventType.add(new Option(trustedEventType, trustedEventType));
@@ -154,6 +233,15 @@ function resolveActiveCheckoutSelection() {
       coverage_quantity: component.configuration?.coverage_quantity || null,
       billing_unit_label: component.configuration?.billing_unit_label || "",
       capacity_based: component.configuration?.capacity_based === true,
+      is_customizable: component.configuration?.customization_available === true ? 1 : 0,
+      customization_request: component.configuration?.customizationMessage || component.configuration?.referencePath
+        ? {
+            message: String(component.configuration.customizationMessage || ""),
+            reference_name: component.configuration.referencePath ? "Saved reference image" : "",
+            has_reference: Boolean(component.configuration.referencePath),
+            trusted_reference_image: component.configuration.referencePath || ""
+          }
+        : null,
       ai_checkout_draft: true,
       included: Boolean(component.included)
     }));
@@ -194,7 +282,12 @@ function getActiveCheckoutCart() {
 }
 
 function getCheckoutComposition(cart = DB.cart()) {
-  const eligibleItems = normalizeCustomerCart(cart).filter(item => isCartCountedItem(item) || item.type === "package");
+  const optionalPackageSaleItems = getSelectedCheckoutAddons().filter(item =>
+    String(item.item_type || "").toLowerCase() === "for_sale" &&
+    Number(item.package_item_id || 0) > 0
+  );
+  const eligibleItems = normalizeCustomerCart([...cart, ...optionalPackageSaleItems])
+    .filter(item => isCartCountedItem(item) || item.type === "package");
   const saleItems = [];
   const rentalItems = [];
   const serviceItems = [];
@@ -207,7 +300,7 @@ function getCheckoutComposition(cart = DB.cart()) {
       saleItems.push(item);
       return;
     }
-    if (itemType === "for_rent") rentalItems.push(item);
+    if (["for_rent", "event_addon"].includes(itemType)) rentalItems.push(item);
     if (itemType === "event_addon") eventAddonItems.push(item);
     if (itemType === "event_service" || item.type === "service") serviceItems.push(item);
     if (itemType === "for_rent" || ["event_addon", "event_service"].includes(itemType) || item.type === "service" || item.type === "package") {
@@ -215,12 +308,16 @@ function getCheckoutComposition(cart = DB.cart()) {
     }
   });
 
-  // A trusted Builder draft always has a Booking as its customer-facing
-  // transaction master, including a configuration whose operational lines
-  // happen to contain Shop Items only. The server still re-derives the draft
-  // and decides whether this identity is valid.
+
+
+
+
   const hasBookingItems = bookingItems.length > 0 || Boolean(window.aiCheckoutDraft?.id);
   const hasSaleItems = saleItems.length > 0;
+  const hasRentals = CustomerUiUtils.hasReturnableRentalInventory([
+    ...eligibleItems,
+    ...getSelectedCheckoutAddons()
+  ]);
   return {
     mode: hasBookingItems && hasSaleItems ? "combined" : hasBookingItems ? "booking" : "sale",
     bookingItems,
@@ -230,10 +327,70 @@ function getCheckoutComposition(cart = DB.cart()) {
     eventAddonItems,
     hasBookingItems,
     hasSaleItems,
-    hasRentals: rentalItems.length > 0,
+    hasRentals,
     bookingLineCount: bookingItems.length,
     saleLineCount: saleItems.length
   };
+}
+
+function getCheckoutDurationPreviewValues(
+  cart = getActiveCheckoutCart(),
+  selectedAddons = getSelectedCheckoutAddons()
+) {
+  const durations = [];
+  const visit = item => {
+    if (!item || typeof item !== "object") return;
+    const type = String(item.item_type || item.type || "").trim().toLowerCase();
+    const serviceIdentity = ["event_service", "service"].includes(type) || Number(item.service_id || 0) > 0;
+    if (serviceIdentity) {
+      const trusted = getCurrentCheckoutService(item);
+      const category = normalizeServiceCategoryName(trusted.category || item.category || "");
+      const duration = category === "Catering" ? 0 : Number(CustomerUiUtils.getCanonicalDuration({
+        minimum: trusted.min_allowed_hours ?? trusted.min_coverage_hours ?? item.min_allowed_hours ?? item.min_coverage_hours,
+        maximum: trusted.max_allowed_hours ?? trusted.max_coverage_hours ?? item.max_allowed_hours ?? item.max_coverage_hours,
+        configured: trusted.default_included_hours ?? item.default_included_hours ?? item.configuration?.duration_hours ?? item.host_selection?.duration_hours ?? item.duration_hours
+      }));
+      if (Number.isFinite(duration) && duration > 0) durations.push(duration);
+    }
+    [item.rawServices, item.includedServices]
+      .filter(Array.isArray)
+      .forEach(services => services.forEach(visit));
+  };
+  [...(Array.isArray(cart) ? cart : []), ...(Array.isArray(selectedAddons) ? selectedAddons : [])].forEach(visit);
+  if (typeof document !== "undefined") {
+    document.querySelectorAll("[data-package-service-duration]").forEach(input => {
+      const duration = Number(input.value);
+      if (Number.isFinite(duration) && duration > 0) durations.push(duration);
+    });
+  }
+  return durations;
+}
+
+function getCheckoutDurationPreviewHours(
+  cart = getActiveCheckoutCart(),
+  selectedAddons = getSelectedCheckoutAddons()
+) {
+  const durations = getCheckoutDurationPreviewValues(cart, selectedAddons);
+  return durations.length ? Math.max(...durations) : 0;
+}
+
+function checkoutIncludedDurationHelp(
+  cart = getActiveCheckoutCart(),
+  selectedAddons = getSelectedCheckoutAddons()
+) {
+  const uniqueDurations = [...new Set(
+    getCheckoutDurationPreviewValues(cart, selectedAddons)
+      .map(Number)
+      .filter(duration => Number.isFinite(duration) && duration > 0)
+  )];
+  if (uniqueDurations.length === 1) {
+    const duration = uniqueDurations[0];
+    return `This service includes up to ${duration} hour${duration === 1 ? "" : "s"}. Time beyond the included service duration will be charged at the applicable overtime rate.`;
+  }
+  if (uniqueDurations.length > 1) {
+    return "Each service has its own included duration. Additional time beyond a service's included duration may incur overtime charges.";
+  }
+  return "Choose your expected event end time.";
 }
 
 const PENDING_CUSTOMER_CHECKOUT_KEY = "yps_pending_customer_checkout";
@@ -277,59 +434,219 @@ function rememberCheckoutAttemptContext(key, mode, compositionSignature) {
 
 function getPendingCustomerCheckout() {
   try {
-    const stored = JSON.parse(localStorage.getItem(PENDING_CUSTOMER_CHECKOUT_KEY) || "null");
-    if (!stored || typeof stored !== "object") return null;
 
-    const mode = String(stored.mode || "").toLowerCase();
-    const hasOwnedRecord = mode === "booking"
-      ? Number(stored.booking_id || 0) > 0
-      : mode === "sale"
-        ? Number(stored.sales_order_id || 0) > 0
-        : mode === "combined"
-          ? Number(stored.checkout_group_id || 0) > 0
-          : false;
-    if (!hasOwnedRecord) return null;
-
-    const { checkout_url: legacyCheckoutUrl, ...pending } = stored;
-    if (legacyCheckoutUrl !== undefined) {
-      localStorage.setItem(PENDING_CUSTOMER_CHECKOUT_KEY, JSON.stringify(pending));
+    localStorage.removeItem(PENDING_CUSTOMER_CHECKOUT_KEY);
+    const stored = JSON.parse(sessionStorage.getItem(PENDING_CUSTOMER_CHECKOUT_KEY) || "null");
+    if (!stored) return null;
+    const age = Date.now() - Date.parse(stored.created_at);
+    if (!Number.isFinite(age) || age < 0 || age > 2 * 60 * 60 * 1000 ||
+        Number(stored.customer_id) !== Number(getLoggedInCustomer()?.id || 0) ||
+        !["booking", "sale", "combined"].includes(stored.mode)) {
+      sessionStorage.removeItem(PENDING_CUSTOMER_CHECKOUT_KEY);
+      return null;
     }
-    return pending;
-  } catch {
-    return null;
-  }
+    return stored;
+  } catch { return null; }
 }
 
 function getCheckoutLineSignature(items = []) {
-  return items
-    .map(item => `${String(item.id)}:${Math.max(1, Number(item.qty || 1))}:${JSON.stringify(normalizeServiceDurationSelection(item.host_selection, item) || item.selected_options || item.customer_options || null)}`)
+  return (items || [])
+    .map(item => {
+      const id = String(item?.id || "");
+      const invId = Number(item?.inventory_id || 0);
+      const svcId = Number(item?.service_id || 0);
+      const pkgId = Number(item?.package_id || 0);
+      const varId = Number(item?.variant_id || 0);
+      const qty = Math.max(1, Number(item?.qty || 1));
+      const price = Number(item?.price || 0).toFixed(2);
+      const config = normalizeServiceDurationSelection(item?.host_selection, item)
+        || item?.selected_options
+        || item?.customer_options
+        || null;
+      const dishes = Array.isArray(item?.selected_catering_dishes) ? [...item.selected_catering_dishes].sort() : null;
+      const svcOpts = item?.service_options || null;
+      return `${id}:${invId}:${svcId}:${pkgId}:${varId}:${qty}:${price}:${JSON.stringify({
+        config,
+        dishes,
+        svcOpts,
+        color: item?.selected_color || "",
+        size: item?.selected_size || ""
+      })}`;
+    })
     .sort()
     .join("|");
 }
 
 function getCheckoutAttemptCompositionSignature(items = []) {
   const cateringGuests = checkoutRequiresCateringGuestCount()
-    ? String(document.getElementById("cco-catering-guests")?.value || "").trim()
+    ? String(getTrustedCheckoutCateringPax() || "")
     : "";
   return `${getCheckoutLineSignature(items)}|catering-guests:${cateringGuests}`;
+}
+
+function markPendingCheckoutSelectionModified() {
+  try {
+    const existing = getPendingCustomerCheckout();
+    if (!existing) return;
+    existing.selection_modified_since_save = true;
+    sessionStorage.setItem(PENDING_CUSTOMER_CHECKOUT_KEY, JSON.stringify(existing));
+  } catch {}
+}
+
+function buildCanonicalSalesItemsSignature(saleItems = []) {
+  const aggregated = new Map();
+  (saleItems || []).forEach(item => {
+    const invId = Number(item?.inventory_id || 0);
+    const varId = Number(item?.variant_id || 0);
+    const qty = Math.max(1, Number(item?.qty || 1));
+    if (!invId) return;
+    const key = `${invId}:${varId}`;
+    aggregated.set(key, (aggregated.get(key) || 0) + qty);
+  });
+  return [...aggregated.entries()]
+    .map(([key, qty]) => {
+      const [invId, varId] = key.split(":").map(Number);
+      return { invId, varId, qty };
+    })
+    .sort((a, b) => a.invId - b.invId || a.varId - b.varId || a.qty - b.qty)
+    .map(entry => `${entry.invId}:${entry.varId}:${entry.qty}`)
+    .join(",");
+}
+
+function buildCurrentReviewedCheckoutSnapshot() {
+  const selection = resolveActiveCheckoutSelection();
+  const items = selection.items || [];
+  const composition = getCheckoutComposition(items);
+  const selectedAddons = getSelectedCheckoutAddons();
+  const packageConfig = selection.directPackage && typeof collectCheckoutPackageConfiguration === "function"
+    ? collectCheckoutPackageConfiguration()
+    : { additionalTotal: 0, selectedVariants: {} };
+  const bookingSubtotal = typeof getBookingCartSubtotal === "function"
+    ? getBookingCartSubtotal(composition.bookingItems || [])
+    : 0;
+  const salesSubtotal = typeof getBookingCartSubtotal === "function"
+    ? getBookingCartSubtotal(composition.saleItems || [])
+    : 0;
+  const additionalCharges = composition.hasBookingItems
+    ? (typeof getCheckoutAddonsTotal === "function" ? getCheckoutAddonsTotal(selectedAddons) : 0) + Number(packageConfig.additionalTotal || 0)
+    : 0;
+  const paymentOption = composition.mode === "sale" ? "full" : getSelectedBookingPaymentPlan();
+  const breakdown = typeof getCheckoutPaymentBreakdown === "function"
+    ? getCheckoutPaymentBreakdown({ bookingSubtotal, salesSubtotal, additionalCharges, paymentPlan: paymentOption })
+    : { totalOrderValue: 0, requiredPaymentNow: 0, remainingBookingBalance: 0, bookingRequiredNow: 0, salesRequiredNow: 0 };
+
+  const readFieldValue = id => (typeof document !== "undefined" ? String(document.getElementById(id)?.value || "").trim() : "");
+  const normalizeDateField = val => (typeof dateOnly === "function" ? dateOnly(val) : String(val || "").trim());
+  const eventStartDate = normalizeDateField(readFieldValue("cco-date"));
+  const eventEndDate = normalizeDateField(readFieldValue("cco-end-date")) || eventStartDate;
+
+  const eventSchedule = composition.mode !== "sale"
+    ? {
+        event_date: eventStartDate,
+        event_end_date: eventEndDate,
+        event_start_time: readFieldValue("cco-start-time"),
+        event_end_time: readFieldValue("cco-end-time"),
+        event_type: readFieldValue("cco-event-type") || String(checkoutWizardState.eventType || "").trim(),
+        rental_return_method: typeof getSelectedRentalReturnMethod === "function" ? getSelectedRentalReturnMethod() : "",
+        venue_sig: [
+          readFieldValue("cco-venue-province-code"),
+          readFieldValue("cco-venue-city-code"),
+          readFieldValue("cco-venue-barangay-code"),
+          readFieldValue("cco-venue-name")
+        ].join("|")
+      }
+    : null;
+
+  const shopValues = composition.mode !== "booking" && typeof getCheckoutShopFulfillmentValues === "function"
+    ? getCheckoutShopFulfillmentValues()
+    : (checkoutWizardState.shopFulfillment || {});
+  const fulfillment = composition.mode !== "booking"
+    ? {
+        fulfillment_method: String(shopValues.method || "").trim().toLowerCase(),
+        pickup_date: String(shopValues.date || "").trim(),
+        pickup_time: String(shopValues.time || "").trim(),
+        delivery_address: String(shopValues.method || "").toLowerCase() === "delivery"
+          ? String(shopValues.address || "").trim()
+          : ""
+      }
+    : null;
+
+  const cartSignature = getCheckoutLineSignature(items);
+  const addonsSignature = getCheckoutLineSignature(selectedAddons);
+  const salesItemsSig = buildCanonicalSalesItemsSignature(composition.saleItems);
+  const packageId = selection.directPackage?.package_id ? Number(selection.directPackage.package_id) : null;
+  const cateringPax = checkoutRequiresCateringGuestCount() ? Number(getTrustedCheckoutCateringPax() || 0) : null;
+  const aiIdentity = window.aiCheckoutDraft?.id
+    ? `${Number(window.aiCheckoutDraft.id)}:${Number(window.aiCheckoutDraft.version || 0)}`
+    : null;
+
+  const fingerprintPayload = {
+    mode: composition.mode,
+    source: aiIdentity ? "ai_checkout_draft" : selection.source,
+    ai: aiIdentity,
+    package_id: packageId,
+    cart_sig: cartSignature,
+    addons_sig: addonsSignature,
+    sales_items_sig: salesItemsSig,
+    selected_variants: packageConfig.selectedVariants || {},
+    catering_pax: cateringPax,
+    payment_option: paymentOption,
+    event_schedule: eventSchedule,
+    fulfillment,
+    total_amount: breakdown.totalOrderValue,
+    payment_required_now: breakdown.requiredPaymentNow
+  };
+
+  return {
+    mode: composition.mode,
+    source: selection.source,
+    package_id: packageId,
+    cart_signature: cartSignature,
+    addons_signature: addonsSignature,
+    sales_items_sig: salesItemsSig,
+    payment_option: paymentOption,
+    event_schedule: eventSchedule,
+    fulfillment,
+    totals: {
+      booking_subtotal: bookingSubtotal,
+      sales_subtotal: salesSubtotal,
+      additional_charges: additionalCharges,
+      total_amount: breakdown.totalOrderValue,
+      payment_required_now: breakdown.requiredPaymentNow,
+      remaining_balance: breakdown.remainingBookingBalance
+    },
+    fingerprint: JSON.stringify(fingerprintPayload)
+  };
 }
 
 function savePendingCustomerCheckout(details = {}) {
   const selection = resolveActiveCheckoutSelection();
   const directPackage = selection.directPackage;
   const { checkout_url: discardedCheckoutUrl, ...safeDetails } = details;
+  const existing = getPendingCustomerCheckout();
+  const nextAttemptKey = safeDetails.checkout_attempt_key || checkoutWizardState.attemptKey;
+  const sameAttempt = Boolean(existing && existing.checkout_attempt_key && existing.checkout_attempt_key === nextAttemptKey);
+  const reviewedSnapshot = buildCurrentReviewedCheckoutSnapshot();
   const pending = {
+    ...(sameAttempt ? existing : {}),
+    mode: checkoutWizardState.mode,
+    checkout_attempt_key: nextAttemptKey,
     ...safeDetails,
+    form_draft: captureCheckoutFormDraft(),
     customer_id: Number(getLoggedInCustomer()?.id || 0),
     cart_snapshot: directPackage ? [] : selection.items,
-    cart_signature: getCheckoutLineSignature(selection.items),
+    cart_signature: reviewedSnapshot.cart_signature,
+    checkout_fingerprint: reviewedSnapshot.fingerprint,
+    reviewed_snapshot: reviewedSnapshot,
     direct_package: directPackage,
     checkout_selection_source: selection.source,
     selected_addons: getSelectedCheckoutAddons(),
+    selection_modified_since_save: false,
+    restored_on_return: false,
     created_at: new Date().toISOString()
   };
   try {
-    localStorage.setItem(PENDING_CUSTOMER_CHECKOUT_KEY, JSON.stringify(pending));
+    sessionStorage.setItem(PENDING_CUSTOMER_CHECKOUT_KEY, JSON.stringify(pending));
   } catch (error) {
     console.error("Unable to persist checkout recovery state:", error);
   }
@@ -339,27 +656,47 @@ function savePendingCustomerCheckout(details = {}) {
 function clearPendingCustomerCheckout() {
   try {
     localStorage.removeItem(PENDING_CUSTOMER_CHECKOUT_KEY);
+    sessionStorage.removeItem(PENDING_CUSTOMER_CHECKOUT_KEY);
+
+    sessionStorage.removeItem("yps_checkout_recovery_draft");
+    pendingCheckoutFormRestore = null;
   } catch (error) {
     console.error("Unable to clear checkout recovery state:", error);
   }
 }
 
 function restorePendingCheckoutCart(pending = getPendingCustomerCheckout()) {
-  if (!pending) return;
+  if (!pending || Number(pending.customer_id) !== Number(getLoggedInCustomer()?.id || 0)) return;
+  const selectionChanged = Boolean(pending.selection_modified_since_save);
+
+
+
+  if (pending.form_draft) {
+    pendingCheckoutFormRestore = selectionChanged
+      ? { ...pending.form_draft, ai: window.aiCheckoutDraft || null }
+      : pending.form_draft;
+  }
+  if (pending.checkout_attempt_key) checkoutWizardState.attemptKey = pending.checkout_attempt_key;
+  if (selectionChanged || pending.restored_on_return) return;
+  if (pending.form_draft?.ai) window.aiCheckoutDraft = pending.form_draft.ai;
+  if (pending.form_draft?.shopFulfillment) checkoutWizardState.shopFulfillment = pending.form_draft.shopFulfillment;
+  if (pending.form_draft?.paymentPlan) checkoutWizardState.paymentPlan = pending.form_draft.paymentPlan;
   const current = DB.cart();
-  const byId = new Map(current.map(item => [String(item.id), item]));
-  (pending.cart_snapshot || []).forEach(item => {
-    if (!byId.has(String(item.id))) byId.set(String(item.id), item);
-  });
-  DB.set("cart", [...byId.values()]);
-  if (pending.direct_package) {
+  if (current.length === 0 && Array.isArray(pending.cart_snapshot) && pending.cart_snapshot.length > 0) {
+    DB.set("cart", pending.cart_snapshot.map(item => ({ ...item })));
+  }
+  if (pending.direct_package && !getDirectPackageBooking()) {
     sessionStorage.setItem(DIRECT_PACKAGE_BOOKING_KEY, JSON.stringify(pending.direct_package));
   }
   if (pending.checkout_selection_source) setCheckoutSelectionSource(pending.checkout_selection_source);
   else if (pending.direct_package) setCheckoutSelectionSource(pending.direct_package.custom_ai_package ? "ai_package" : "direct_package");
   else if ((pending.cart_snapshot || []).length) setCheckoutSelectionSource("cart");
-  if (Array.isArray(pending.selected_addons)) setSelectedCheckoutAddons(pending.selected_addons);
+  if (Array.isArray(pending.selected_addons) && !getSelectedCheckoutAddons().length) setSelectedCheckoutAddons(pending.selected_addons);
   if (pending.mode) setCheckoutMode(pending.mode);
+  try {
+    pending.restored_on_return = true;
+    sessionStorage.setItem(PENDING_CUSTOMER_CHECKOUT_KEY, JSON.stringify(pending));
+  } catch {}
 }
 
 function removeCompletedCheckoutLines(pending = getPendingCustomerCheckout()) {
@@ -395,9 +732,14 @@ function isRentalOnlyCart(cart = getActiveCheckoutCart(), selectedAddons = getSe
 
 function buildRentalAvailabilityItems(cart = getActiveCheckoutCart(), selectedAddons = []) {
   const mergedItems = new Map();
-  const addInventoryItem = item => {
-    const inventoryId = Number(item.inventory_id || 0);
-    const qty = Number(item.qty || 0);
+  const addInventoryItem = (item, quantityMultiplier = 1) => {
+    if (!item || typeof item !== "object") return;
+    const rootItemType = String(item.item_type || "").trim().toLowerCase();
+    const configuredItemType = String(item.configuration?.item_type || "").trim().toLowerCase();
+    const itemType = ["for_rent", "event_addon"].includes(rootItemType) ? rootItemType : configuredItemType;
+    if (!["for_rent", "event_addon"].includes(itemType)) return;
+    const inventoryId = Number(item.inventory_id || item.configuration?.inventory_id || 0);
+    const qty = Number(item.qty_needed ?? item.qty ?? item.quantity ?? 0) * Number(quantityMultiplier || 1);
     if (!Number.isInteger(inventoryId) || inventoryId <= 0 || !Number.isFinite(qty) || qty <= 0) return;
 
     const existing = mergedItems.get(inventoryId);
@@ -410,16 +752,25 @@ function buildRentalAvailabilityItems(cart = getActiveCheckoutCart(), selectedAd
       inventory_id: inventoryId,
       qty,
       item_name: String(item.item_name || item.name || "Rental item"),
-      item_type: String(item.item_type || "for_rent")
+      item_type: itemType
     });
   };
 
-  (cart || [])
-    .filter(item => String(item.item_type || "").toLowerCase() === "for_rent")
-    .forEach(addInventoryItem);
-  (selectedAddons || [])
-    .filter(item => ["event_addon", "for_rent"].includes(String(item.item_type || "").toLowerCase()))
-    .forEach(addInventoryItem);
+  const visit = (item, quantityMultiplier = 1) => {
+    addInventoryItem(item, quantityMultiplier);
+    const packageItems = [];
+    const seenPackageLines = new Set();
+    [...(Array.isArray(item?.includedItems) ? item.includedItems : []), ...(Array.isArray(item?.rawItems) ? item.rawItems : [])].forEach(child => {
+      const signature = `${Number(child?.inventory_id || child?.configuration?.inventory_id || 0)}:${String(child?.item_type || child?.configuration?.item_type || "").toLowerCase()}:${Number(child?.qty_needed ?? child?.qty ?? child?.quantity ?? 0)}`;
+      if (seenPackageLines.has(signature)) return;
+      seenPackageLines.add(signature);
+      packageItems.push(child);
+    });
+    packageItems.forEach(child => visit(child, Number(quantityMultiplier || 1) * Math.max(1, Number(item.qty || 1))));
+  };
+
+  (cart || []).forEach(item => visit(item));
+  (selectedAddons || []).forEach(item => visit(item));
 
   return Array.from(mergedItems.values());
 }
@@ -621,7 +972,7 @@ async function loadEventAddonPanel() {
       return;
     }
 
-    // Group by category for cleaner display
+
     const grouped = {};
     for (const svc of services) {
       const cat = svc.category || "Services";
@@ -700,10 +1051,7 @@ async function loadEventAddonPanel() {
   }
 }
 
-/**
- * updateSelectedAddons — called whenever an add-on checkbox changes.
- * Collects checked items and saves them to sessionStorage.
- */
+
 function updateSelectedAddons() {
   const checkboxes = [...document.querySelectorAll(".cco-addon-check")];
   const existing = new Map(getSelectedCheckoutAddons().map(item => [getCheckoutAddonKey(item), item]));
@@ -723,6 +1071,7 @@ function updateSelectedAddons() {
     host_selection: null
   }));
   markCheckoutAttemptForReview();
+  markPendingCheckoutSelectionModified();
   setSelectedCheckoutAddons([...existing.values()]);
   renderCustomerCheckout();
 }
@@ -824,8 +1173,13 @@ function setSelectedCheckoutAddons(addons = []) {
 
 function removeCheckoutAddon(addonId) {
   const key = String(addonId || "").includes(":") ? String(addonId) : `inventory:${Number(addonId || 0)}`;
-  const next = getSelectedCheckoutAddons().filter(item => getCheckoutAddonKey(item) !== key);
+  const current = getSelectedCheckoutAddons();
+  current.filter(item => getCheckoutAddonKey(item) === key).forEach(item => {
+    customizationReferenceFiles.delete(String(item.id || ""));
+  });
+  const next = current.filter(item => getCheckoutAddonKey(item) !== key);
   markCheckoutAttemptForReview();
+  markPendingCheckoutSelectionModified();
   setSelectedCheckoutAddons(next);
   const checkbox = Array.from(document.querySelectorAll(".cco-addon-check"))
     .find(input => input.dataset.addonKey === key);
@@ -843,6 +1197,7 @@ function changeCheckoutAddonQty(addonId, delta) {
     };
   });
   markCheckoutAttemptForReview();
+  markPendingCheckoutSelectionModified();
   setSelectedCheckoutAddons(next);
   renderCustomerCheckout();
 }
@@ -863,7 +1218,7 @@ function hasPackageEditableConfiguration(packageItem = {}) {
     (Array.isArray(packageItem.requiredOptions) && packageItem.requiredOptions.length)
     || packageAddons.some(addon => Number(addon.source_package_id || 0) === packageId)
     || (Array.isArray(packageItem.rawItems) && packageItem.rawItems.some(entry =>
-      entry.requires_variant_selection || entry.requires_reference_image
+      entry.requires_variant_selection || entry.requires_reference_image || Number(entry.is_customizable || 0) === 1
     ))
     || (Array.isArray(packageItem.rawServices) && packageItem.rawServices.some(entry =>
       entry.requires_reference_image
@@ -872,6 +1227,7 @@ function hasPackageEditableConfiguration(packageItem = {}) {
       || entry.requires_coverage_type_selection
       || entry.requires_duration_selection
       || entry.requires_deliverable_selection
+      || Number(entry.is_customizable || 0) === 1
       || (Array.isArray(entry.option_groups) && entry.option_groups.length)
     ))
     || hasSavedConfiguration
@@ -907,7 +1263,9 @@ function hasCustomerEditableCartOptions(item = {}) {
     || ["Catering", "Photography & Video", "Host / Emcee", "Clown / Magician", "Sound Operator", "Light Operator"].includes(structuredCategory)
   ));
   return Boolean(
-    item.variant_id
+    Number(item.is_customizable || 0) === 1
+    || item.customization_request
+    || item.variant_id
     || item.selected_color
     || item.selected_size
     || item.selected_variant
@@ -957,7 +1315,7 @@ function renderCheckoutSummaryActions(item = {}) {
 
 function renderAiCheckoutDraftEditCard() {
   if (!window.aiCheckoutDraft?.review) return "";
-  return `<div class="ai-checkout-edit-card"><span class="material-symbols-rounded">tune</span><div><strong>Custom Package configuration</strong><p>Package components are edited together in the Builder so totals and compatibility stay validated.</p></div><button type="button" class="btn btn-outline btn-sm js-edit-custom-package">Edit Custom Package</button></div>`;
+  return `<div class="ai-checkout-edit-card"><span class="material-symbols-rounded">inventory_2</span><div><strong>Custom Package Summary</strong><p>Your custom package was prepared from the selections you made in the Package Builder. Its components are shown in the order summary.</p></div></div>`;
 }
 
 function renderStructuredCartSummary(item = {}) {
@@ -1034,6 +1392,7 @@ function renderCheckoutSummaryItem(item = {}) {
         ${coverageDetail ? `<small>${escHtml(coverageDetail)}</small>` : ""}
         ${isCateringCatalogItem(item) ? renderCateringDetails(item) : ""}
         ${renderStructuredCartSummary(item)}
+        ${renderCustomizationDraftSummary(item)}
         ${renderCheckoutPackageBreakdown(item)}
         ${renderCheckoutSummaryActions(item)}
       </div>
@@ -1043,6 +1402,67 @@ function renderCheckoutSummaryItem(item = {}) {
       </div>
     </div>
   `;
+}
+
+function collectCustomizationRequestsForCheckout(items = [], files = []) {
+  const requests = [];
+  for (const item of items) {
+    const draft = item?.customization_request;
+    if (!draft) continue;
+    const message = String(draft.message || "").trim().slice(0, 1000);
+    const file = customizationReferenceFiles.get(String(item.id || "")) || null;
+    const hasTrustedReference = String(draft.trusted_reference_image || "").startsWith("/uploads/");
+    if (!message && draft.reference_name && !file && !hasTrustedReference) {
+      return {
+        ok: false,
+        message: `Reattach the Customization Request image for ${item.name || "this item"} before checkout.`
+      };
+    }
+    if (!message && !file && !hasTrustedReference) continue;
+    const request = {
+      inventory_id: positiveCartInteger(item.inventory_id) || null,
+      service_id: positiveCartInteger(item.service_id) || null,
+      variant_id: positiveCartInteger(item.variant_id) || null,
+      message
+    };
+    if (file) {
+      request.reference_image_index = files.length;
+      files.push(file);
+    }
+    requests.push(request);
+  }
+  return { ok: true, requests, files };
+}
+
+function renderCheckoutCustomizationRequests(items = []) {
+  const requests = items.filter(item => {
+    const draft = item?.customization_request;
+    return draft && (String(draft.message || "").trim() || draft.reference_name);
+  });
+  if (!requests.length) return "";
+  return `<section class="party-summary-section checkout-customization-requests"><div class="party-summary-section-head"><h4>Customization Requests</h4><span>${requests.length} ${requests.length === 1 ? "request" : "requests"}</span></div>${requests.map(item => `<article class="checkout-customization-request"><div><strong>${escHtml(item.name || item.item_name || "Selected item")}</strong>${item.customization_request.message ? `<p>${escHtml(item.customization_request.message)}</p>` : ""}${item.customization_request.reference_name ? `<small><span class="material-symbols-rounded">image</span>${escHtml(item.customization_request.reference_name)}</small>` : ""}<em>Sent to staff only after confirmation</em></div><button type="button" class="party-summary-link-btn ${item.package_customization_key ? "js-edit-package-customization" : "js-summary-edit-item"}" ${item.package_customization_key ? `data-package-customization-key="${escHtml(item.package_customization_key)}"` : `data-cart-id="${escHtml(String(item.id || ""))}"`}>Edit</button></article>`).join("")}</section>`;
+}
+
+function getPackageCustomizationReviewItems() {
+  const pkg = getActiveDirectPackageBooking();
+  if (!pkg) return [];
+  const drafts = getPackageCustomizationDrafts();
+  return [
+    ...(pkg.includedItems || pkg.rawItems || []),
+    ...(pkg.includedServices || pkg.rawServices || [])
+  ].filter(item => Number(item.is_customizable || 0) === 1).map(item => {
+    const key = packageCustomizationDraftKey(pkg.package_id, item);
+    const draft = drafts[key] || {};
+    return {
+      id: key,
+      name: packageLineName(item),
+      package_customization_key: key,
+      customization_request: {
+        message: draft.message || "",
+        reference_name: customizationReferenceFiles.get(key)?.name || draft.reference_name || ""
+      }
+    };
+  });
 }
 
 function renderCheckoutAddonSummary(addons = []) {
@@ -1175,10 +1595,14 @@ const checkoutWizardState = {
 
 function markCheckoutAttemptForReview() {
   checkoutWizardState.attemptNeedsReset = true;
-  clearPendingCustomerCheckout();
 }
 
 function refreshCheckoutAttemptForCurrentSelection() {
+  const pending = getPendingCustomerCheckout();
+  if (pending?.checkout_attempt_key) {
+    checkoutWizardState.attemptKey = pending.checkout_attempt_key;
+    return;
+  }
   const currentItems = resolveActiveCheckoutSelection().items;
   const currentSignature = getCheckoutAttemptCompositionSignature(currentItems);
   if (!checkoutWizardState.attemptNeedsReset && currentSignature === checkoutWizardState.compositionSignature) {
@@ -1293,30 +1717,33 @@ function getBookingPaymentAgreementText({ combined = false, shopOnly = false } =
     : "I understand that I am paying 50% now and that the remaining booking balance must be settled before the event.";
 }
 
-function renderCheckoutPaymentTerms({ combined = false, shopOnly = false } = {}) {
+function renderCheckoutPaymentTerms({ combined = false, shopOnly = false, includeRefundPolicy = true } = {}) {
   let terms;
   if (shopOnly) {
     terms = [
       ["Full Payment", "All selected shop items require full payment during checkout."],
       ["Payment Confirmation", "The order is confirmed after PayMongo reports a successful payment."],
       ["Fulfillment Details", "Pickup or delivery details must be reviewed before continuing."],
-      ["Secure Payment", "Payment is completed through PayMongo using GCash."]
+      ...(includeRefundPolicy ? [["Refund Policy", PartyShopPaymentPolicy.refundText]] : []),
+      ["Secure Payment", "Payment is completed securely through PayMongo."]
     ];
   } else if (getSelectedBookingPaymentPlan() === "full") {
     terms = [
       [combined ? "Full Combined Payment" : "Full Booking Payment", combined ? "The complete combined checkout total is paid during checkout." : "The complete booking total is paid during checkout."],
-      ["Booking Confirmation", "The booking is confirmed after PayMongo reports a successful payment."],
-      ["No Remaining Balance", "No additional booking payment is required after successful full payment."],
-      ["Cancellation Request", "Customer cancellation requests are subject to PartyShop review and the existing cancellation policy."],
-      ["Secure Payment", "Payment is completed securely through PayMongo using GCash."]
+      [combined ? "Booking & Order Confirmation" : "Booking Confirmation", combined ? "The booking and shop items order are confirmed after PayMongo reports a successful payment." : "The booking is confirmed after PayMongo reports a successful payment."],
+      ["No Remaining Balance", combined ? "No additional combined payment is required after successful full payment." : "No additional booking payment is required after successful full payment."],
+      ...(combined ? [["Fulfillment Details", "Pickup or delivery details for selected shop items must be reviewed before continuing."]] : []),
+      ...(includeRefundPolicy ? [["Cancellation & Refund Policy", PartyShopPaymentPolicy.refundText]] : []),
+      ["Secure Payment", "Payment is completed securely through PayMongo."]
     ];
   } else {
     terms = [
       ["Reservation Payment", combined ? "A 50% downpayment of the combined checkout total is required now." : "A 50% downpayment of the booking total is required to reserve the selected date, items, and services."],
-      ["Booking Confirmation", "The booking is confirmed after PayMongo reports a successful payment."],
+      [combined ? "Booking & Order Confirmation" : "Booking Confirmation", combined ? "The booking and shop items order are confirmed after PayMongo reports a successful payment." : "The booking is confirmed after PayMongo reports a successful payment."],
       ["Remaining Balance", combined ? "The remaining 50% combined balance must be settled before the event begins." : "The remaining 50% booking balance must be settled before the event begins."],
-      ["Cancellation Request", "Customer cancellation requests are subject to PartyShop review and the existing cancellation policy."],
-      ["Secure Payment", "Payment is completed securely through PayMongo using GCash."]
+      ...(combined ? [["Fulfillment Details", "Pickup or delivery details for selected shop items must be reviewed before continuing."]] : []),
+      ...(includeRefundPolicy ? [["Cancellation & Refund Policy", PartyShopPaymentPolicy.refundText]] : []),
+      ["Secure Payment", "Payment is completed securely through PayMongo."]
     ];
   }
   return `
@@ -1334,11 +1761,7 @@ function renderCheckoutTermsAgreement({ combined = false, shopOnly = false } = {
       <div class="checkout-section-title"><span class="material-symbols-rounded">contract</span><h4 id="cco-payment-terms-title">${shopOnly ? "Order and Payment Terms" : "Booking, Payment, and Cancellation Terms"}</h4></div>
       <div id="cco-payment-terms">${renderCheckoutPaymentTerms({ combined, shopOnly })}</div>
     </section>
-    <label class="rental-checkout-agreement">
-      <input type="checkbox" id="cco-agree-terms">
-      <span class="checkout-checkmark material-symbols-rounded">check</span>
-      <span id="cco-agree-terms-copy">${getCheckoutAgreementCopy(mode)} <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></span>
-    </label>`;
+`;
 }
 
 function getCheckoutAgreementCopy(mode = checkoutWizardState.mode) {
@@ -1405,6 +1828,8 @@ function emptyCheckoutPackageConfiguration() {
     serviceOptions: {},
     structuredServices: [],
     structuredFiles: [],
+    bookingCustomizationRequests: [],
+    salesCustomizationRequests: [],
     additionalTotal: 0,
     missing: []
   };
@@ -1418,7 +1843,7 @@ function syncCustomerCheckoutPaymentState() {
   const paymentPlan = shopOnly ? "full" : getSelectedBookingPaymentPlan();
   syncCheckoutCateringGuestField();
 
-  const agreeTerms = document.getElementById("cco-agree-terms")?.checked || false;
+  const agreeTerms = checkoutWizardState.termsAccepted === true;
   const bookingSubtotal = getBookingCartSubtotal(composition.bookingItems);
   const salesSubtotal = getBookingCartSubtotal(composition.saleItems);
   const addonsTotal = getCheckoutAddonsTotal(getSelectedCheckoutAddons());
@@ -1498,30 +1923,7 @@ function updateCustomerCheckoutSummaryTotals() {
   renderCustomerCheckout();
 }
 
-/*
-  return selectedAddons.length
-    ? selectedAddons.map(addon => `
-        <div class="party-summary-item party-summary-addon-item">
-          <div class="party-summary-thumb">
-            <div class="party-summary-thumb-fallback">
-              <span class="material-symbols-rounded">design_services</span>
-            </div>
-          </div>
 
-          <div class="party-summary-info">
-            <strong>${escHtml(addon.item_name || "Event add-on")}</strong>
-                    <small>${escHtml(addon.category || "Event Add-on")} • Quantity: ${Math.max(1, Number(addon.qty || 1))}</small>
-                    ${isCateringCatalogItem(addon) ? renderCateringDetails(addon) : ""}
-                  </div>
-
-          <div class="party-summary-price">
-            ${formatPesoHtml(Number(addon.price || 0) * Math.max(1, Number(addon.qty || 1)))}
-          </div>
-        </div>
-      `).join("")
-    : ``;
-}
-*/
 
 function collectCheckoutPackageConfiguration() {
   const selectedVariants = {};
@@ -1530,6 +1932,8 @@ function collectCheckoutPackageConfiguration() {
   const serviceOptions = {};
   const structuredServices = [];
   const structuredFiles = [];
+  const bookingCustomizationRequests = [];
+  const salesCustomizationRequests = [];
   const missing = [];
 
   document.querySelectorAll(".js-package-variant-choice").forEach(input => {
@@ -1539,9 +1943,10 @@ function collectCheckoutPackageConfiguration() {
     if (value) {
       selectedVariants[input.dataset.inventoryId || itemName] = {
         package_id: Number(input.dataset.packageId || 0),
+        package_item_id: Number(input.dataset.packageItemId || 0) || null,
         inventory_id: Number(input.dataset.inventoryId || 0),
         item_name: itemName,
-        variant: value
+        variant_id: Number(value)
       };
     }
   });
@@ -1553,11 +1958,15 @@ function collectCheckoutPackageConfiguration() {
     if (file) {
       referenceImages.push({
         package_id: Number(input.dataset.packageId || 0),
+        package_item_id: Number(input.dataset.packageItemId || 0) || null,
+        inventory_id: Number(input.dataset.inventoryId || 0) || null,
         item_name: itemName,
+        reference_image_index: structuredFiles.length,
         file_name: file.name,
         file_type: file.type || "",
         file_size: file.size || 0
       });
+      structuredFiles.push(file);
     }
   });
 
@@ -1637,13 +2046,47 @@ function collectCheckoutPackageConfiguration() {
     structuredServices.push(entry);
   });
 
+  document.querySelectorAll("[data-package-customization]").forEach(section => {
+    const key = String(section.dataset.packageCustomization || "");
+    const message = String(section.querySelector("[data-package-customization-message]")?.value || "").trim().slice(0, 1000);
+    const input = section.querySelector("[data-package-customization-reference]");
+    const newFile = input?.files?.[0] || null;
+    const fileError = hostReferenceFileError(newFile);
+    if (fileError) missing.push(`${section.dataset.itemName || "Package item"}: ${fileError}`);
+    if (newFile && !fileError) customizationReferenceFiles.set(key, newFile);
+    const file = customizationReferenceFiles.get(key) || null;
+    const stored = getPackageCustomizationDrafts()[key] || {};
+    const referenceName = file?.name || String(stored.reference_name || "");
+    savePackageCustomizationDraft(key, { message, reference_name: referenceName });
+    if (!message && referenceName && !file) {
+      missing.push(`Reattach the Customization Request image for ${section.dataset.itemName || "this package item"}.`);
+      return;
+    }
+    if (!message && !file) return;
+    const request = {
+      inventory_id: positiveCartInteger(section.dataset.inventoryId) || null,
+      service_id: positiveCartInteger(section.dataset.serviceId) || null,
+      variant_id: positiveCartInteger(
+        selectedVariants[section.dataset.inventoryId]?.variant_id
+        || section.dataset.variantId
+      ) || null,
+      message
+    };
+    if (file) {
+      request.reference_image_index = structuredFiles.length;
+      structuredFiles.push(file);
+    }
+    const itemType = String(section.dataset.itemType || "").toLowerCase();
+    (itemType === "for_sale" ? salesCustomizationRequests : bookingCustomizationRequests).push(request);
+  });
+
   serviceOptions.package_notes = Array.from(document.querySelectorAll(".js-package-variant-choice"))
     .map(input => input.value.trim())
     .filter(Boolean);
 
   const additionalTotal = Array.from(document.querySelectorAll("#checkout-package-config [data-addon-price]:checked"))
     .reduce((sum, input) => sum + Number(input.dataset.addonPrice || 0), 0);
-  return { selectedVariants, selectedDishes, referenceImages, serviceOptions, structuredServices, structuredFiles, additionalTotal, missing };
+  return { selectedVariants, selectedDishes, referenceImages, serviceOptions, structuredServices, structuredFiles, bookingCustomizationRequests, salesCustomizationRequests, additionalTotal, missing };
 }
 
 function validateCheckoutPackageConfiguration() {
@@ -1653,6 +2096,21 @@ function validateCheckoutPackageConfiguration() {
     return { ok: false, config };
   }
   return { ok: true, config };
+}
+
+function remapPackageCustomizationRequestsForSubmission(requests = [], sourceFiles = [], targetFiles = []) {
+  return requests.map(request => {
+    const trustedEntry = { ...request };
+    const sourceIndex = Number(request.reference_image_index);
+    const file = Number.isInteger(sourceIndex) ? sourceFiles[sourceIndex] : null;
+    if (file) {
+      trustedEntry.reference_image_index = targetFiles.length;
+      targetFiles.push(file);
+    } else {
+      delete trustedEntry.reference_image_index;
+    }
+    return trustedEntry;
+  });
 }
 
 function getCheckoutItemLabel(item) {
@@ -1705,17 +2163,14 @@ function renderPackageStructuredServiceConfiguration(pkg, service) {
   const isOperator = category === "Sound Operator" || category === "Light Operator";
   if (!isPhoto && !isHost && !isClown && !isOperator) return "";
 
-  const durationRange = CustomerUiUtils.getDurationRange({
-    minimum: service.min_allowed_hours ?? service.min_coverage_hours,
-    maximum: service.max_allowed_hours ?? service.max_coverage_hours
-  });
-  const minHours = durationRange.minimum || 1;
-  const maxHours = durationRange.maximum;
   const operatorConfig = isOperator ? operatorCustomerConfig(service) : null;
   const operatorDetails = operatorConfig ? (parseServiceCustomerOptionsSchema(service)[operatorConfig.key] || {}) : {};
-  const duration = Number(service.default_included_hours || operatorDetails.duration || minHours);
+  const duration = CustomerUiUtils.getCanonicalDuration({
+    minimum: service.min_allowed_hours ?? service.min_coverage_hours,
+    maximum: service.max_allowed_hours ?? service.max_coverage_hours,
+    configured: service.default_included_hours ?? operatorDetails.duration
+  });
   const durationLabel = getServiceDurationLabel(service);
-  const requestedDurationLabel = `Requested ${durationLabel.charAt(0).toUpperCase()}${durationLabel.slice(1)}`;
   const groups = (Array.isArray(service.option_groups) ? service.option_groups : []).filter(group => !["supported event types", "special program requests"].includes(normalize(group.group_name)));
   const optionGroups = isHost ? groups.map(group => {
     const name = String(group.group_name || "Options");
@@ -1730,7 +2185,9 @@ function renderPackageStructuredServiceConfiguration(pkg, service) {
   const deliverables = isPhoto && service.requires_deliverable_selection ? `<fieldset class="checkout-package-option-group" data-package-photo-deliverables data-required-count="${Number(service.deliverables_required || 0)}"><legend>Deliverables <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span> <small>Select ${Number(service.deliverables_required || 0)}</small></legend><div class="checkout-serving-style-grid">${(service.allowed_deliverables || []).map(option => `<label class="checkout-serving-style-card"><input type="checkbox" value="${Number(option.id)}" data-addon-price="${option.is_optional_addon ? Number(option.addon_price_override || 0) : 0}"><span>${escHtml(option.deliverable_name || "Deliverable")}${option.is_optional_addon && Number(option.addon_price_override || 0) > 0 ? ` <small>+${formatPesoHtml(option.addon_price_override)}</small>` : ""}</span></label>`).join("")}</div></fieldset>` : "";
   const notesLabel = isHost ? "Message to the Host" : isClown ? "Message to the Performers" : "Optional Service Notes";
   const optionalNotes = !isPhoto ? `<label class="form-group"><span class="form-label">${notesLabel} <small>Optional</small></span><textarea class="form-input party-input" rows="3" maxlength="1000" data-package-service-notes placeholder="Share any event-specific preparation details."></textarea></label><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong>Choose Optional Image</strong><small>Upload a reference only when it helps explain your request.</small></span><input type="file" accept="image/*" data-package-service-reference hidden></label>` : "";
-  const durationField = (isHost || isPhoto) && (service.requires_duration_selection || isHost) ? `<label class="form-group checkout-duration-field"><span class="form-label">${escHtml(requestedDurationLabel)} <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></span><span class="input-with-unit"><input class="form-input party-input" type="number" min="${minHours}"${maxHours != null ? ` max="${maxHours}"` : ""} step="1" value="${duration}" data-package-service-duration><span>hours</span></span>${durationRange.text ? `<small class="service-duration-range">${escHtml(durationRange.text)}</small>` : ""}</label>` : `<input type="hidden" value="${duration}" data-package-service-duration>`;
+  const durationField = duration > 0
+    ? `<div class="form-group checkout-duration-field"><span class="form-label">${escHtml(durationLabel.charAt(0).toUpperCase() + durationLabel.slice(1))}</span><strong>${escHtml(formatServiceDurationValue(duration))}</strong><input type="hidden" value="${duration}" data-package-service-duration></div>`
+    : `<input type="hidden" value="" data-package-service-duration>`;
 
   return `<section class="checkout-catering-config js-package-structured-service" data-package-id="${packageId}" data-service-id="${serviceId}" data-service-name="${escHtml(packageLineName(service))}" data-service-category="${escHtml(category)}"><div class="checkout-catering-head"><strong>${escHtml(packageLineName(service))}</strong><small>${escHtml(category)}</small></div>${durationField}${coverage}${deliverables}${optionGroups}${optionalNotes}</section>`;
 }
@@ -1740,26 +2197,35 @@ function renderCheckoutPackageConfiguration(cart = DB.cart()) {
   if (!packageItems.length) return "";
 
   const rows = packageItems.flatMap(pkg => {
-    const includedItems = Array.isArray(pkg.includedItems) ? pkg.includedItems : [];
+    const includedItems = [
+      ...(Array.isArray(pkg.includedItems) ? pkg.includedItems : []),
+      ...getSelectedCheckoutAddons().filter(addon =>
+        Number(addon.source_package_id || 0) === Number(pkg.package_id || 0) &&
+        Number(addon.package_item_id || 0) > 0
+      )
+    ];
     const includedServices = Array.isArray(pkg.includedServices) ? pkg.includedServices : [];
 
     const variantRows = includedItems
       .filter(item => item.requires_variant_selection || Number(item.variant_count || 0) > 0)
-      .map(item => `
+      .map(item => {
+        const variants = (getInventoryCatalogItem(item.inventory_id)?.variants || [])
+          .filter(variant => normalize(variant.status) === "available" && Number(variant.quantity || 0) > 0);
+        return `
         <div class="form-group">
           <label class="form-label" for="pkg-variant-${Number(pkg.package_id)}-${Number(item.inventory_id)}">${escHtml(packageLineName(item))} Variant${item.requires_variant_selection ? ' <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span>' : ""}</label>
-          <input
-            type="text"
+          <select
             class="form-input party-input js-package-variant-choice"
             id="pkg-variant-${Number(pkg.package_id)}-${Number(item.inventory_id)}"
             data-package-id="${Number(pkg.package_id)}"
+            data-package-item-id="${Number(item.package_item_id || 0)}"
             data-inventory-id="${Number(item.inventory_id)}"
             data-item-name="${escHtml(packageLineName(item))}"
             data-required="${item.requires_variant_selection ? "1" : "0"}"
-            placeholder="${escHtml(item.variant_type ? `Choose ${item.variant_type}` : "Color, size, design, or theme")}"
-          >
+          ><option value="">Choose ${escHtml(item.variant_type || "variant")}</option>${variants.map(variant => `<option value="${Number(variant.id)}">${escHtml([variant.color, variant.size].filter(Boolean).join(" / ") || `Variant ${variant.id}`)}</option>`).join("")}</select>
         </div>
-      `);
+      `;
+      });
 
     const referenceRows = [...includedItems, ...includedServices]
       .filter(item => item.requires_reference_image && (!item.service_id || (!isHostCatalogItem(item) && !isClownMagicianCatalogItem(item) && !isOperatorCatalogItem(item))))
@@ -1772,6 +2238,8 @@ function renderCheckoutPackageConfiguration(cart = DB.cart()) {
             id="pkg-ref-${Number(pkg.package_id)}-${index}"
             accept="image/*"
             data-package-id="${Number(pkg.package_id)}"
+            data-package-item-id="${Number(item.package_item_id || 0)}"
+            data-inventory-id="${Number(item.inventory_id || 0)}"
             data-item-name="${escHtml(packageLineName(item))}"
             data-required="1"
           >
@@ -1829,7 +2297,17 @@ function renderCheckoutPackageConfiguration(cart = DB.cart()) {
       .map(service => renderPackageStructuredServiceConfiguration(pkg, service))
       .filter(Boolean);
 
-    return [...variantRows, ...referenceRows, ...dishRows, ...structuredServiceRows];
+    const customizationDrafts = getPackageCustomizationDrafts();
+    const customizationRows = [...includedItems, ...includedServices]
+      .filter(item => Number(item.is_customizable || 0) === 1)
+      .map(item => {
+        const key = packageCustomizationDraftKey(pkg.package_id, item);
+        const draft = customizationDrafts[key] || {};
+        const referenceName = customizationReferenceFiles.get(key)?.name || draft.reference_name || "";
+        return `<section class="custom-item-request-box package-customization-draft" data-package-customization="${escHtml(key)}" data-package-id="${Number(pkg.package_id)}" data-inventory-id="${Number(item.inventory_id || 0)}" data-service-id="${Number(item.service_id || 0)}" data-item-type="${escHtml(String(item.item_type || (item.service_id ? "event_service" : "for_rent")))}" data-item-name="${escHtml(packageLineName(item))}"><div class="custom-item-request-head"><span class="material-symbols-rounded">design_services</span><div><strong>${escHtml(packageLineName(item))} — Customization Request</strong><span class="optional-field-badge">Optional</span><p>Your customization request will be sent to staff after your booking or order is confirmed.</p></div></div><textarea class="form-input party-input" rows="3" maxlength="1000" data-package-customization-message placeholder="Describe your preferred theme, colors, name, or event details.">${escHtml(draft.message || "")}</textarea><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong>${referenceName ? "Replace reference image" : "Attach reference image"}</strong><small>JPEG, PNG, WebP, or GIF up to 5 MB; optional</small></span><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" data-package-customization-reference hidden></label>${referenceName ? `<small class="checkout-date-help" data-package-customization-file-name>${escHtml(referenceName)}</small>` : '<small class="checkout-date-help" data-package-customization-file-name></small>'}</section>`;
+      });
+
+    return [...variantRows, ...referenceRows, ...dishRows, ...structuredServiceRows, ...customizationRows];
   });
 
   if (!rows.length) return "";
@@ -1885,185 +2363,163 @@ function formatCheckoutFulfillmentDate(value = "") {
 function renderCheckoutDateControl(id, value = "", {
   required = false,
   minDate = "",
-  maxDate = "",
-  disabledDates = [],
-  blockBookedDates = false
+  maxDate = ""
 } = {}) {
-    const disabledValue = (disabledDates || []).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date)).join(",");
   return `<div class="checkout-date-control"><input type="date" class="checkout-date-native" id="${escHtml(id)}" value="${escHtml(value)}" ${required ? "required" : ""} ${minDate ? `min="${escHtml(minDate)}"` : ""} ${maxDate ? `max="${escHtml(maxDate)}"` : ""}
-  data-disabled-dates="${escHtml(disabledValue)}"
-  data-block-booked-dates="${blockBookedDates ? "1" : "0"}"
   tabindex="-1"
   ><button type="button" class="checkout-date-trigger js-checkout-date-trigger" id="${escHtml(id)}-trigger" data-date-input="${escHtml(id)}" aria-haspopup="dialog" aria-expanded="false" aria-required="${required}"><span class="material-symbols-rounded" aria-hidden="true">calendar_month</span><span data-date-display>${escHtml(formatCheckoutFulfillmentDate(value))}</span><span class="material-symbols-rounded checkout-date-chevron" aria-hidden="true">expand_more</span></button></div>`;
 }
 
 const checkoutDatePopoverState = { inputId: "", month: null, trigger: null };
-const unavailableEventDatesState = {
-  dates: [],
-  loaded: false,
-  promise: null
-};
 
-async function loadUnavailableEventDates({
-  force = false
-} = {}) {
-  if (
-    unavailableEventDatesState.loaded &&
-    !force
-  ) {
-    return unavailableEventDatesState.dates;
-  }
-
-  if (
-    unavailableEventDatesState.promise &&
-    !force
-  ) {
-    return unavailableEventDatesState.promise;
-  }
-
-  const request = (async () => {
-    try {
-      const response = await fetch(
-        "/api/unavailable-event-dates",
-        {
-          cache: "no-store"
-        }
-      );
-
-      const data =
-        await response
-          .json()
-          .catch(() => ({}));
-
-      if (!response.ok) {
-        throw new Error(
-          data.message ||
-          "Unable to load unavailable event dates."
-        );
-      }
-
-      unavailableEventDatesState.dates =
-        [...new Set(
-          (
-            Array.isArray(
-              data.unavailable_dates
-            )
-              ? data.unavailable_dates
-              : []
-          )
-            .map(date =>
-              String(date || "")
-                .slice(0, 10)
-            )
-            .filter(date =>
-              /^\d{4}-\d{2}-\d{2}$/.test(
-                date
-              )
-            )
-        )].sort();
-
-      unavailableEventDatesState.loaded =
-        true;
-
-      return unavailableEventDatesState.dates;
-    } catch (error) {
-      console.error(
-        "Unable to load unavailable event dates:",
-        error
-      );
-
-      return unavailableEventDatesState.dates;
-    } finally {
-      unavailableEventDatesState.promise =
-        null;
-    }
-  })();
-
-  unavailableEventDatesState.promise =
-    request;
-
-  return request;
+function isEventScheduleDateInput(input) {
+  return ["cco-date", "cco-end-date", "cpb-event-date", "cpb-event-end-date"].includes(input?.id);
 }
 
-window.getUnavailableEventDateSet =
-  async function ({
-    force = false
-  } = {}) {
-    return new Set(
-      await loadUnavailableEventDates({
-        force
-      })
-    );
+function getCheckoutDateConstraints(input) {
+  const timing = window.BusinessAvailability?.timing();
+  const eventDate = isEventScheduleDateInput(input);
+  let minDate = eventDate && timing ? timing.date : input?.min || "";
+  const startId = input?.id === "cco-end-date" ? "cco-date" : input?.id === "cpb-event-end-date" ? "cpb-event-date" : "";
+  const startDate = startId ? document.getElementById(startId)?.value : "";
+  if (startDate && startDate > minDate) minDate = startDate;
+  return { minDate, maxDate: input?.max || "", disabledDates: eventDate ? window.BusinessAvailability?.disabledDates() || [] : [] };
+}
+
+async function loadCheckoutCalendarMonth(month) {
+  const start = CustomerUiUtils.toLocalDateValue(month.getFullYear(), month.getMonth(), 1);
+  const end = CustomerUiUtils.toLocalDateValue(month.getFullYear(), month.getMonth(), new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate());
+  await window.BusinessAvailability.load(start, end, { force: true });
+}
+
+const SALE_PICKUP_CUTOFF_TIME = "19:00";
+
+function isStandaloneShopItemsCheckoutContext() {
+  if (typeof window !== "undefined" && (window.aiCheckoutDraft?.id || window.aiCheckoutDraft?.review)) {
+    return false;
+  }
+  if (typeof getCheckoutComposition === "function") {
+    const composition = getCheckoutComposition() || {};
+    if (composition.hasBookingItems || !composition.hasSaleItems) return false;
+    return composition.mode === "sale";
+  }
+  if (typeof checkoutWizardState === "object" && checkoutWizardState && checkoutWizardState.mode) {
+    return checkoutWizardState.mode === "sale";
+  }
+  return true;
+}
+
+function getManilaNoticeCutoff(noticeMinutes = 240) {
+  if (noticeMinutes === 240) {
+    const ba = window.BusinessAvailability?.timing?.();
+    if (ba?.date && ba?.time) return ba;
+  }
+  const target = new Date(Date.now() + noticeMinutes * 60000);
+  const ph = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(target);
+  const get = type => ph.find(part => part.type === type)?.value || "";
+  const nowPh = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const getNow = type => nowPh.find(part => part.type === type)?.value || "";
+  return {
+    date: `${get("year")}-${get("month")}-${get("day")}`,
+    time: `${get("hour")}:${get("minute")}`,
+    today: `${getNow("year")}-${getNow("month")}-${getNow("day")}`
   };
+}
 
-window.syncUnavailableEventDateControl =
-  async function (
-    inputOrId,
-    {
-      force = false,
-      clearSelected = true
-    } = {}
-  ) {
-    const input =
-      typeof inputOrId === "string"
-        ? document.getElementById(
-            inputOrId
-          )
-        : inputOrId;
+function validateSalePickupScheduleClient(dateValue, timeValue) {
+  const cleanDate = String(dateValue || "").trim();
+  const cleanTime = CustomerUiUtils.normalizeTimeValue(timeValue || "");
+  if (!cleanDate) return { ok: false, message: "Select a pickup date." };
+  if (!cleanTime) return { ok: false, message: "Select a pickup time." };
+  if (cleanTime > SALE_PICKUP_CUTOFF_TIME) {
+    return {
+      ok: false,
+      message: "Store pickup for shop orders is available until 7:00 PM (Philippine time). Please choose a pickup time on or before 7:00 PM."
+    };
+  }
+  const min = getManilaNoticeCutoff(240);
+  if (cleanDate < min.date || (cleanDate === min.date && cleanTime < min.time)) {
+    return {
+      ok: false,
+      message: "Shop store pickup must be scheduled at least 4 hours in advance and no later than 7:00 PM."
+    };
+  }
+  return { ok: true, message: "" };
+}
 
-    if (!input) {
-      return {
-        dates: [],
-        selectedUnavailable: false,
-        selectedDate: ""
-      };
+function eventTimeAllowed(inputId, value) {
+  if (inputId === "sale-pickup-time") {
+    const method = document.getElementById("sale-fulfillment")?.value || getCheckoutShopFulfillmentState().method || "pickup";
+    if (method !== "pickup") return true;
+    if (!isStandaloneShopItemsCheckoutContext()) return true;
+    const cleanTime = CustomerUiUtils.normalizeTimeValue(value || "");
+    if (!cleanTime || cleanTime > SALE_PICKUP_CUTOFF_TIME) return false;
+    const pickupDate = document.getElementById("sale-pickup-date")?.value || "";
+    if (pickupDate) {
+      const min = getManilaNoticeCutoff(240);
+      if (pickupDate < min.date || (pickupDate === min.date && cleanTime < min.time)) return false;
     }
+    return true;
+  }
+  const dateId = inputId === "cco-start-time" ? "cco-date" : inputId === "cpb-event-start-time" ? "cpb-event-date" : "";
+  if (!dateId) return true;
+  return window.BusinessAvailability?.validate(document.getElementById(dateId)?.value, value).ok === true;
+}
 
-    const dates =
-      await loadUnavailableEventDates({
-        force
-      });
-
-    const unavailable =
-      new Set(dates);
-
-    const selectedDate =
-      String(input.value || "");
-
-    const selectedUnavailable =
-      Boolean(
-        selectedDate &&
-        unavailable.has(selectedDate)
-      );
-
-    input.dataset.disabledDates =
-      dates.join(",");
-
-    if (
-      clearSelected &&
-      selectedUnavailable
-    ) {
-      input.value = "";
+function updateEventTimeMinimums() {
+  const timing = window.BusinessAvailability?.timing();
+  for (const [dateId, timeId] of [["cco-date", "cco-start-time"], ["cpb-event-date", "cpb-event-start-time"]]) {
+    const date = document.getElementById(dateId);
+    const custom = document.getElementById(`${timeId}-custom`);
+    if (date && timing) date.min = timing.date;
+    if (custom) {
+      custom.min = date?.value === timing?.date ? timing.time : "00:00";
+      custom.setCustomValidity(custom.value && !eventTimeAllowed(timeId, custom.value) ? "Choose an available schedule at least 4 hours from now." : "");
     }
+  }
+}
 
-    refreshCheckoutDateControl(input);
-
-    if (
-      checkoutDatePopoverState.inputId ===
-      input.id
-    ) {
+async function refreshOpenEventAvailability() {
+  if (document.hidden) return;
+  const date = document.getElementById("cco-date") || document.getElementById("cpb-event-date");
+  if (!date) return;
+  try {
+    const selected = date.value || window.BusinessAvailability?.timing()?.today || new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
+    const end = document.getElementById(date.id === "cco-date" ? "cco-end-date" : "cpb-event-end-date")?.value || selected;
+    await window.BusinessAvailability.load(selected, end < selected ? selected : end, { force: true });
+    updateEventTimeMinimums();
+    if (date.id === "cco-date" && date.value) await checkCustomerCheckoutAvailability();
+    if (date.id === "cpb-event-date" && date.value) window.validateCustomPackageSchedule?.({ focus: false });
+    if (checkoutDatePopoverState.inputId) {
+      await loadCheckoutCalendarMonth(checkoutDatePopoverState.month);
       renderCheckoutDatePopover();
     }
+  } catch (error) {
+    const message = document.getElementById("cco-avail-msg");
+    if (message) { message.hidden = false; message.dataset.available = "0"; message.textContent = error.message; syncCustomerCheckoutPaymentState(); }
+  }
+}
 
-    return {
-      dates,
-      selectedUnavailable,
-      selectedDate
-    };
-  };
-
-function getCheckoutDateConstraints(input) {
-  return { minDate: input?.min || "", maxDate: input?.max || "", disabledDates: String(input?.dataset.disabledDates || "").split(",").filter(Boolean) };
+if (typeof document !== "undefined") {
+  document.addEventListener("partyshop:availability-invalidated", () => { refreshOpenEventAvailability(); });
+  document.addEventListener("change", event => {
+    if (isEventScheduleDateInput(event.target)) refreshOpenEventAvailability();
+    if (/^(cco-start-time|cpb-event-start-time)-custom$/.test(event.target?.id || "")) updateEventTimeMinimums();
+  });
+  window.setInterval(refreshOpenEventAvailability, 30000);
 }
 
 function positionCustomerPopover(popover, trigger, estimatedWidth = 360, estimatedHeight = 420) {
@@ -2095,55 +2551,19 @@ function renderCheckoutDatePopover() {
   const monthDate = checkoutDatePopoverState.month || new Date(selected?.year || new Date().getFullYear(), selected?.month ?? new Date().getMonth(), 1);
   checkoutDatePopoverState.month = monthDate;
   const year = monthDate.getFullYear(); const month = monthDate.getMonth();
-  const firstWeekday = new Date(year, month, 1).getDay(); const daysInMonth = new Date(year, month + 1, 0).getDate();
   const constraints = getCheckoutDateConstraints(input);
-  const bookedDateSet =
-  new Set(
-    constraints.disabledDates || []
-  );
-
-const showBookedLegend =
-  input.dataset.blockBookedDates === "1";
   const today = typeof getTodayLocalDateString === "function" ? getTodayLocalDateString() : CustomerUiUtils.toLocalDateValue(new Date().getFullYear(), new Date().getMonth(), new Date().getDate());
-  const days = Array.from({ length: firstWeekday }, () => '<span class="checkout-calendar-blank"></span>');
-  for (let day = 1; day <= daysInMonth; day += 1) {
-    const value =
-  CustomerUiUtils.toLocalDateValue(
-    year,
-    month,
-    day
-  );
-
-const isBooked =
-  bookedDateSet.has(value);
-
-const disabled =
-  CustomerUiUtils.isDateUnavailable(
-    value,
-    constraints
-  );
-
-const ariaLabel =
-  `${formatCheckoutFulfillmentDate(value)}${isBooked ? ", booked" : ""}`;
-
-days.push(
-  `<button type="button" class="checkout-calendar-day ${value === input.value ? "is-selected" : ""} ${value === today ? "is-today" : ""} ${isBooked ? "is-booked" : ""}" data-date-value="${value}" ${disabled ? "disabled" : ""} aria-disabled="${disabled}" aria-label="${escHtml(ariaLabel)}" aria-pressed="${value === input.value}">${day}</button>`
-);
-  }
+  const days = PartyCalendar.monthDays(year, month).map(cell => {
+    if (!cell) return '<span class="checkout-calendar-blank"></span>';
+    const { value, day } = cell;
+    const disabled = CustomerUiUtils.isDateUnavailable(value, constraints);
+    return `<button type="button" class="checkout-calendar-day ${value === input.value ? "is-selected" : ""} ${value === today ? "is-today" : ""}" data-date-value="${value}" ${disabled ? "disabled" : ""} aria-disabled="${disabled}" aria-label="${escHtml(formatCheckoutFulfillmentDate(value))}" aria-pressed="${value === input.value}">${day}</button>`;
+  });
   let layer = document.getElementById("checkout-date-popover-layer");
   if (!layer) { layer = document.createElement("div"); layer.id = "checkout-date-popover-layer"; layer.className = "checkout-calendar-layer"; document.body.appendChild(layer); }
   const todayDisabled = CustomerUiUtils.isDateUnavailable(today, constraints);
-  const bookedLegend =
-  showBookedLegend
-    ? `<div class="checkout-calendar-legend">
-         <span>
-           <i aria-hidden="true"></i>
-           Booked dates are unavailable
-         </span>
-       </div>`
-    : "";
   layer.innerHTML = `<section class="checkout-calendar-popover" role="dialog" aria-label="Choose a date"><header><button type="button" class="js-checkout-calendar-prev" aria-label="Previous month"><span class="material-symbols-rounded">chevron_left</span></button><strong>${monthDate.toLocaleDateString("en-PH", { month: "long", year: "numeric" })}</strong><button type="button" class="js-checkout-calendar-next" aria-label="Next month"><span class="material-symbols-rounded">chevron_right</span></button></header><div class="checkout-calendar-weekdays" aria-hidden="true">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(day => `<span>${day}</span>`).join("")}</div><div class="checkout-calendar-grid">${days.join("")}</div>
-${bookedLegend}<footer>${input.required ? "<span></span>" : '<button type="button" class="js-checkout-calendar-clear">Clear</button>'}<button type="button" class="js-checkout-calendar-today" ${todayDisabled ? 'disabled aria-disabled="true"' : ""}>Today</button></footer></section>`;
+<footer>${input.required ? "<span></span>" : '<button type="button" class="js-checkout-calendar-clear">Clear</button>'}<button type="button" class="js-checkout-calendar-today" ${todayDisabled ? 'disabled aria-disabled="true"' : ""}>Today</button></footer></section>`;
   layer.hidden = false;
   positionCustomerPopover(layer.querySelector(".checkout-calendar-popover"), checkoutDatePopoverState.trigger);
   layer.querySelector(".is-selected:not(:disabled), .is-today:not(:disabled), .checkout-calendar-day:not(:disabled)")?.focus();
@@ -2165,33 +2585,6 @@ async function openCheckoutDatePopover(inputId) {
     restoreFocus: false
   });
 
-  if (
-    input.dataset.blockBookedDates ===
-    "1"
-  ) {
-    await window
-      .syncUnavailableEventDateControl?.(
-        input,
-        {
-          force: true,
-          clearSelected: true
-        }
-      );
-
-    input =
-      document.getElementById(
-        inputId
-      );
-
-    if (
-      !input ||
-      input.disabled ||
-      input.readOnly
-    ) {
-      return;
-    }
-  }
-
   const selected =
     CustomerUiUtils.parseLocalDateParts(
       input.value
@@ -2200,6 +2593,10 @@ async function openCheckoutDatePopover(inputId) {
   checkoutDatePopoverState.trigger = document.querySelector(`.js-checkout-date-trigger[data-date-input="${CSS.escape(inputId)}"]`);
   checkoutDatePopoverState.trigger?.setAttribute("aria-expanded", "true");
   checkoutDatePopoverState.month = selected ? new Date(selected.year, selected.month, 1) : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  if (isEventScheduleDateInput(input)) {
+    try { await loadCheckoutCalendarMonth(checkoutDatePopoverState.month); updateEventTimeMinimums(); }
+    catch (error) { closeCheckoutDatePopover(); showCustomAlert(error.message, "Schedule Availability"); return; }
+  }
   renderCheckoutDatePopover();
 }
 
@@ -2221,9 +2618,14 @@ function selectCheckoutDatePopoverValue(value) {
   closeCheckoutDatePopover();
 }
 
-function changeCheckoutDatePopoverMonth(offset) {
+async function changeCheckoutDatePopoverMonth(offset) {
   const current = checkoutDatePopoverState.month; if (!current) return;
-  checkoutDatePopoverState.month = new Date(current.getFullYear(), current.getMonth() + offset, 1); renderCheckoutDatePopover();
+  const next = new Date(current.getFullYear(), current.getMonth() + offset, 1);
+  if (isEventScheduleDateInput(document.getElementById(checkoutDatePopoverState.inputId))) {
+    try { await loadCheckoutCalendarMonth(next); } catch (error) { showCustomAlert(error.message, "Schedule Availability"); return; }
+  }
+  checkoutDatePopoverState.month = next;
+  renderCheckoutDatePopover();
 }
 
 function formatCheckoutFulfillmentTime(value = "") {
@@ -2244,6 +2646,93 @@ function renderCheckoutEventTimeControl(value = "") {
   return renderCustomerTimeControl({ inputId: "cco-start-time", slotId: "cco-start-time-slot", customId: "cco-start-time-custom", value });
 }
 
+function renderCheckoutEventEndTimeControl(value = "") {
+  return renderCustomerTimeControl({ inputId: "cco-end-time", slotId: "cco-end-time-slot", customId: "cco-end-time-custom", value });
+}
+
+function getSelectedRentalReturnMethod() {
+  return document.querySelector('input[name="rental-return-method"]:checked')?.value || "";
+}
+
+function setCheckoutEventTimeControlValue(inputId, value = "") {
+  const normalized = CustomerUiUtils.normalizeTimeValue(value);
+  const hidden = document.getElementById(inputId);
+  const slot = document.getElementById(`${inputId}-slot`);
+  const custom = document.getElementById(`${inputId}-custom`);
+  const standard = /^([01]\d|2[0-3]):(?:00|30)$/.test(normalized);
+  if (hidden) hidden.value = normalized;
+  if (slot) slot.value = standard ? normalized : normalized ? "custom" : "";
+  if (custom) {
+    custom.value = normalized && !standard ? normalized : "";
+    if (custom.closest(".sale-custom-time-wrap")) custom.closest(".sale-custom-time-wrap").hidden = standard || !normalized;
+  }
+  refreshCustomerTimeControl(inputId);
+}
+
+function syncCheckoutDerivedEventEnd() {
+  const durationHours = getCheckoutDurationPreviewHours();
+  const hasIncludedDuration = durationHours > 0;
+  const endDate = document.getElementById("cco-end-date");
+  const endTime = document.getElementById("cco-end-time");
+  const endDateTrigger = document.getElementById("cco-end-date-trigger");
+  const endTimeTrigger = document.getElementById("cco-end-time-trigger");
+  const endTimeSlot = document.getElementById("cco-end-time-slot");
+  const endTimeCustom = document.getElementById("cco-end-time-custom");
+  const help = document.getElementById("cco-event-end-help");
+  if (!endDate || !endTime) return false;
+
+  if (getActiveAiCheckoutDraftReview()) {
+    endDate.readOnly = true;
+    if (endDateTrigger) endDateTrigger.disabled = true;
+    if (endTimeTrigger) endTimeTrigger.disabled = true;
+    if (endTimeSlot) endTimeSlot.disabled = true;
+    if (endTimeCustom) endTimeCustom.disabled = true;
+    if (help) help.textContent = "Preserved from your Custom Package Builder schedule.";
+    refreshCheckoutDateControl(endDate);
+    refreshCustomerTimeControl("cco-end-time");
+    return hasIncludedDuration;
+  }
+
+  endDate.readOnly = false;
+  delete endTime.dataset.durationMinimum;
+  if (endDateTrigger) endDateTrigger.disabled = false;
+  if (endTimeTrigger) endTimeTrigger.disabled = false;
+  if (endTimeSlot) endTimeSlot.disabled = false;
+  if (endTimeCustom) endTimeCustom.disabled = false;
+
+  if (hasIncludedDuration) {
+    if (help) help.textContent = "Choose your expected event end time. Additional time beyond a service's included duration may incur overtime charges.";
+  } else if (help) {
+    help.textContent = getCheckoutComposition(getActiveCheckoutCart()).hasRentals
+      ? "Choose the actual event end. Rental recovery is scheduled separately."
+      : "Select the expected end date and time of the event.";
+  }
+
+  refreshCheckoutDateControl(endDate);
+  refreshCustomerTimeControl("cco-end-time");
+  return hasIncludedDuration;
+}
+
+function renderRentalReturnMethodControl() {
+  return `<fieldset class="form-group party-form-full rental-return-method" id="rental-return-options"><legend class="form-label is-required">Rental Return Option</legend><div class="rental-return-options" role="radiogroup" aria-label="Rental return option">
+    <label class="rental-return-option"><input type="radio" name="rental-return-method" value="customer_return"><span class="rental-return-choice"><span class="material-symbols-rounded" aria-hidden="true">storefront</span><span><strong>Return to Store</strong><small>Return by next day at 9:00 AM</small></span></span></label>
+    <label class="rental-return-option"><input type="radio" name="rental-return-method" value="staff_pickup"><span class="rental-return-choice"><span class="material-symbols-rounded" aria-hidden="true">local_shipping</span><span><strong>Staff Pickup</strong><small>Pickup next day from 8:30 AM–9:00 AM<br>Pickup location: Event Venue</small></span></span></label>
+  </div></fieldset>`;
+}
+
+function syncCheckoutDynamicRentalControls() {
+  const host = document.getElementById("checkout-rental-return-control");
+  if (!host) return;
+  const hasRentals = getCheckoutComposition(getActiveCheckoutCart()).hasRentals;
+  const selectedMethod = getSelectedRentalReturnMethod();
+  if (hasRentals && !host.querySelector("#rental-return-options")) host.innerHTML = renderRentalReturnMethodControl();
+  if (!hasRentals) host.replaceChildren();
+  if (selectedMethod) {
+    const selected = host.querySelector(`input[name="rental-return-method"][value="${CSS.escape(selectedMethod)}"]`);
+    if (selected) selected.checked = true;
+  }
+}
+
 const customerTimePopoverState = { inputId: "", slotId: "", customId: "", trigger: null };
 
 function refreshCustomerTimeControl(inputId) {
@@ -2252,8 +2741,9 @@ function refreshCustomerTimeControl(inputId) {
   const display = trigger.querySelector("[data-time-display]"); if (display) display.textContent = formatCheckoutFulfillmentTime(input.value);
 }
 
-function openCustomerTimePopover(trigger) {
+async function openCustomerTimePopover(trigger) {
   if (!trigger) return;
+  if (["cco-start-time", "cpb-event-start-time"].includes(trigger.dataset.timeInput)) await refreshOpenEventAvailability();
   closeCheckoutDatePopover({ restoreFocus: false });
   closeCustomerTimePopover({ restoreFocus: false });
   Object.assign(customerTimePopoverState, { inputId: trigger.dataset.timeInput || "", slotId: trigger.dataset.timeSlot || "", customId: trigger.dataset.timeCustom || "", trigger });
@@ -2261,7 +2751,7 @@ function openCustomerTimePopover(trigger) {
   const input = document.getElementById(customerTimePopoverState.inputId); const selected = CustomerUiUtils.normalizeTimeValue(input?.value || "");
   let layer = document.getElementById("customer-time-popover-layer");
   if (!layer) { layer = document.createElement("div"); layer.id = "customer-time-popover-layer"; layer.className = "customer-time-layer"; document.body.appendChild(layer); }
-  const options = CustomerUiUtils.getHalfHourTimeOptions().map(value => `<button type="button" class="customer-time-option ${value === selected ? "is-selected" : ""}" role="option" aria-selected="${value === selected}" data-time-value="${value}">${escHtml(formatCheckoutFulfillmentTime(value))}</button>`).join("");
+  const options = CustomerUiUtils.getHalfHourTimeOptions().map(value => `<button type="button" class="customer-time-option ${value === selected ? "is-selected" : ""}" role="option" aria-selected="${value === selected}" data-time-value="${value}" ${eventTimeAllowed(customerTimePopoverState.inputId, value) ? "" : 'disabled aria-disabled="true"'}>${escHtml(formatCheckoutFulfillmentTime(value))}</button>`).join("");
   const customSelected = Boolean(selected && !/:(?:00|30)$/.test(selected));
   layer.innerHTML = `<div class="customer-time-popover" role="listbox" aria-label="Choose a time">${options}<button type="button" class="customer-time-option customer-time-custom-option ${customSelected ? "is-selected" : ""}" role="option" aria-selected="${customSelected}" data-time-value="custom">Custom time\u2026</button></div>`;
   const popover = layer.querySelector(".customer-time-popover"); positionCustomerPopover(popover, trigger, 280, 250);
@@ -2287,7 +2777,7 @@ function selectCustomerTimeValue(value) {
     slot.value = "custom"; custom?.closest(".sale-custom-time-wrap")?.removeAttribute("hidden");
     closeCustomerTimePopover({ restoreFocus: false }); slot.dispatchEvent(new Event("change", { bubbles: true })); custom?.focus(); return;
   }
-  const normalized = CustomerUiUtils.normalizeTimeValue(value); if (!normalized) return;
+  const normalized = CustomerUiUtils.normalizeTimeValue(value); if (!normalized || !eventTimeAllowed(inputId, normalized)) return;
   input.value = normalized; slot.value = normalized; if (custom) { custom.value = ""; custom.closest(".sale-custom-time-wrap").hidden = true; }
   refreshCustomerTimeControl(inputId);
   const trigger = document.getElementById(`${inputId}-trigger`); if (trigger && typeof clearCheckoutFieldError === "function") clearCheckoutFieldError(trigger);
@@ -2296,34 +2786,200 @@ function selectCustomerTimeValue(value) {
 }
 
 function captureCheckoutEventTimeInput(input) {
-  if (!input || !["cco-start-time-slot", "cco-start-time-custom"].includes(input.id)) return false;
-  const hidden = document.getElementById("cco-start-time"); const slot = document.getElementById("cco-start-time-slot"); const custom = document.getElementById("cco-start-time-custom");
+  if (!input || !["cco-start-time-slot", "cco-start-time-custom", "cco-end-time-slot", "cco-end-time-custom"].includes(input.id)) return false;
+  const prefix = input.id.startsWith("cco-end-time") ? "cco-end-time" : "cco-start-time";
+  const hidden = document.getElementById(prefix); const slot = document.getElementById(`${prefix}-slot`); const custom = document.getElementById(`${prefix}-custom`);
   const usesCustom = slot?.value === "custom";
   if (custom?.closest(".sale-custom-time-wrap")) custom.closest(".sale-custom-time-wrap").hidden = !usesCustom;
   if (hidden) hidden.value = usesCustom ? CustomerUiUtils.normalizeTimeValue(custom?.value || "") : CustomerUiUtils.normalizeTimeValue(slot?.value || "");
-  refreshCustomerTimeControl("cco-start-time");
+  refreshCustomerTimeControl(prefix);
+  if (prefix === "cco-start-time") {
+    syncCheckoutDerivedEventEnd();
+    syncCombinedShopFulfillmentFromEvent();
+  }
+  return true;
+}
+
+const checkoutVenueLevels = Object.freeze({
+  province: { input: "cco-venue-province", code: "cco-venue-province-code", list: "cco-venue-province-list" },
+  city: { input: "cco-venue-city", code: "cco-venue-city-code", list: "cco-venue-city-list", parent: "province" },
+  barangay: { input: "cco-venue-barangay", code: "cco-venue-barangay-code", list: "cco-venue-barangay-list", parent: "city" }
+});
+let checkoutVenueSearchTimer = null;
+
+function formatCheckoutBarangay(value) {
+  const text = String(value || "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  return /^(?:barangay|brgy\.?)\b/i.test(text)
+    ? text
+    : `Barangay ${text}`;
+}
+
+function getCheckoutStructuredVenueValues() {
+  const value = id => document.getElementById(id)?.value.trim() || "";
+  const venue = {
+    venue_name: value("cco-venue-name"),
+    venue_house_unit: value("cco-venue-house-unit"),
+    venue_street: value("cco-venue-street"),
+    venue_barangay: value("cco-venue-barangay"),
+    venue_barangay_code: value("cco-venue-barangay-code"),
+    venue_city: value("cco-venue-city"),
+    venue_city_code: value("cco-venue-city-code"),
+    venue_province: value("cco-venue-province"),
+    venue_province_code: value("cco-venue-province-code")
+  };
+  venue.venue_address = [
+    venue.venue_name,
+    venue.venue_house_unit,
+    venue.venue_street,
+    formatCheckoutBarangay(venue.venue_barangay),
+    venue.venue_city,
+    venue.venue_province
+  ].filter(Boolean).join(", ");
+  return venue;
+}
+
+function getCheckoutVenueDisplay() {
+  return getCheckoutStructuredVenueValues().venue_address;
+}
+
+function validateCheckoutStructuredVenue() {
+  const venue = getCheckoutStructuredVenueValues();
+  for (const [field, fieldId, message] of [
+    ["venue_street", "cco-venue-street", "Enter the Street / Subdivision / Purok."],
+    ["venue_province_code", "cco-venue-province", "Select a Province from the official PSGC choices."],
+    ["venue_city_code", "cco-venue-city", "Select a City / Municipality from the official PSGC choices."],
+    ["venue_barangay_code", "cco-venue-barangay", "Select a Barangay from the official PSGC choices."]
+  ]) {
+    if (!venue[field]) return { ok: false, message, fieldId };
+  }
+  return { ok: true, venue };
+}
+
+function setCheckoutVenueDirectoryStatus(message = "", unavailable = false) {
+  const status = document.getElementById("cco-venue-directory-status");
+  if (!status) return;
+  status.textContent = message;
+  status.hidden = !message;
+  status.classList.toggle("is-unavailable", unavailable);
+}
+
+function closeCheckoutVenueLists(exceptLevel = "") {
+  Object.entries(checkoutVenueLevels).forEach(([level, config]) => {
+    if (level === exceptLevel) return;
+    const input = document.getElementById(config.input);
+    const list = document.getElementById(config.list);
+    if (input) input.setAttribute("aria-expanded", "false");
+    if (list) list.hidden = true;
+  });
+}
+
+function clearCheckoutVenueLevel(level) {
+  const config = checkoutVenueLevels[level];
+  if (!config) return;
+  const input = document.getElementById(config.input);
+  const code = document.getElementById(config.code);
+  if (input) input.value = "";
+  if (code) code.value = "";
+}
+
+function resetCheckoutVenueDescendants(level) {
+  if (level === "province") {
+    clearCheckoutVenueLevel("city");
+    clearCheckoutVenueLevel("barangay");
+  } else if (level === "city") {
+    clearCheckoutVenueLevel("barangay");
+  }
+  const provinceCode = document.getElementById("cco-venue-province-code")?.value || "";
+  const cityCode = document.getElementById("cco-venue-city-code")?.value || "";
+  const city = document.getElementById("cco-venue-city");
+  const barangay = document.getElementById("cco-venue-barangay");
+  if (city) city.disabled = !provinceCode;
+  if (barangay) barangay.disabled = !cityCode;
+}
+
+async function loadCheckoutVenueOptions(level, query = "") {
+  const config = checkoutVenueLevels[level];
+  const input = document.getElementById(config?.input);
+  const list = document.getElementById(config?.list);
+  if (!config || !input || !list || input.disabled) return;
+  const parentCode = config.parent ? document.getElementById(checkoutVenueLevels[config.parent].code)?.value || "" : "";
+  if (config.parent && !parentCode) return;
+  const params = new URLSearchParams({ level, q: query });
+  if (parentCode) params.set("parent_code", parentCode);
+  input.setAttribute("aria-busy", "true");
+  try {
+    const response = await fetch(`/api/locations/psgc?${params}`, { credentials: "same-origin" });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.message || "Location directory unavailable.");
+    const options = Array.isArray(data.options) ? data.options : [];
+    list.innerHTML = options.length
+      ? options.map(option => `<button type="button" class="checkout-venue-option" role="option" data-venue-level="${level}" data-code="${escHtml(option.code)}" data-name="${escHtml(option.name)}">${escHtml(option.name)}</button>`).join("")
+      : '<p class="checkout-venue-empty">No matching official locations.</p>';
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    setCheckoutVenueDirectoryStatus("Official PSGC location choices loaded.");
+    closeCheckoutVenueLists(level);
+  } catch (error) {
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    setCheckoutVenueDirectoryStatus(error.message || "The official PSGC location directory is unavailable.", true);
+  } finally {
+    input.removeAttribute("aria-busy");
+  }
+}
+
+function captureCheckoutVenueInput(input) {
+  const level = Object.keys(checkoutVenueLevels).find(key => checkoutVenueLevels[key].input === input?.id);
+  if (!level) return false;
+  document.getElementById(checkoutVenueLevels[level].code).value = "";
+  resetCheckoutVenueDescendants(level);
+  clearTimeout(checkoutVenueSearchTimer);
+  checkoutVenueSearchTimer = setTimeout(() => loadCheckoutVenueOptions(level, input.value.trim()), 180);
   syncCombinedShopFulfillmentFromEvent();
   return true;
 }
 
-function applyCustomPackageCheckoutResumeDetails() {
-  const saved = window.customPackageCheckoutResumeDetails;
-  if (!window.aiCheckoutDraft?.review || !saved) return;
-  const endDate = document.getElementById("cco-end-date"); const venue = document.getElementById("cco-venue-address");
-  if (endDate && saved.endDate) endDate.value = saved.endDate;
-  if (venue && saved.address) venue.value = saved.address;
-  const hidden = document.getElementById("cco-start-time"); const slot = document.getElementById("cco-start-time-slot"); const custom = document.getElementById("cco-start-time-custom");
-  if (hidden && saved.time) {
-    hidden.value = saved.time;
-    const standard = /^([01]\d|2[0-3]):(?:00|30)$/.test(saved.time);
-    if (slot) slot.value = standard ? saved.time : "custom";
-    if (custom) { custom.value = standard ? "" : saved.time; custom.closest(".sale-custom-time-wrap").hidden = standard; }
-  }
-  refreshCustomerTimeControl("cco-start-time");
-  syncCheckoutDateRange();
+function applyCheckoutVenueOption(option) {
+  const level = option?.dataset.venueLevel;
+  const config = checkoutVenueLevels[level];
+  if (!config) return;
+  document.getElementById(config.input).value = option.dataset.name || "";
+  document.getElementById(config.code).value = option.dataset.code || "";
+  resetCheckoutVenueDescendants(level);
+  closeCheckoutVenueLists();
+  clearCheckoutFieldError?.(document.getElementById(config.input));
+  markCheckoutAttemptForReview?.();
   syncCombinedShopFulfillmentFromEvent();
-  [endDate, document.getElementById("cco-date")].filter(Boolean).forEach(refreshCheckoutDateControl);
 }
+
+document.addEventListener("focusin", event => {
+  const level = Object.keys(checkoutVenueLevels).find(key => checkoutVenueLevels[key].input === event.target?.id);
+  if (level) loadCheckoutVenueOptions(level, event.target.value.trim());
+});
+document.addEventListener("click", event => {
+  const option = event.target.closest?.(".checkout-venue-option");
+  if (option) return applyCheckoutVenueOption(option);
+  if (!event.target.closest?.(".checkout-venue-combobox")) closeCheckoutVenueLists();
+});
+document.addEventListener("keydown", event => {
+  const inputLevel = Object.keys(checkoutVenueLevels).find(key => checkoutVenueLevels[key].input === event.target?.id);
+  if (!inputLevel) return;
+  const list = document.getElementById(checkoutVenueLevels[inputLevel].list);
+  const options = Array.from(list?.querySelectorAll(".checkout-venue-option") || []);
+  if (event.key === "Escape") return closeCheckoutVenueLists();
+  if (event.key === "ArrowDown" && options.length) { event.preventDefault(); options[0].focus(); }
+});
+document.addEventListener("keydown", event => {
+  const option = event.target.closest?.(".checkout-venue-option");
+  if (!option) return;
+  const options = Array.from(option.parentElement.querySelectorAll(".checkout-venue-option"));
+  const index = options.indexOf(option);
+  if (event.key === "Enter" || event.key === " ") { event.preventDefault(); applyCheckoutVenueOption(option); }
+  if (event.key === "ArrowDown" && options[index + 1]) { event.preventDefault(); options[index + 1].focus(); }
+  if (event.key === "ArrowUp") { event.preventDefault(); (options[index - 1] || document.getElementById(checkoutVenueLevels[option.dataset.venueLevel].input))?.focus(); }
+  if (event.key === "Escape") closeCheckoutVenueLists();
+});
 
 function isCombinedShopFulfillmentLinked() {
   return checkoutWizardState.mode === "combined" && getCheckoutShopFulfillmentState().linkedToEvent;
@@ -2334,8 +2990,7 @@ function restoreCombinedCheckoutEventSnapshot() {
   const state = getCheckoutShopFulfillmentState();
   const fields = [
     ["cco-date", state.eventDate],
-    ["cco-start-time", state.eventTime],
-    ["cco-venue-address", state.eventAddress]
+    ["cco-start-time", state.eventTime]
   ];
   fields.forEach(([id, value]) => {
     const input = document.getElementById(id);
@@ -2348,7 +3003,7 @@ function syncCombinedShopFulfillmentFromEvent() {
   if (checkoutWizardState.mode !== "combined") return state;
   const eventDate = document.getElementById("cco-date")?.value || "";
   const eventTime = document.getElementById("cco-start-time")?.value || "";
-  const eventAddress = document.getElementById("cco-venue-address")?.value.trim() || "";
+  const eventAddress = getCheckoutVenueDisplay();
   state.eventDate = eventDate;
   state.eventTime = eventTime;
   state.eventAddress = eventAddress;
@@ -2419,6 +3074,10 @@ function applyCheckoutShopFulfillmentState() {
   if (notesInput && document.activeElement !== notesInput) notesInput.value = state.notes;
 
   if (method === "delivery") {
+    if (customTime) {
+      customTime.removeAttribute("max");
+      customTime.setCustomValidity("");
+    }
     addressInput.disabled = false;
     addressInput.required = true;
     addressInput.setAttribute("aria-required", "true");
@@ -2444,6 +3103,10 @@ function applyCheckoutShopFulfillmentState() {
 
     if (timeHint) {
       timeHint.textContent = "Select the preferred delivery time.";
+    }
+    if (customTime) {
+      customTime.removeAttribute("max");
+      customTime.setCustomValidity("");
     }
 
     window.syncCustomerRequiredFields?.(document.getElementById("sale-fulfillment-panel") || document);
@@ -2473,8 +3136,32 @@ function applyCheckoutShopFulfillmentState() {
     timeLabel.textContent = "Pickup Time";
   }
 
+  const enforceStandalonePickupCutoff = isStandaloneShopItemsCheckoutContext();
+  const pickupCheck = enforceStandalonePickupCutoff && state.time
+    ? validateSalePickupScheduleClient(state.date || getManilaNoticeCutoff(240).date, state.time)
+    : { ok: true, message: "" };
+  const minWindow = getManilaNoticeCutoff(240);
+  const todayHasNoPickupSlots = enforceStandalonePickupCutoff
+    && state.date === minWindow.today
+    && (minWindow.date > minWindow.today || minWindow.time > SALE_PICKUP_CUTOFF_TIME);
+  if (customTime) {
+    if (enforceStandalonePickupCutoff) {
+      customTime.max = SALE_PICKUP_CUTOFF_TIME;
+    } else {
+      customTime.removeAttribute("max");
+    }
+    customTime.setCustomValidity(!pickupCheck.ok ? pickupCheck.message : "");
+  }
   if (timeHint) {
-    timeHint.textContent = "Select the preferred pickup time.";
+    if (!enforceStandalonePickupCutoff) {
+      timeHint.textContent = "Select your store pickup time for this checkout.";
+    } else if (!pickupCheck.ok) {
+      timeHint.textContent = pickupCheck.message;
+    } else if (todayHasNoPickupSlots) {
+      timeHint.textContent = "Same-day pickup has passed today's cutoff (minimum 4 hours notice, latest 7:00 PM Philippine time). Please select a later date.";
+    } else {
+      timeHint.textContent = "Store pickup is available until 7:00 PM (Philippine time), at least 4 hours in advance.";
+    }
   }
   window.syncCustomerRequiredFields?.(document.getElementById("sale-fulfillment-panel") || document);
 }
@@ -2503,7 +3190,7 @@ function setCombinedShopFulfillmentLinked(linked) {
 function captureCheckoutShopFulfillmentInput(input) {
   const state = getCheckoutShopFulfillmentState();
   if (!input) return;
-  if (["cco-date", "cco-start-time", "cco-venue-address"].includes(input.id)) {
+  if (["cco-date", "cco-start-time"].includes(input.id) || input.id?.startsWith("cco-venue-")) {
     syncCombinedShopFulfillmentFromEvent();
     return;
   }
@@ -2570,7 +3257,7 @@ function validateLinkedCombinedShopFulfillment() {
   const values = getCheckoutShopFulfillmentValues();
   const eventDate = document.getElementById("cco-date")?.value || "";
   const eventTime = document.getElementById("cco-start-time")?.value || "";
-  const eventAddress = document.getElementById("cco-venue-address")?.value.trim() || "";
+  const eventAddress = getCheckoutVenueDisplay();
   const ok = values.method === "delivery" && values.date === eventDate && values.time === eventTime && values.address === eventAddress;
   return { ok, message: ok ? "" : "Shop fulfillment could not be synchronized with the current event details. Review the event date, time, and venue." };
 }
@@ -2613,6 +3300,7 @@ async function renderCustomerCheckout() {
   const loggedInUser = await getCheckoutAuthenticatedCustomer();
 
   if (!itemsEl || !totalEl) return;
+  restoreCheckoutFormDraft();
   if (isCombined) restoreCombinedCheckoutEventSnapshot();
   if (composition.hasBookingItems) {
     await refreshCheckoutCurrentServiceData();
@@ -2624,7 +3312,6 @@ async function renderCustomerCheckout() {
   const nameInput = document.getElementById("cco-name");
   const emailInput = document.getElementById("cco-email");
   const phoneInput = document.getElementById("cco-phone");
-  const venueInput = document.getElementById("cco-venue-address");
   const salePickupDateInput = document.getElementById("sale-pickup-date");
   const saleContactPhoneInput = document.getElementById("sale-contact-phone");
  
@@ -2632,7 +3319,6 @@ async function renderCustomerCheckout() {
   if (nameInput) nameInput.value = loggedInUser?.full_name || "";
   if (emailInput) emailInput.value = loggedInUser?.email || "";
   if (phoneInput) phoneInput.value = loggedInUser?.phone || "";
-  if (venueInput && !venueInput.value) venueInput.value = loggedInUser?.address || "";
   if (composition.hasSaleItems) {
     const fulfillmentState = getCheckoutShopFulfillmentState();
     if (!fulfillmentState.contactPhoneTouched) fulfillmentState.contactPhone = loggedInUser?.phone || "";
@@ -2651,8 +3337,9 @@ async function renderCustomerCheckout() {
     setupCustomerCheckoutDateField();
     syncCheckoutDateRange();
     applyTrustedAiCheckoutDraftToForm();
-    applyCustomPackageCheckoutResumeDetails();
-    // Load event add-on services panel (Catering, Photography & Video, Host / Emcee)
+    syncCheckoutDynamicRentalControls();
+    syncCheckoutDerivedEventEnd();
+
     setTimeout(loadEventAddonPanel, 80);
   }
 
@@ -2716,7 +3403,8 @@ async function renderCustomerCheckout() {
       : "",
     composition.hasSaleItems
       ? renderCheckoutSummarySection("Shop Fulfillment", "", `<div class="party-summary-empty-row"><span class="material-symbols-rounded">local_shipping</span><div><strong>Pickup or delivery</strong><small>Complete the fulfillment fields before payment.</small></div></div>`)
-      : ""
+      : "",
+    renderCheckoutCustomizationRequests([...composition.bookingItems, ...composition.saleItems, ...selectedAddons, ...getPackageCustomizationReviewItems()])
   ].filter(Boolean);
 
   itemsEl.innerHTML = `
@@ -2769,12 +3457,16 @@ async function renderCustomerCheckout() {
   `;
 
   totalEl.textContent = formatPesoText(requiredNow);
-  if (composition.hasBookingItems) applyTrustedAiCheckoutDraftToForm();
+  if (composition.hasBookingItems) { applyTrustedAiCheckoutDraftToForm(); await refreshOpenEventAvailability(); }
   if (isCombined) syncCombinedShopFulfillmentFromEvent();
   else if (composition.hasSaleItems) updateSaleFulfillmentFields();
+  restoreCheckoutFormDraft({ finish: true });
   syncCustomerCheckoutPaymentState();
   updateCheckoutProgressState();
   window.syncCustomerRequiredFields?.(document.querySelector(".party-checkout-page") || document);
+  if (composition.hasBookingItems && !rentalOnly && typeof queueCustomerFlexibleAvailabilityPreview === "function") {
+    queueCustomerFlexibleAvailabilityPreview();
+  }
 }
 
 function showCheckoutValidationError(message, fieldId) {
@@ -2788,7 +3480,10 @@ function showCheckoutValidationError(message, fieldId) {
   error.textContent = message;
   field.setAttribute("aria-describedby", error.id);
   (field.closest(".form-group, .rental-checkout-agreement") || field.parentElement)?.appendChild(error);
-  const visibleField = document.querySelector(`.js-checkout-date-trigger[data-date-input="${CSS.escape(fieldId)}"]`) || (fieldId === "cco-start-time" ? (document.getElementById("cco-start-time-slot")?.value === "custom" ? document.getElementById("cco-start-time-custom") : document.getElementById("cco-start-time-trigger")) : field);
+  const timePrefix = ["cco-start-time", "cco-end-time"].includes(fieldId) ? fieldId : "";
+  const visibleField = document.querySelector(`.js-checkout-date-trigger[data-date-input="${CSS.escape(fieldId)}"]`) || (timePrefix
+    ? (document.getElementById(`${timePrefix}-slot`)?.value === "custom" ? document.getElementById(`${timePrefix}-custom`) : document.getElementById(`${timePrefix}-trigger`))
+    : fieldId === "rental-return-options" ? field.querySelector('input[name="rental-return-method"]') : field);
   visibleField?.setAttribute("aria-invalid", "true");
   visibleField?.focus({ preventScroll: true });
   visibleField?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -2802,10 +3497,10 @@ function clearCheckoutFieldError(field) {
   field.removeAttribute("aria-invalid");
   field.removeAttribute("aria-describedby");
   document.querySelector(`.js-checkout-date-trigger[data-date-input="${CSS.escape(field.id || "")}"]`)?.removeAttribute("aria-invalid");
-  if (field.id === "cco-start-time") {
-    document.getElementById("cco-start-time-slot")?.removeAttribute("aria-invalid");
-    document.getElementById("cco-start-time-custom")?.removeAttribute("aria-invalid");
-    document.getElementById("cco-start-time-trigger")?.removeAttribute("aria-invalid");
+  if (["cco-start-time", "cco-end-time"].includes(field.id)) {
+    document.getElementById(`${field.id}-slot`)?.removeAttribute("aria-invalid");
+    document.getElementById(`${field.id}-custom`)?.removeAttribute("aria-invalid");
+    document.getElementById(`${field.id}-trigger`)?.removeAttribute("aria-invalid");
   }
 }
 
@@ -3278,73 +3973,65 @@ function validateCheckoutSupportedEventTypeSelection(value = "") {
 
 function checkoutRequiresCateringGuestCount() {
   if (activeAiCheckoutDraftHasCatering()) return true;
-  if (getActiveDirectPackageBooking()) return false;
+  const packageSelection = getActiveDirectPackageBooking()
+    || getActiveCheckoutCart().find(item => item.type === "package");
+  if (packageSelection) {
+    const services = packageSelection.includedServices || packageSelection.rawServices || [];
+    return services.some(service => normalizeServiceCategoryName(service.category || "") === "Catering");
+  }
   return getSelectedCateringServicesForValidation(
     getActiveCheckoutCart(),
     getSelectedCheckoutAddons()
-  ).some(service => {
-    const current = getCurrentCheckoutService(service);
-    const legacy = parseCateringDescription(current.description || "").details;
-    return Number(current.min_pax ?? legacy.minimum_pax ?? 0) > 0
-      || Number(current.max_pax ?? legacy.maximum_pax ?? 0) > 0;
-  });
+  ).length > 0;
+}
+
+function getTrustedCheckoutCateringPax() {
+  if (activeAiCheckoutDraftHasCatering()) return getTrustedAiCheckoutCateringPax();
+  const packageSelection = getActiveDirectPackageBooking()
+    || getActiveCheckoutCart().find(item => item.type === "package");
+  if (packageSelection && checkoutRequiresCateringGuestCount()) {
+    const pax = Number(packageSelection.max_pax || packageSelection.min_pax || 0);
+    if (Number.isInteger(pax) && pax > 0) return pax;
+  }
+  const values = getSelectedCateringServicesForValidation(
+    getActiveCheckoutCart(),
+    getSelectedCheckoutAddons()
+  ).map(service => Number(
+    service.host_selection?.catering_pax ??
+    service.configuration?.catering_pax ??
+    service.catering_pax
+  )).filter(value => Number.isInteger(value) && value > 0);
+  return values.length ? Math.max(...values) : null;
 }
 
 function syncCheckoutCateringGuestField() {
   const group = document.getElementById("cco-catering-guests-group");
-  const input = document.getElementById("cco-catering-guests");
-  if (!group || !input) return;
-  const trustedAiCatering = activeAiCheckoutDraftHasCatering();
-  if (trustedAiCatering) {
-    const trustedPax = getTrustedAiCheckoutCateringPax();
-    group.hidden = false;
-    input.required = true;
-    input.readOnly = true;
-    input.dataset.aiCheckoutLocked = "1";
-    input.setAttribute("aria-required", "true");
-    input.setAttribute("aria-readonly", "true");
-    input.value = trustedPax ? String(trustedPax) : "";
-    const help = group.querySelector("small:not(.checkout-field-error)");
-    if (help) help.textContent = "Set from your Custom Package Builder planning.";
-    clearCheckoutFieldError(input);
-    return;
-  }
-  const isRequired = checkoutRequiresCateringGuestCount();
-  const wasAiLocked = input.dataset.aiCheckoutLocked === "1";
-  group.hidden = !isRequired;
-  input.required = isRequired;
-  input.readOnly = false;
-  delete input.dataset.aiCheckoutLocked;
-  input.removeAttribute("aria-readonly");
-  if (wasAiLocked) input.value = "";
-  const help = group.querySelector("small:not(.checkout-field-error)");
-  if (help) help.textContent = "Enter the number of guests for Catering capacity and menu preparation.";
-  if (isRequired) input.setAttribute("aria-required", "true");
-  else {
-    input.removeAttribute("aria-required");
-    input.value = "";
-    clearCheckoutFieldError(input);
-  }
+  if (!group) return;
+  const hasCatering = checkoutRequiresCateringGuestCount();
+  const trustedPax = getTrustedCheckoutCateringPax();
+  group.hidden = !hasCatering;
+  group.replaceChildren();
+  if (!hasCatering) return;
+  const label = document.createElement("span");
+  label.className = "form-label";
+  label.textContent = "Catering";
+  const value = document.createElement("strong");
+  value.textContent = trustedPax ? `${trustedPax} guests` : "Pax unavailable";
+  const help = document.createElement("small");
+  help.textContent = activeAiCheckoutDraftHasCatering()
+    ? "Set from your Custom Package Builder configuration."
+    : "Set from the selected Catering configuration.";
+  group.append(label, value, help);
 }
 
 function validateCheckoutCateringGuests() {
-  if (activeAiCheckoutDraftHasCatering()) {
-    const trustedPax = getTrustedAiCheckoutCateringPax();
-    syncCheckoutCateringGuestField();
-    if (!trustedPax) return { ok: false, value: null, message: "Catering guest count is missing from this Custom Package. Review the Catering details in the Custom Package Builder before checkout." };
-    const trustedValidation = validateCateringGuestCount(
-      trustedPax,
-      getSelectedCateringServicesForValidation(getActiveCheckoutCart(), getSelectedCheckoutAddons())
-    );
-    return trustedValidation.ok ? { ok: true, value: trustedPax } : { ok: false, value: null, message: trustedValidation.message };
+  if (!checkoutRequiresCateringGuestCount()) {
+    const guestCount = Number(getActiveAiCheckoutDraftReview()?.guest_count || 0);
+    return { ok: true, value: Number.isInteger(guestCount) && guestCount > 0 ? guestCount : null };
   }
-  if (!checkoutRequiresCateringGuestCount()) return { ok: true, value: null };
-  const rawValue = String(document.getElementById("cco-catering-guests")?.value || "").trim();
-  if (!rawValue) return { ok: false, value: null, message: "Enter the Catering guest count." };
-  if (!/^\d+$/.test(rawValue) || Number(rawValue) <= 0) {
-    return { ok: false, value: null, message: "Catering guest count must be a positive whole number." };
-  }
-  const value = Number(rawValue);
+  const value = getTrustedCheckoutCateringPax();
+  syncCheckoutCateringGuestField();
+  if (!value) return { ok: false, value: null, message: "Catering pax is missing from the selected configuration. Review the Catering selection before checkout." };
   const cateringValidation = validateCateringGuestCount(
     value,
     getSelectedCateringServicesForValidation(getActiveCheckoutCart(), getSelectedCheckoutAddons())
@@ -3394,23 +4081,35 @@ function validateCheckoutDetailsStep() {
     const endDate = dateOnly(document.getElementById("cco-end-date")?.value) || startDate;
     if (!startDate) return showCheckoutValidationError("Select the event start date.", "cco-date");
     if (isPastBookingDate(startDate)) return showCheckoutValidationError("Choose today or a future date.", "cco-date");
-    if (composition.hasRentals && !document.getElementById("cco-end-date")?.value) return showCheckoutValidationError("Select the rental end date.", "cco-end-date");
+    if (!document.getElementById("cco-end-date")?.value) return showCheckoutValidationError("Select the event end date.", "cco-end-date");
     if (endDate < startDate) return showCheckoutValidationError("End date cannot be earlier than start date.", "cco-end-date");
     const startTime = document.getElementById("cco-start-time")?.value || "";
     if (!startTime) return showCheckoutValidationError("Select the event start time.", "cco-start-time");
     const timeCheck = validateEventStartTime(startDate, startTime);
     if (!timeCheck.ok) return showCheckoutValidationError(timeCheck.message, "cco-start-time");
+    const endTime = document.getElementById("cco-end-time")?.value || "";
+    const scheduleCheck = CustomerUiUtils.validateEventDateTimeRange({
+      startDate,
+      startTime,
+      endDate,
+      endTime
+    });
+    if (!scheduleCheck.ok) return showCheckoutValidationError(scheduleCheck.message, "cco-end-time");
+    if (composition.hasRentals && !getSelectedRentalReturnMethod()) {
+      return showCheckoutValidationError("Choose Return to Store or Staff Pickup.", "rental-return-options");
+    }
     const eventTypeValidation = validateCheckoutSupportedEventTypeSelection(document.getElementById("cco-event-type")?.value);
     if (!eventTypeValidation.ok) {
       showCheckoutValidationError(eventTypeValidation.message, "cco-event-type");
       showCustomAlert(eventTypeValidation.message, "Check Event Type");
       return false;
     }
-    if (!document.getElementById("cco-venue-address")?.value.trim()) return showCheckoutValidationError("Enter the event venue or address.", "cco-venue-address");
+    const venueValidation = validateCheckoutStructuredVenue();
+    if (!venueValidation.ok) return showCheckoutValidationError(venueValidation.message, venueValidation.fieldId);
     const cateringGuestsValidation = validateCheckoutCateringGuests();
     if (!cateringGuestsValidation.ok) {
-      showCheckoutValidationError(cateringGuestsValidation.message, "cco-catering-guests");
-      showCustomAlert(cateringGuestsValidation.message, "Check Catering Guest Count");
+      showCheckoutValidationError(cateringGuestsValidation.message, "cco-catering-guests-group");
+      showCustomAlert(cateringGuestsValidation.message, "Check Catering Pax");
       return false;
     }
     if (composition.hasRentals && document.getElementById("cco-avail-msg")?.dataset.available !== "1") return showCheckoutValidationError("Choose an available rental date range.", "cco-date");
@@ -3421,6 +4120,12 @@ function validateCheckoutDetailsStep() {
     const fulfillment = getCheckoutShopFulfillmentValues();
     if (!fulfillment.date) return showCheckoutValidationError(`Select a ${fulfillment.method} date.`, "sale-pickup-date");
     if (!fulfillment.time) return showCheckoutValidationError(`Select a ${fulfillment.method} time.`, getCheckoutShopFulfillmentTimeFieldId());
+    if (fulfillment.method === "pickup" && isStandaloneShopItemsCheckoutContext()) {
+      const pickupValidation = validateSalePickupScheduleClient(fulfillment.date, fulfillment.time);
+      if (!pickupValidation.ok) {
+        return showCheckoutValidationError(pickupValidation.message, getCheckoutShopFulfillmentTimeFieldId());
+      }
+    }
     if (!fulfillment.contactPhone) return showCheckoutValidationError("Enter a contact phone number.", "sale-contact-phone");
     const contactPhoneError = getCustomerProfilePhoneValidationMessage(fulfillment.contactPhone);
     if (contactPhoneError) return showCheckoutValidationError(contactPhoneError, "sale-contact-phone");
@@ -3431,7 +4136,6 @@ function validateCheckoutDetailsStep() {
 
 function validateCheckoutPaymentStep() {
   if (!["50_percent", "full"].includes(getSelectedBookingPaymentPlan())) return false;
-  if (!document.getElementById("cco-agree-terms")?.checked) return showCheckoutValidationError(`Please confirm: ${getCheckoutAgreementCopy(checkoutWizardState.mode)}`, "cco-agree-terms");
   return true;
 }
 
@@ -3441,9 +4145,40 @@ function validateCheckoutWizardStep(step = checkoutWizardState.currentStep) {
   if (step === 2) return validateCheckoutDetailsStep();
   if (step === 3 && checkoutWizardState.mode !== "sale") return validateCheckoutPaymentStep();
   if (step === 3 && checkoutWizardState.mode === "sale") {
-    if (!document.getElementById("cco-agree-terms")?.checked) return showCheckoutValidationError(`Please confirm: ${getCheckoutAgreementCopy("sale")}`, "cco-agree-terms");
   }
   return true;
+}
+
+
+function resolveCheckoutServerReviewTarget(data = {}) {
+  const code = String(data.code || "");
+  const text = `${data.field || ""} ${data.message || ""}`.toLowerCase();
+  const finalStep = getCheckoutWizardFinalStep();
+  if (code === "CHECKOUT_ATTEMPT_MISMATCH") return { step: 1, fieldId: "", kind: "selection" };
+  if (/four.hour|4.hour|closed|closure|schedule|time|date|availab|pickup|7:00\s*pm/.test(text)) {
+    const isShopPickup = /pickup|shop/i.test(text);
+    const fieldId = isShopPickup
+      ? (/time|7:00\s*pm/.test(text) && !/date/.test(text) ? getCheckoutShopFulfillmentTimeFieldId() : "sale-pickup-date")
+      : (/time/.test(text) && !/date/.test(text) ? "cco-start-time" : "cco-date");
+    return { step: 2, fieldId, kind: "schedule" };
+  }
+  if (/venue|barangay|street|city|province|location/.test(text)) return { step: 2, fieldId: "cco-venue-street", kind: "venue" };
+  if (/event type/.test(text)) return { step: 2, fieldId: "cco-event-type", kind: "event_type" };
+  if (code === "CHECKOUT_TOTAL_CHANGED" || /price|pricing|total|amount/.test(text)) return { step: finalStep, fieldId: "", kind: "pricing" };
+  return { step: 1, fieldId: "", kind: "selection" };
+}
+
+function routeCheckoutToServerReview(data = {}, fallbackMessage = "") {
+  const target = resolveCheckoutServerReviewTarget(data);
+  checkoutWizardState.attemptNeedsReset = true;
+  checkoutWizardState.highestCompletedStep = Math.max(checkoutWizardState.highestCompletedStep, checkoutWizardState.currentStep, target.step - 1);
+  goToCheckoutWizardStep(target.step);
+  const message = data.message || fallbackMessage || "Please review your checkout.";
+  if (target.fieldId) {
+
+    window.setTimeout?.(() => showCheckoutValidationError(message, target.fieldId), 0);
+  }
+  return target;
 }
 
 function goToCheckoutWizardStep(step) {
@@ -3526,6 +4261,8 @@ function renderCheckoutFinalReview() {
   const reviewSection = (title, items) => items.length ? `<div class="checkout-final-item-group"><h5>${escHtml(title)}</h5><ul>${reviewItemList(items)}</ul></div>` : "";
   const eventDate = document.getElementById("cco-date")?.value || "Not provided";
   const eventEndDate = document.getElementById("cco-end-date")?.value || eventDate;
+  const eventStartTime = document.getElementById("cco-start-time")?.value || "";
+  const eventEndTime = document.getElementById("cco-end-time")?.value || "";
   const eventType = document.getElementById("cco-event-type")?.value || "Not provided";
   const generalGuestCount = window.aiCheckoutDraft?.review?.guest_count;
   const fulfillment = getCheckoutShopFulfillmentValues();
@@ -3542,7 +4279,7 @@ function renderCheckoutFinalReview() {
   }).filter(Boolean);
   target.innerHTML = `
     <section><h4>Customer</h4><p>${escHtml(document.getElementById("cco-name")?.value || "Incomplete profile")}<br>${escHtml(document.getElementById("cco-email")?.value || "")}<br>${escHtml(document.getElementById("cco-phone")?.value || "")}</p></section>
-    ${composition.hasBookingItems ? `<section><h4>Booking</h4>${reviewSection("Packages", packages)}${reviewSection("Services", composition.serviceItems)}${reviewSection("Rentals", composition.rentalItems)}${reviewSection("Event Add-ons", [...composition.eventAddonItems, ...selectedAddons])}<p><strong>Event type:</strong> ${escHtml(eventType)}<br><strong>Schedule:</strong> ${escHtml(eventDate === eventEndDate ? eventDate : `${eventDate} to ${eventEndDate}`)} ${escHtml(document.getElementById("cco-start-time")?.value || "")}${generalGuestCount ? `<br><strong>General Guest Count:</strong> ${escHtml(generalGuestCount)}` : ""}${checkoutRequiresCateringGuestCount() ? `<br><strong>Catering Pax:</strong> ${escHtml(document.getElementById("cco-catering-guests")?.value || "Not provided")}` : ""}<br><strong>Venue:</strong> ${escHtml(document.getElementById("cco-venue-address")?.value || "Not provided")}${document.getElementById("cco-alternate-contact-phone")?.value.trim() ? `<br><strong>Alternate Contact Number:</strong> ${escHtml(document.getElementById("cco-alternate-contact-phone").value.trim())}` : ""}</p>${configurationLabels.length ? `<p><strong>Selected configuration:</strong><br>${configurationLabels.map(escHtml).join("<br>")}</p>` : ""}</section>` : ""}
+    ${composition.hasBookingItems ? `<section><h4>Booking</h4>${reviewSection("Packages", packages)}${reviewSection("Services", composition.serviceItems)}${reviewSection("Rentals", composition.rentalItems)}${reviewSection("Event Add-ons", [...composition.eventAddonItems, ...selectedAddons])}<p><strong>Event type:</strong> ${escHtml(eventType)}<br><strong>Schedule:</strong> ${escHtml(eventDate)} ${escHtml(formatCheckoutFulfillmentTime(eventStartTime))} to ${escHtml(eventEndDate)} ${escHtml(formatCheckoutFulfillmentTime(eventEndTime))}${composition.hasRentals ? `<br><strong>Rental return:</strong> ${getSelectedRentalReturnMethod() === "staff_pickup" ? "Staff Pickup next day, 8:30 AM–9:00 AM at Event Venue" : getSelectedRentalReturnMethod() === "customer_return" ? "Return to Store by next day at 9:00 AM" : "Not selected"}` : ""}${generalGuestCount ? `<br><strong>General Guest Count:</strong> ${escHtml(generalGuestCount)}` : ""}${checkoutRequiresCateringGuestCount() ? `<br><strong>Catering Pax:</strong> ${escHtml(getTrustedCheckoutCateringPax() || "Not provided")}` : ""}<br><strong>Venue:</strong> ${escHtml(getCheckoutVenueDisplay() || "Not provided")}${document.getElementById("cco-alternate-contact-phone")?.value.trim() ? `<br><strong>Alternate Contact Number:</strong> ${escHtml(document.getElementById("cco-alternate-contact-phone").value.trim())}` : ""}</p>${configurationLabels.length ? `<p><strong>Selected configuration:</strong><br>${configurationLabels.map(escHtml).join("<br>")}</p>` : ""}</section>` : ""}
     ${composition.hasSaleItems ? `<section><h4>Shop Items</h4>${reviewSection("Shop Items", composition.saleItems)}<p><strong>Fulfillment:</strong> ${escHtml(fulfillmentMethod === "delivery" ? "Delivery" : "Pickup")} on ${escHtml(formatCheckoutFulfillmentDate(fulfillment.date))} at ${escHtml(formatCheckoutFulfillmentTime(fulfillment.time))}<br><strong>Contact:</strong> ${escHtml(fulfillment.contactPhone || "Not provided")}${fulfillmentMethod === "delivery" ? `<br><strong>Address:</strong> ${escHtml(fulfillment.address || "Not provided")}` : ""}</p></section>` : ""}
     <section class="checkout-final-payment"><h4>Payment</h4>${composition.hasBookingItems ? `<p><span>Plan</span><strong>${getSelectedBookingPaymentPlan() === "full" ? "Pay in Full" : "50% Downpayment"}</strong></p><p><span>Booking Subtotal</span><strong>${formatPesoHtml(bookingSubtotal + additionalCharges)}</strong></p>` : ""}${composition.hasSaleItems ? `<p><span>Shop Subtotal</span><strong>${formatPesoHtml(shopSubtotal)}</strong></p>` : ""}<p class="is-highlight"><span>Amount Due Now</span><strong>${formatPesoHtml(payment.requiredPaymentNow)}</strong></p>${composition.hasBookingItems ? `<p><span>${composition.mode === "combined" ? "Remaining Balance" : "Remaining Booking Balance"}</span><strong>${formatPesoHtml(payment.remainingBookingBalance)}</strong></p>` : ""}</section>`;
   document.getElementById("cco-total").textContent = formatPesoText(payment.requiredPaymentNow);
@@ -3592,6 +4329,8 @@ function custCheckout() {
   const isCombined = mode === "combined";
   const hasRental = composition.hasRentals;
   const rentalOnly = isRentalOnlyCart(cart);
+  const durationHours = getCheckoutDurationPreviewHours(cart);
+  const hasIncludedDuration = durationHours > 0;
   const finalStep = isSale ? 3 : 4;
   const directPackage = getActiveDirectPackageBooking();
   const packageItem = cart.find(item => item.type === "package" || Number(item.package_id || 0));
@@ -3614,7 +4353,7 @@ function custCheckout() {
         <div><span>${isCombined ? "Remaining Balance" : "Remaining Booking Balance"}</span><strong id="cco-plan-remaining-balance">&#8369;0</strong></div>
       </div>
       ${renderCheckoutTermsAgreement({ combined: isCombined })}
-      <div class="checkout-payment-security"><span class="material-symbols-rounded">verified_user</span><span>GCash payment secured through PayMongo</span></div>
+      <div class="checkout-payment-security"><span class="material-symbols-rounded">verified_user</span><span>Payment secured</span></div>
       <div class="checkout-step-actions"><button type="button" class="btn btn-outline js-checkout-back">Back</button><button type="button" class="btn btn-primary js-checkout-continue">Continue to Review &amp; Pay</button></div>
     </section>` : "";
   return `
@@ -3626,7 +4365,7 @@ function custCheckout() {
         </div>
         <div class="party-checkout-title-wrap">
           <h1>${isCombined ? "Combined Checkout" : isSale ? "Shop Checkout" : "Booking Checkout"}</h1>
-          <p>Complete each step to review your details before secure GCash payment.</p>
+          <p>Complete each step to review your details before secure payment.</p>
         </div>
         ${renderCheckoutProgress(mode)}
       </div>
@@ -3653,38 +4392,48 @@ function custCheckout() {
                         "cco-date",
                         "",
                         {
-                          required: true,
-                          blockBookedDates: !rentalOnly
+                          required: true
                         }
                       )}
                       <div id="cco-avail-msg" class="checkout-availability-message"></div>
                     </div>
 
                     <div class="form-group checkout-date-group">
-                      <label class="form-label checkout-end-date-label ${hasRental ? "is-required" : ""}" for="cco-end-date-trigger">
+                      <label class="form-label checkout-end-date-label is-required" for="cco-end-date-trigger">
                         End Date
-                        ${hasRental ? "" : `<span class="checkout-optional-text">(optional)</span>`}
                       </label>
                       ${renderCheckoutDateControl(
                       "cco-end-date",
                       "",
                       {
-                        required: hasRental,
-                        blockBookedDates: !rentalOnly
+                        required: true
                       }
                     )}
                       <small class="checkout-date-help">
-                        ${hasRental ? "Use the same date for a one-day event. Change it for a multi-day rental." : "End Date automatically follows the Start Date. Edit it only for consecutive event days."}
+                        ${hasRental ? "Use the same date for a one-day event. Change it for a multi-day rental." : hasIncludedDuration ? checkoutIncludedDurationHelp(cart) : "Choose your expected event end date."}
                       </small>
                     </div>
 
-                    <div class="form-group">
-                    <label class="form-label is-required" for="cco-start-time-trigger">Event Start Time</label>
+                  <div class="form-group">
+                    <label class="form-label is-required" for="cco-start-time-trigger">Event Start Time</label><small class="checkout-date-help">Bookings require at least 4 hours of advance notice (Philippine time).</small>
                     ${renderCheckoutEventTimeControl(getCheckoutShopFulfillmentState().eventTime || "")}
                     <small class="checkout-date-help">
                       Select the expected start time of the event.
                     </small>
                   </div>
+
+                    <div class="form-group">
+                      <label class="form-label is-required" for="cco-end-time-trigger">Event End Time</label>
+                      ${renderCheckoutEventEndTimeControl("")}
+                      <small class="checkout-date-help" id="cco-event-end-help">
+                        Choose your expected event end time. Additional time beyond a service's included duration may incur overtime charges.
+                      </small>
+                    </div>
+
+                    ${!rentalOnly ? `<div id="cco-schedule-preview" class="checkout-availability-preview party-form-full" data-status="idle" role="status" aria-live="polite">
+                      <strong>Service Availability</strong>
+                      <span>Choose your event start and end time to check availability.</span>
+                    </div>` : ""}
 
                     <div class="form-group">
                       <label class="form-label is-required" for="cco-event-type">Event Type</label>
@@ -3699,16 +4448,24 @@ function custCheckout() {
                       </div>
                     </div>
 
-                    <div class="form-group party-form-full">
-                      <label class="form-label is-required" for="cco-venue-address">Event Venue / Address</label>
-                      <input
-                        type="text"
-                        class="form-input party-input"
-                        id="cco-venue-address"
-                        placeholder="House No., Street, Barangay, City, Province"
-                      >
+                    <div id="checkout-rental-return-control" class="party-form-full">
+                    ${hasRental ? `<fieldset class="form-group party-form-full rental-return-method" id="rental-return-options"><legend class="form-label is-required">Rental Return Option</legend><div class="rental-return-options" role="radiogroup" aria-label="Rental return option">
+                      <label class="rental-return-option"><input type="radio" name="rental-return-method" value="customer_return"><span class="rental-return-choice"><span class="material-symbols-rounded" aria-hidden="true">storefront</span><span><strong>Return to Store</strong><small>Return by next day at 9:00 AM</small></span></span></label>
+                      <label class="rental-return-option"><input type="radio" name="rental-return-method" value="staff_pickup"><span class="rental-return-choice"><span class="material-symbols-rounded" aria-hidden="true">local_shipping</span><span><strong>Staff Pickup</strong><small>Pickup next day from 8:30 AM–9:00 AM<br>Pickup location: Event Venue</small></span></span></label>
+                    </div></fieldset>` : ""}
                     </div>
-                    <div class="form-group party-form-full checkout-catering-guests" id="cco-catering-guests-group" hidden><label class="form-label is-required" for="cco-catering-guests">Catering Guest Count</label><input type="number" min="1" step="1" inputmode="numeric" class="form-input party-input" id="cco-catering-guests" placeholder="Enter the Catering guest count"><small>Enter the number of guests for Catering capacity and menu preparation.</small></div>
+
+                    <section class="checkout-venue-card party-form-full" aria-labelledby="cco-venue-heading">
+                      <div class="checkout-venue-card__heading"><span class="material-symbols-rounded" aria-hidden="true">location_on</span><div><h4 id="cco-venue-heading">Event Venue</h4><p>Choose the official location, then add the exact street details.</p></div></div>
+                      <div class="checkout-venue-grid">
+                        <div class="form-group"><label class="form-label" for="cco-venue-name">Venue Name <small>(optional)</small></label><input class="form-input party-input" id="cco-venue-name" maxlength="160" autocomplete="organization" placeholder="e.g. Garden Pavilion"></div>
+                        <div class="form-group"><label class="form-label" for="cco-venue-house-unit">House / Unit No. <small>(optional)</small></label><input class="form-input party-input" id="cco-venue-house-unit" maxlength="120" autocomplete="address-line1" placeholder="House, unit, building"></div>
+                        <div class="form-group party-form-full"><label class="form-label is-required" for="cco-venue-street">Street / Subdivision / Purok</label><input class="form-input party-input" id="cco-venue-street" maxlength="180" autocomplete="address-line2" required aria-required="true" placeholder="Street, subdivision, sitio, or purok"></div>
+                        ${[["province", "Province"], ["city", "City / Municipality"], ["barangay", "Barangay"]].map(([level, label]) => `<div class="form-group checkout-venue-combobox"><label class="form-label is-required" for="cco-venue-${level}">${label}</label><input class="form-input party-input" id="cco-venue-${level}" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cco-venue-${level}-list" autocomplete="off" required aria-required="true" placeholder="Search ${label.toLowerCase()}" ${level === "province" ? "" : "disabled"}><input type="hidden" id="cco-venue-${level}-code"><div class="checkout-venue-list" id="cco-venue-${level}-list" role="listbox" hidden></div></div>`).join("")}
+                      </div>
+                      <p class="checkout-venue-directory-status" id="cco-venue-directory-status" role="status" hidden></p>
+                    </section>
+                    <div class="form-group party-form-full checkout-catering-guests" id="cco-catering-guests-group" hidden></div>
                   </div><div class="form-group party-notes-field party-form-full"><label class="form-label" for="cco-notes">Special Notes</label><textarea class="form-input party-input" id="cco-notes" rows="4" placeholder="Theme, setup time, color preferences, extra requests, etc."></textarea></div>
                   <div class="form-group" id="cco-addon-panel">
                     <div class="addon-panel__header">
@@ -3733,7 +4490,7 @@ function custCheckout() {
           <div id="cco-final-review" class="checkout-final-review"></div>
           ${isSale ? renderCheckoutTermsAgreement({ shopOnly: true }) : ""}
           <div class="party-total-box"><span>Amount Due Now</span><strong id="cco-total">&#8369;0</strong></div>
-          <div class="checkout-payment-security"><span class="material-symbols-rounded">verified_user</span><span>GCash payment secured through PayMongo</span></div>
+          <div class="checkout-payment-security"><span class="material-symbols-rounded">verified_user</span><span>Payment secured</span></div>
           <div class="checkout-step-actions"><button type="button" class="btn btn-outline js-checkout-back">Back</button><button type="button" class="btn btn-primary party-place-booking-btn js-place-customer-booking"><span class="material-symbols-rounded">lock</span><span class="checkout-submit-label">Continue to Payment</span></button></div>
         </section>
       </div>

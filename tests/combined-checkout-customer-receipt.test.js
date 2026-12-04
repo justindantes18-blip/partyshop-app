@@ -43,10 +43,13 @@ test("standalone Sales Orders retain their receipt while linked orders are serve
 test("combined Booking, Rentals, and Shop Items render one grouped Combined Receipt", () => {
   assert.match(bookingReceipt, /loadTrustedBookingReceipt/);
   assert.match(trustedBookingReceipt, /combined_receipt: booking\.is_combined_checkout/);
-  assert.match(receiptUi, /<h3>Booking \/ Package<\/h3>/);
+  assert.match(receiptUi, /detailHeading[\s\S]*?"Custom Package Details"[\s\S]*?"Booking Details"/);
+  assert.match(receiptUi, /<h3>\$\{detailHeading\}<\/h3>/);
   assert.match(receiptUi, /<h3>Services<\/h3>/);
   assert.match(receiptUi, /<h3>Rentals<\/h3>/);
   assert.match(receiptUi, /<h3>Shop Items<\/h3>/);
+  assert.match(receiptUi, /rentals\.length \? `<section/);
+  assert.match(receiptUi, /shopItems\.length \? `<section/);
   assert.match(receiptUi, /<h3>Payment Summary<\/h3>/);
 });
 

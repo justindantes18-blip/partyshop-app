@@ -4,18 +4,22 @@ const {
 
 const OPERATIONAL_SOURCE_CATEGORIES = Object.freeze([
   "Packages",
-  "Rentals / Services",
   "Custom Packages",
+  "Services",
+  "Rentals",
+  "Services + Rentals",
   "Combined Checkouts",
-  "Sales Orders"
+  "Shop Items"
 ]);
 
 const OPERATIONAL_SOURCE = Object.freeze({
   PACKAGES: "Packages",
-  RENTALS_SERVICES: "Rentals / Services",
   CUSTOM_PACKAGES: "Custom Packages",
+  SERVICES: "Services",
+  RENTALS: "Rentals",
+  SERVICES_RENTALS: "Services + Rentals",
   COMBINED_CHECKOUTS: "Combined Checkouts",
-  SALES_ORDERS: "Sales Orders"
+  SHOP_ITEMS: "Shop Items"
 });
 
 function numeric(value) {
@@ -78,20 +82,42 @@ function hasTrustedBasePackage(record = {}) {
   ]));
 }
 
+function hasTrustedServiceComponents(record = {}) {
+  return Boolean(firstNumber(record, [
+    "booking_service_count",
+    "service_component_count",
+    "service_count",
+    "has_service_components"
+  ]));
+}
+
+function hasTrustedRentalComponents(record = {}) {
+  return Boolean(firstNumber(record, [
+    "booking_rental_count",
+    "rental_component_count",
+    "rental_count",
+    "has_rental_components"
+  ]));
+}
+
 function classifyOperationalSource(record = {}) {
-  if (hasTrustedCustomPackageOrigin(record)) {
-    return OPERATIONAL_SOURCE.CUSTOM_PACKAGES;
-  }
   if (hasTrustedCombinedCheckout(record)) {
     return OPERATIONAL_SOURCE.COMBINED_CHECKOUTS;
+  }
+  if (hasTrustedCustomPackageOrigin(record)) {
+    return OPERATIONAL_SOURCE.CUSTOM_PACKAGES;
   }
   if (bookingIdFor(record) && hasTrustedBasePackage(record)) {
     return OPERATIONAL_SOURCE.PACKAGES;
   }
   if (bookingIdFor(record)) {
-    return OPERATIONAL_SOURCE.RENTALS_SERVICES;
+    const hasServices = hasTrustedServiceComponents(record);
+    const hasRentals = hasTrustedRentalComponents(record);
+    if (hasServices && hasRentals) return OPERATIONAL_SOURCE.SERVICES_RENTALS;
+    if (hasRentals) return OPERATIONAL_SOURCE.RENTALS;
+    return OPERATIONAL_SOURCE.SERVICES;
   }
-  return OPERATIONAL_SOURCE.SALES_ORDERS;
+  return OPERATIONAL_SOURCE.SHOP_ITEMS;
 }
 
 function withOperationalSourceCategory(record = {}) {
@@ -111,7 +137,9 @@ function buildOperationalSourceSqlCase({
   linkedBookingId = "NULL",
   linkedSalesOrderId = "NULL",
   bookingPackageId = "NULL",
-  bookingSelections = "NULL"
+  bookingSelections = "NULL",
+  bookingServiceCount = "0",
+  bookingRentalCount = "0"
 } = {}) {
   const safeSelections = `CASE
     WHEN JSON_VALID(COALESCE(${bookingSelections}, '{}')) THEN COALESCE(${bookingSelections}, '{}')
@@ -125,16 +153,23 @@ function buildOperationalSourceSqlCase({
   const trustedSalesOrderId = `COALESCE(${linkedSalesOrderId}, ${salesOrderId})`;
 
   return `CASE
-    WHEN ${trustedCustomPackage} THEN '${OPERATIONAL_SOURCE.CUSTOM_PACKAGES}'
     WHEN ${checkoutGroupId} IS NOT NULL
       AND ${trustedBookingId} IS NOT NULL
       AND ${trustedSalesOrderId} IS NOT NULL
       THEN '${OPERATIONAL_SOURCE.COMBINED_CHECKOUTS}'
+    WHEN ${trustedCustomPackage} THEN '${OPERATIONAL_SOURCE.CUSTOM_PACKAGES}'
     WHEN ${trustedBookingId} IS NOT NULL
       AND COALESCE(${bookingPackageId}, 0) <> 0
       THEN '${OPERATIONAL_SOURCE.PACKAGES}'
-    WHEN ${trustedBookingId} IS NOT NULL THEN '${OPERATIONAL_SOURCE.RENTALS_SERVICES}'
-    ELSE '${OPERATIONAL_SOURCE.SALES_ORDERS}'
+    WHEN ${trustedBookingId} IS NOT NULL
+      AND COALESCE(${bookingServiceCount}, 0) > 0
+      AND COALESCE(${bookingRentalCount}, 0) > 0
+      THEN '${OPERATIONAL_SOURCE.SERVICES_RENTALS}'
+    WHEN ${trustedBookingId} IS NOT NULL
+      AND COALESCE(${bookingRentalCount}, 0) > 0
+      THEN '${OPERATIONAL_SOURCE.RENTALS}'
+    WHEN ${trustedBookingId} IS NOT NULL THEN '${OPERATIONAL_SOURCE.SERVICES}'
+    ELSE '${OPERATIONAL_SOURCE.SHOP_ITEMS}'
   END`;
 }
 
@@ -145,5 +180,7 @@ module.exports = {
   withOperationalSourceCategory,
   hasTrustedCustomPackageOrigin,
   hasTrustedCombinedCheckout,
+  hasTrustedServiceComponents,
+  hasTrustedRentalComponents,
   buildOperationalSourceSqlCase
 };

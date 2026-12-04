@@ -1,14 +1,42 @@
 let resetToken = "";
 let resetSubmitting = false;
+let resetTokenValidated = false;
 
-function disableResetForm(message) {
-  document.getElementById("newPassword").disabled = true;
-  document.getElementById("confirmPassword").disabled = true;
-  document.getElementById("resetPasswordSubmit").disabled = true;
+function setResetFormControlsDisabled(disabled) {
+  document.getElementById("newPassword").disabled = disabled;
+  document.getElementById("confirmPassword").disabled = disabled;
   document.querySelectorAll("[data-password-toggle]").forEach(button => {
-    button.disabled = true;
+    button.disabled = disabled;
   });
-  document.getElementById("msg").textContent = message;
+  document.getElementById("resetPasswordSubmit").disabled = disabled;
+}
+
+function showResetLinkExpired() {
+  resetToken = "";
+  resetTokenValidated = false;
+  setResetFormControlsDisabled(true);
+  document.getElementById("reset-link-loading").hidden = true;
+  document.getElementById("reset-form-content").hidden = true;
+  document.getElementById("reset-link-expired").hidden = false;
+}
+
+function showResetValidationUnavailable() {
+  const state = document.getElementById("reset-link-loading");
+  state.querySelector("h2").textContent = "Unable to verify reset link";
+  state.querySelector("p").textContent = "Please try the secure link check again.";
+  document.getElementById("reset-link-retry").hidden = false;
+  state.hidden = false;
+  document.getElementById("reset-form-content").hidden = true;
+  document.getElementById("reset-link-expired").hidden = true;
+}
+
+function showValidatedResetForm() {
+  resetTokenValidated = true;
+  setResetFormControlsDisabled(false);
+  document.getElementById("reset-link-loading").hidden = true;
+  document.getElementById("reset-link-expired").hidden = true;
+  document.getElementById("reset-form-content").hidden = false;
+  updateResetPasswordUx();
 }
 
 function updateResetPasswordUx() {
@@ -29,7 +57,13 @@ function updateResetPasswordUx() {
 
   if (bar) bar.dataset.strength = strength;
   if (label) {
-    label.textContent = strength === "strong" ? "Strong" : strength === "medium" ? "Medium" : "Weak";
+    label.textContent = strength === "empty"
+      ? "Not entered"
+      : strength === "strong"
+        ? "Strong"
+        : strength === "medium"
+          ? "Medium"
+          : "Weak";
     label.dataset.strength = strength;
   }
   document.getElementById("reset-password-length")?.classList.toggle("is-met", lengthMet);
@@ -54,7 +88,9 @@ function updateResetPasswordUx() {
       confirmInput.removeAttribute("aria-invalid");
     }
   }
-  if (submitButton) submitButton.disabled = resetSubmitting || !resetToken;
+  if (submitButton) {
+    submitButton.disabled = resetSubmitting || !resetToken || !resetTokenValidated;
+  }
 }
 
 function setResetPasswordFieldValidation(inputId, feedbackId, message = "") {
@@ -112,6 +148,39 @@ function toggleResetPassword(button) {
   button.setAttribute("aria-pressed", String(showPassword));
 }
 
+async function validateResetLink() {
+  const state = document.getElementById("reset-link-loading");
+  state.querySelector("h2").textContent = "Checking reset link...";
+  state.querySelector("p").textContent = "Please wait while we verify your secure reset link.";
+  document.getElementById("reset-link-retry").hidden = true;
+  state.hidden = false;
+
+  try {
+    const response = await fetch("/api/reset-password/validate", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ token: resetToken })
+    });
+    const data = await response.json().catch(() => ({}));
+
+    if (response.ok && data.valid === true) {
+      showValidatedResetForm();
+      return;
+    }
+
+    if (response.status === 400) {
+      showResetLinkExpired();
+      return;
+    }
+
+    showResetValidationUnavailable();
+  } catch {
+    showResetValidationUnavailable();
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   const params = new URLSearchParams(window.location.search);
   resetToken = String(params.get("token") || "").trim();
@@ -135,14 +204,16 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-password-toggle]").forEach(button => {
     button.addEventListener("click", () => toggleResetPassword(button));
   });
+  document.getElementById("reset-link-retry").addEventListener("click", validateResetLink);
   updateResetPasswordUx();
 
-  if (!resetToken) {
-    disableResetForm("Invalid or missing password reset link.");
+  if (!/^[a-f0-9]{64}$/i.test(resetToken)) {
+    showResetLinkExpired();
     return;
   }
 
   document.getElementById("resetPasswordForm").addEventListener("submit", resetPassword);
+  validateResetLink();
 });
 
 async function resetPassword(event) {
@@ -158,8 +229,8 @@ async function resetPassword(event) {
 
   msg.textContent = "";
 
-  if (!resetToken) {
-    disableResetForm("Invalid or missing password reset link.");
+  if (!resetToken || !resetTokenValidated) {
+    showResetLinkExpired();
     return;
   }
 
@@ -185,7 +256,7 @@ async function resetPassword(event) {
       } else if (response.status === 400 && data.message === "Password must be between 8 and 128 characters and contain at least one non-whitespace character.") {
         msg.textContent = data.message;
       } else if (response.status === 400) {
-        msg.textContent = "Invalid or expired password reset link.";
+        showResetLinkExpired();
       } else {
         msg.textContent = "Unable to reset the password right now.";
       }

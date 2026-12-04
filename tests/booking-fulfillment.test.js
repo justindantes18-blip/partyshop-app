@@ -20,8 +20,11 @@ const {
 } = require("../src/middleware/auth");
 
 const {
+  assertPostEventFulfillmentAvailable,
   buildBookedServiceFulfillmentSources,
   calculateBookingFulfillment,
+  calculateEventTiming,
+  calculateRentalRequirement,
   validateServiceTransition
 } = require("../src/services/booking/booking-fulfillment");
 
@@ -29,6 +32,7 @@ const PAST_EVENT = {
   id: 7001,
   booking_code: "BK-FULFILLMENT-TEST",
   status: "confirmed",
+  release_status: "delivered",
   event_date: "2099-01-10",
   event_end_date: "2099-01-10",
   subtotal: 0,
@@ -93,9 +97,9 @@ test("3. two of three services produce deterministic progress and one blocker", 
     ]
   });
 
-  assert.equal(result.completed_count, 3);
-  assert.equal(result.total_count, 4);
-  assert.equal(result.percentage, 75);
+  assert.equal(result.completed_count, 4);
+  assert.equal(result.total_count, 5);
+  assert.equal(result.percentage, 80);
   assert.deepEqual(
     result.blockers.map((item) => item.message),
     ["Photography is still scheduled."]
@@ -433,4 +437,291 @@ test("20. reopen is controlled and audit identity comes from the authenticated a
   );
   assert.match(serviceSource, /status = 'scheduled',[\s\S]*completed_at = NULL,[\s\S]*completed_by_user_id = NULL,[\s\S]*completed_by_name = NULL/);
   assert.match(routeSource, /action === "complete" \? "Completed" : "Reopened"/);
+});
+
+test("21. precise event timing uses the Manila business datetime, including exact end time", async (t) => {
+  const cases = [
+    {
+      name: "later today is incomplete",
+      booking: { event_end_date: "2026-09-03", event_end_time: "18:00" },
+      now: "2026-09-03T09:00:00.000Z",
+      expected: false
+    },
+    {
+      name: "exact end time is complete",
+      booking: { event_end_date: "2026-09-03", event_end_time: "18:00" },
+      now: "2026-09-03T10:00:00.000Z",
+      expected: true
+    },
+    {
+      name: "one minute after end time is complete",
+      booking: { event_end_date: "2026-09-03", event_end_time: "18:00" },
+      now: "2026-09-03T10:01:00.000Z",
+      expected: true
+    },
+    {
+      name: "an earlier end time today is complete",
+      booking: { event_end_date: "2026-09-03", event_end_time: "16:00" },
+      now: "2026-09-03T09:00:00.000Z",
+      expected: true
+    },
+    {
+      name: "tomorrow is incomplete",
+      booking: { event_end_date: "2026-09-04", event_end_time: "18:00" },
+      now: "2026-09-03T09:00:00.000Z",
+      expected: false
+    },
+    {
+      name: "yesterday is complete",
+      booking: { event_end_date: "2026-09-02", event_end_time: "18:00" },
+      now: "2026-09-03T09:00:00.000Z",
+      expected: true
+    },
+    {
+      name: "multi-day event remains incomplete one minute before its end",
+      booking: { event_end_date: "2026-09-04", event_end_time: "01:00" },
+      now: "2026-09-03T16:59:00.000Z",
+      expected: false
+    },
+    {
+      name: "multi-day event is complete after its end",
+      booking: { event_end_date: "2026-09-04", event_end_time: "01:00" },
+      now: "2026-09-03T17:01:00.000Z",
+      expected: true
+    }
+  ];
+
+  for (const entry of cases) {
+    await t.test(entry.name, () => {
+      assert.equal(
+        calculateEventTiming(entry.booking, new Date(entry.now)).complete,
+        entry.expected
+      );
+    });
+  }
+});
+
+test("22. legacy date-only events remain fail-closed until the next business date", () => {
+  const booking = {
+    event_date: "2026-09-03",
+    event_end_date: "2026-09-03",
+    event_end_time: null
+  };
+
+  assert.equal(
+    calculateEventTiming(
+      booking,
+      new Date("2026-09-03T15:59:59.000Z")
+    ).complete,
+    false
+  );
+  assert.equal(
+    calculateEventTiming(
+      booking,
+      new Date("2026-09-03T16:00:00.000Z")
+    ).complete,
+    true
+  );
+});
+
+test("23. the post-event server guard rejects future events with HTTP 409", () => {
+  const futureEvent = {
+    event_end_date: "2026-09-03",
+    event_end_time: "18:00"
+  };
+  const endedEvent = {
+    event_end_date: "2026-09-03",
+    event_end_time: "17:00"
+  };
+  const now = new Date("2026-09-03T09:30:00.000Z");
+
+  assert.throws(
+    () => assertPostEventFulfillmentAvailable(futureEvent, { now }),
+    (error) => {
+      assert.equal(error.statusCode, 409);
+      assert.equal(
+        error.message,
+        "The event has not ended yet. Post-event fulfillment is not available."
+      );
+      return true;
+    }
+  );
+  assert.doesNotThrow(
+    () => assertPostEventFulfillmentAvailable(endedEvent, { now })
+  );
+});
+
+test("24. returned, damaged, and lost rental units each count exactly once", () => {
+  const cases = [
+    { returned: 10, damaged: 0, lost: 0, complete: true },
+    { returned: 9, damaged: 1, lost: 0, complete: true },
+    { returned: 9, damaged: 0, lost: 1, complete: true },
+    { returned: 8, damaged: 1, lost: 1, complete: true },
+    { returned: 8, damaged: 0, lost: 0, complete: false }
+  ];
+
+  cases.forEach((entry) => {
+    const result = calculateRentalRequirement({
+      id: 51,
+      item_name: "Chairs",
+      qty: 10,
+      qty_released: 10,
+      qty_returned: entry.returned,
+      qty_damaged: entry.damaged,
+      qty_lost: entry.lost,
+      return_status: "returned"
+    });
+
+    assert.equal(
+      result.complete,
+      entry.complete,
+      JSON.stringify(entry)
+    );
+  });
+});
+
+test("25. QR service and rental routes both enforce the trusted event-end guard", () => {
+  const serviceRoutes = fs.readFileSync(
+    path.join(__dirname, "../src/routes/booking/booking-fulfillment-routes.js"),
+    "utf8"
+  );
+  const returnRoutes = fs.readFileSync(
+    path.join(__dirname, "../src/routes/booking/booking-return-routes.js"),
+    "utf8"
+  );
+
+  assert.match(
+    serviceRoutes,
+    /booking-verification\/:token\/service-fulfillments[\s\S]*assertPostEventFulfillmentAvailable\(booking\)/
+  );
+  assert.match(
+    returnRoutes,
+    /booking-verification\/:token\/return[\s\S]*assertPostEventFulfillmentAvailable\([\s\S]*booking/
+  );
+});
+
+test("26. a finalized damaged rental can satisfy Booking completion readiness", () => {
+  const result = calculate({
+    rentalItems: [{
+      id: 51,
+      item_name: "Chairs",
+      qty: 10,
+      qty_released: 10,
+      qty_returned: 9,
+      qty_damaged: 1,
+      qty_lost: 0,
+      return_status: "returned"
+    }]
+  });
+
+  assert.equal(result.rentals.completed_count, 1);
+  assert.equal(result.ready_to_complete, true);
+  assert.deepEqual(result.blockers, []);
+});
+
+test("27. Delivery is required across service and rental fulfillment combinations", () => {
+  const completedService = service(1, "Photography", "completed");
+  const completedRental = {
+    id: 51,
+    item_name: "Chairs",
+    qty: 10,
+    qty_released: 10,
+    qty_returned: 9,
+    qty_damaged: 1,
+    qty_lost: 0,
+    return_status: "returned"
+  };
+  const cases = [
+    { services: [completedService], rentalItems: [] },
+    { services: [], rentalItems: [completedRental] },
+    { services: [completedService], rentalItems: [completedRental] }
+  ];
+
+  cases.forEach(({ services, rentalItems }) => {
+    const missingDelivery = calculate({
+      booking: { release_status: "pending_release" },
+      services,
+      rentalItems
+    });
+    const delivered = calculate({
+      booking: { release_status: "delivered" },
+      services,
+      rentalItems
+    });
+
+    assert.equal(missingDelivery.delivery.complete, false);
+    assert.equal(missingDelivery.ready_to_complete, false);
+    assert.equal(
+      missingDelivery.blockers.find((item) => item.type === "delivery")?.message,
+      "Delivery has not been confirmed."
+    );
+    assert.equal(delivered.delivery.complete, true);
+    assert.equal(delivered.ready_to_complete, true);
+  });
+});
+
+test("28. completeBooking rejects an active Booking whose Delivery is missing", async () => {
+  const queryPath = require.resolve("../src/database/query");
+  const transactionPath = require.resolve("../src/database/transaction");
+  const fulfillmentPath = require.resolve("../src/services/booking/booking-fulfillment");
+  const queryModule = require(queryPath);
+  const transactionModule = require(transactionPath);
+  const originalQuery = queryModule.transactionQuery;
+  const originalTransaction = transactionModule.withDbTransaction;
+  let updated = false;
+
+  queryModule.transactionQuery = async (_connection, sql) => {
+    if (/FROM bookings\s+WHERE id/.test(sql)) {
+      return [{
+        ...PAST_EVENT,
+        release_status: "pending_release",
+        event_date: "2020-01-01",
+        event_end_date: "2020-01-01",
+        customer_selections: "{}",
+        selected_addons: "[]"
+      }];
+    }
+    if (/FROM booking_service_fulfillments/.test(sql)) return [];
+    if (/FROM booking_items/.test(sql)) return [];
+    if (/UPDATE bookings\s+SET status = 'completed'/.test(sql)) {
+      updated = true;
+      return { affectedRows: 1 };
+    }
+    throw new Error(`Unexpected SQL in Delivery completion guard test: ${sql}`);
+  };
+  transactionModule.withDbTransaction = async (work) => work({});
+  delete require.cache[fulfillmentPath];
+
+  try {
+    const mockedService = require(fulfillmentPath);
+    await assert.rejects(
+      mockedService.completeBooking({ bookingId: 7001 }),
+      (error) => {
+        assert.equal(error.statusCode, 409);
+        assert.equal(
+          error.fulfillment?.blockers?.find((item) => item.type === "delivery")?.message,
+          "Delivery has not been confirmed."
+        );
+        return true;
+      }
+    );
+    assert.equal(updated, false);
+  } finally {
+    queryModule.transactionQuery = originalQuery;
+    transactionModule.withDbTransaction = originalTransaction;
+    delete require.cache[fulfillmentPath];
+  }
+});
+
+test("29. completed historical Bookings remain readable and never become ready again", () => {
+  const result = calculate({
+    booking: {
+      status: "completed",
+      release_status: null
+    }
+  });
+
+  assert.equal(result.booking_status, "completed");
+  assert.equal(result.ready_to_complete, false);
+  assert.equal(result.delivery.complete, false);
 });

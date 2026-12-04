@@ -1,3 +1,4 @@
+require("dotenv").config({ quiet: true });
 const test = require("node:test");
 const assert = require("node:assert/strict");
 

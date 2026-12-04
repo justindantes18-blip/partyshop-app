@@ -12,6 +12,14 @@ const {
   normalizeOptionalPhone
 } = require("../../utils/shared/phone");
 
+const {
+  REALTIME_EVENTS
+} = require("../realtime/realtime-events");
+
+const {
+  queueSalesOrderRealtimeEventAfterCommit
+} = require("../realtime/sales-order-realtime");
+
 async function createSalesOrderInTransaction(
   connection,
   {
@@ -111,6 +119,12 @@ async function createSalesOrderInTransaction(
       )
     ]
   );
+
+  queueSalesOrderRealtimeEventAfterCommit(connection, {
+    eventName: REALTIME_EVENTS.SALES_ORDER_CREATED,
+    salesOrderId: orderId,
+    customerId: customer.id
+  });
 
   return {
     orderId,

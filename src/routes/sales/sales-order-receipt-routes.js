@@ -50,12 +50,12 @@ salesOrderReceiptRoutes.get(
 
              DATE_FORMAT(
                paid_at,
-               '%Y-%m-%d %h:%i %p'
+               '%Y-%m-%dT%H:%i:%s.000Z'
              ) AS paid_at,
 
              DATE_FORMAT(
                completed_at,
-               '%Y-%m-%d %h:%i %p'
+               '%Y-%m-%dT%H:%i:%s.000Z'
              ) AS completed_at,
 
              completed_by
@@ -117,6 +117,7 @@ salesOrderReceiptRoutes.get(
 
       return res.json({
         order: {
+          refund_summary: await require('../../services/finance/refund-receipts').loadConfirmedRefundSummary({ salesOrderId: order.id }),
           order_code:
             order.order_code || "",
 

@@ -1,5 +1,5 @@
-// Operational custom-request desk
-// Classic script: consumes the shared appState and central operational helpers.
+
+
 
 const CUSTOM_REQUEST_STATUSES = Object.freeze([
   "pending",
@@ -53,6 +53,55 @@ function customRequestDateLabel(value) {
 
 function customRequestShortTime(value) {
   return PartyShopBusinessTime.formatShortTime(value);
+}
+
+function customRequestActivityTime(request = {}) {
+  const date = customRequestDate(
+    firstValue(
+      request,
+      ["last_message_at", "created_at"],
+      ""
+    )
+  );
+
+  const timestamp = date?.getTime?.();
+
+  return Number.isFinite(timestamp)
+    ? timestamp
+    : 0;
+}
+
+function sortCustomRequestsByLatestActivity(
+  requests = []
+) {
+  return [...asArray(requests)].sort(
+    (left, right) => {
+      const activityDifference =
+        customRequestActivityTime(right) -
+        customRequestActivityTime(left);
+
+      if (activityDifference) {
+        return activityDifference;
+      }
+
+      return (
+        Number(
+          firstValue(
+            right,
+            ["id", "custom_request_id"],
+            0
+          )
+        ) -
+        Number(
+          firstValue(
+            left,
+            ["id", "custom_request_id"],
+            0
+          )
+        )
+      );
+    }
+  );
 }
 
 function safeCustomRequestUploadUrl(value) {
@@ -122,6 +171,11 @@ function renderRequestShortcutDropdown() {
   }).join("") : `<div class="notif-empty">No unread Custom Request activity.</div>`}</div>`;
 }
 
+function renderRequestGlobalIndicator() {
+  setText("requestBadge", formatCount(unseenRequests().length));
+  renderRequestShortcutDropdown();
+}
+
 function setupRequestShortcutDropdown() {
   const button = $("#requestShortcutBtn");
   const dropdown = $("#requestShortcutDropdown");
@@ -158,9 +212,27 @@ async function loadRequests() {
       : fetchFirstAvailable([API.customers], [])
   ]);
   if (!appState.data.customers.length) appState.data.customers = asArray(customerData);
-  appState.data.requests = asArray(data);
+  appState.data.requests =
+    sortCustomRequestsByLatestActivity(
+      data
+    );
+  if (!appState.loadErrors[API.requests]) {
+    globalThis.BackofficeRealtimeInvalidation?.clear("requests");
+  }
   renderRequests();
-  renderRequestShortcutDropdown();
+  renderRequestGlobalIndicator();
+  return appState.data.requests;
+}
+
+async function refreshRequestGlobalIndicator() {
+  const data = await fetchFirstAvailable([API.requests], []);
+  if (!appState.loadErrors[API.requests]) {
+    appState.data.requests =
+      sortCustomRequestsByLatestActivity(
+        data
+      );
+  }
+  renderRequestGlobalIndicator();
   return appState.data.requests;
 }
 
@@ -227,7 +299,8 @@ async function updateRequestStatus(id, status) {
   if (!CUSTOM_REQUEST_STATUSES.includes(normalizedStatus)) throw new Error("Unsupported request status.");
   const data = await fetchJson(API.requestStatus(id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: normalizedStatus }) });
   showToast(data.unchanged ? "Request status is already up to date." : `Request marked as ${customRequestStatusLabel(normalizedStatus)}.`);
-  await Promise.allSettled([loadRequests(), loadDashboard()]);
+  invalidateAdminDashboardRealtime();
+  await loadRequests();
   return data;
 }
 
@@ -240,9 +313,11 @@ function customRequestDetailRows(request = {}) {
     ["Request Type", firstValue(request, ["request_type"], "")],
     ["Event Type", firstValue(request, ["event_type"], "")],
     ["Event Date", firstValue(request, ["event_date"], "") ? formatDate(firstValue(request, ["event_date"], "")) : ""],
-    ["Booking Reference", firstValue(request, ["booking_id"], "") ? `#${firstValue(request, ["booking_id"], "")}` : ""],
+    ["Booking Reference", firstValue(request, ["booking_code"], "") || (firstValue(request, ["booking_id"], "") ? `#${firstValue(request, ["booking_id"], "")}` : "")],
+    ["Order Reference", firstValue(request, ["order_code"], "") || (firstValue(request, ["sales_order_id"], "") ? `#${firstValue(request, ["sales_order_id"], "")}` : "")],
     ["Service Reference", firstValue(request, ["service_id"], "") ? `#${firstValue(request, ["service_id"], "")}` : ""],
     ["Status", customRequestStatusLabel(firstValue(request, ["status"], "pending"))],
+    ["Staff Reply", firstValue(request, ["staff_reply"], "")],
     ["Created", firstValue(request, ["created_at"], "") ? `${PartyShopBusinessTime.formatDate(firstValue(request, ["created_at"], ""))} ${customRequestShortTime(firstValue(request, ["created_at"], ""))}` : ""],
     ["Reviewed By", firstValue(request, ["reviewed_by"], "")],
     ["Reviewed", firstValue(request, ["reviewed_at"], "") ? `${PartyShopBusinessTime.formatDate(firstValue(request, ["reviewed_at"], ""))} ${customRequestShortTime(firstValue(request, ["reviewed_at"], ""))}` : ""]
@@ -278,11 +353,191 @@ function renderCustomRequestWorkspace(request = {}, messages = []) {
   const firstName = String(customer).trim().split(/\s+/)[0] || "Customer";
   const details = customRequestDetailRows(request);
   const referenceImage = safeCustomRequestUploadUrl(request.reference_image);
-  return `<div class="custom-request-workspace" data-active-request-id="${esc(id)}">
-    <header class="custom-request-workspace__header"><div class="custom-request-workspace__identity"><h3>${esc(customer)}</h3><p>${esc(item)} · Custom Request CR-${esc(id)}</p></div><div class="custom-request-header-actions"><div class="custom-request-status-control"><label class="sr-only" for="adminCustomRequestStatus">Request status</label><select id="adminCustomRequestStatus" data-saved-status="${esc(status)}">${CUSTOM_REQUEST_STATUSES.map((value) => `<option value="${value}"${value === status ? " selected" : ""}>${esc(customRequestStatusLabel(value))}</option>`).join("")}</select><button type="button" class="btn-secondary custom-request-status-confirm" data-request-status-update="${esc(id)}" hidden>Update</button></div><button type="button" class="icon-button custom-request-info-button" data-request-info-toggle aria-controls="adminCustomRequestInfo" aria-expanded="false" aria-label="View request details"><span class="material-symbols-rounded">info</span></button></div></header>
-    <div class="custom-request-conversation"><div class="custom-request-conversation__messages" id="adminCustomRequestMessages">${renderCustomRequestConversation(messages, request)}</div><div id="adminCustomRequestAttachmentPreview" class="custom-request-attachment-preview" hidden></div><div class="custom-request-composer"><label class="custom-request-attach-button" title="Attach image"><span class="material-symbols-rounded">image</span><span class="sr-only">Attach image</span><input type="file" id="adminCustomRequestImage" accept="${CUSTOM_REQUEST_IMAGE_ACCEPT}" hidden></label><textarea id="adminCustomRequestMessage" rows="1" maxlength="2000" placeholder="Message ${esc(firstName)}..." aria-label="Message ${esc(customer)}"></textarea><button type="button" class="custom-request-send-button" data-request-message-send="${esc(id)}" aria-label="Send message"><span class="material-symbols-rounded">send</span></button></div></div>
-    <aside class="custom-request-info-drawer" id="adminCustomRequestInfo" aria-hidden="true" aria-label="Request information"><div class="custom-request-info-drawer__head"><div><span class="eyebrow">Request Information</span><h4>CR-${esc(id)}</h4></div><button type="button" class="icon-button" data-request-info-close aria-label="Close request information"><span class="material-symbols-rounded">close</span></button></div><div class="custom-request-info-drawer__body">${details.map(([label, value]) => `<div><small>${esc(label)}</small><strong>${esc(value)}</strong></div>`).join("")}${referenceImage ? `<section><small>Reference Image</small>${renderCustomRequestImage(referenceImage, "request reference image")}</section>` : ""}</div></aside>
-  </div>`;
+  return `
+  <div
+    class="custom-request-workspace"
+    data-active-request-id="${esc(id)}"
+  >
+    <header class="custom-request-workspace__header">
+      <div class="custom-request-workspace__identity">
+        <h3>${esc(customer)}</h3>
+
+        <p>
+          ${esc(item)} · Custom Request CR-${esc(id)}
+        </p>
+      </div>
+
+      <div class="custom-request-header-actions">
+        <div class="custom-request-status-control">
+          <label
+            class="sr-only"
+            for="adminCustomRequestStatus"
+          >
+            Request status
+          </label>
+
+          <select
+            id="adminCustomRequestStatus"
+            data-saved-status="${esc(status)}"
+          >
+            ${CUSTOM_REQUEST_STATUSES.map(
+              (value) => `
+                <option
+                  value="${value}"
+                  ${value === status ? "selected" : ""}
+                >
+                  ${esc(customRequestStatusLabel(value))}
+                </option>
+              `
+            ).join("")}
+          </select>
+
+          <button
+            type="button"
+            class="btn-secondary custom-request-status-confirm"
+            data-request-status-update="${esc(id)}"
+            hidden
+          >
+            Update
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="icon-button custom-request-info-button"
+          data-request-info-toggle
+          aria-controls="adminCustomRequestInfo"
+          aria-expanded="false"
+          aria-label="View request details"
+        >
+          <span class="material-symbols-rounded">
+            info
+          </span>
+        </button>
+      </div>
+    </header>
+
+    <div class="custom-request-conversation">
+      <div
+        class="custom-request-conversation__messages"
+        id="adminCustomRequestMessages"
+      >
+        ${renderCustomRequestConversation(messages, request)}
+      </div>
+
+      <div
+        id="adminCustomRequestAttachmentPreview"
+        class="custom-request-attachment-preview"
+        hidden
+      ></div>
+
+      <div class="custom-request-composer">
+        <label
+          class="custom-request-attach-button"
+          title="Attach image"
+        >
+          <span class="material-symbols-rounded">
+            image
+          </span>
+
+          <span class="sr-only">
+            Attach image
+          </span>
+
+          <input
+            type="file"
+            id="adminCustomRequestImage"
+            accept="${CUSTOM_REQUEST_IMAGE_ACCEPT}"
+            hidden
+          >
+        </label>
+
+        <textarea
+          id="adminCustomRequestMessage"
+          rows="1"
+          maxlength="2000"
+          placeholder="Message ${esc(firstName)}..."
+          aria-label="Message ${esc(customer)}"
+        ></textarea>
+
+        <button
+          type="button"
+          class="custom-request-send-button"
+          data-request-message-send="${esc(id)}"
+          aria-label="Send message"
+        >
+          <span class="material-symbols-rounded">
+            send
+          </span>
+        </button>
+
+        <div
+          id="adminCustomRequestMessageError"
+          class="custom-request-message-error"
+          role="alert"
+          aria-live="assertive"
+          hidden
+        ></div>
+      </div>
+    </div>
+
+    <aside
+      class="custom-request-info-drawer"
+      id="adminCustomRequestInfo"
+      aria-hidden="true"
+      aria-label="Request information"
+    >
+      <div class="custom-request-info-drawer__head">
+        <div>
+          <span class="eyebrow">
+            Request Information
+          </span>
+
+          <h4>
+            CR-${esc(id)}
+          </h4>
+        </div>
+
+        <button
+          type="button"
+          class="icon-button"
+          data-request-info-close
+          aria-label="Close request information"
+        >
+          <span class="material-symbols-rounded">
+            close
+          </span>
+        </button>
+      </div>
+
+      <div class="custom-request-info-drawer__body">
+        ${details.map(
+          ([label, value]) => `
+            <div>
+              <small>${esc(label)}</small>
+              <strong>${esc(value)}</strong>
+            </div>
+          `
+        ).join("")}
+
+        ${
+          referenceImage
+            ? `
+              <section>
+                <small>Reference Image</small>
+
+                ${renderCustomRequestImage(
+                  referenceImage,
+                  "request reference image"
+                )}
+              </section>
+            `
+            : ""
+        }
+      </div>
+    </aside>
+  </div>
+`;
 }
 
 function setAdminCustomRequestInfo(open) {
@@ -308,6 +563,97 @@ function scrollAdminCustomRequestHistoryToBottom(root = document) {
   });
 }
 
+function adminCustomRequestScrollState(history) {
+  if (!history) return null;
+  return {
+    nearBottom:
+      history.scrollHeight - history.clientHeight - history.scrollTop <= 96,
+    scrollTop: history.scrollTop
+  };
+}
+
+function restoreAdminCustomRequestHistoryScroll(history, state = null) {
+  if (!history) return;
+  if (!state || state.nearBottom) {
+    scrollAdminCustomRequestHistoryToBottom(history.parentElement || document);
+    return;
+  }
+
+  const restore = () => {
+    history.scrollTop = state.scrollTop;
+  };
+  requestAnimationFrame(restore);
+  history.querySelectorAll("img").forEach((image) => {
+    if (!image.complete) image.addEventListener("load", restore, { once: true });
+  });
+}
+
+async function refreshActiveAdminCustomRequest(id) {
+  if (!id || String(adminCustomRequestActiveId) !== String(id)) return;
+  const messagesElement = $("#adminCustomRequestMessages");
+  if (!messagesElement) return;
+  const scrollState = adminCustomRequestScrollState(messagesElement);
+
+  await markRequestViewed(id).catch(() => {});
+  const [request, messages] = await Promise.all([
+    fetchFirstAvailable([API.requestDetails(id)], null),
+    fetchFirstAvailable([API.requestMessages(id)], [])
+  ]);
+  if (!request || String(adminCustomRequestActiveId) !== String(id)) return;
+
+  const listIndex = appState.data.requests.findIndex(item =>
+    String(firstValue(item, ["id", "custom_request_id"], "")) === String(id)
+  );
+  if (listIndex >= 0) {
+    appState.data.requests[listIndex] = {
+      ...appState.data.requests[listIndex],
+      ...request,
+      is_admin_unread: 0
+    };
+
+    appState.data.requests =
+      sortCustomRequestsByLatestActivity(
+        appState.data.requests
+      );
+  }
+
+  messagesElement.innerHTML = renderCustomRequestConversation(asArray(messages), request);
+  restoreAdminCustomRequestHistoryScroll(messagesElement, scrollState);
+
+  const statusSelect = $("#adminCustomRequestStatus");
+  if (statusSelect) {
+    const oldSavedStatus = statusSelect.dataset.savedStatus || "";
+    const hadUnsavedSelection = statusSelect.value !== oldSavedStatus;
+    const authoritativeStatus = normalize(firstValue(request, ["status"], "pending"));
+    statusSelect.dataset.savedStatus = authoritativeStatus;
+    if (!hadUnsavedSelection) statusSelect.value = authoritativeStatus;
+    const statusButton = document.querySelector("[data-request-status-update]");
+    if (statusButton) {
+      statusButton.hidden = statusSelect.value === authoritativeStatus;
+    }
+  }
+
+  const identity = document.querySelector(
+    "#customRequestActivePane .custom-request-workspace__identity"
+  );
+  if (identity) {
+    const customer = customRequestCustomerDisplayName(request);
+    const item = firstValue(request, ["item_name", "request_type", "event_type"], "Custom Request");
+    identity.innerHTML = `<h3>${esc(customer)}</h3><p>${esc(item)} · Custom Request CR-${esc(id)}</p>`;
+  }
+
+  const infoBody = $("#adminCustomRequestInfo .custom-request-info-drawer__body");
+  if (infoBody) {
+    const referenceImage = safeCustomRequestUploadUrl(request.reference_image);
+    infoBody.innerHTML = `${customRequestDetailRows(request).map(
+      ([label, value]) => `<div><small>${esc(label)}</small><strong>${esc(value)}</strong></div>`
+    ).join("")}${referenceImage ? `<section><small>Reference Image</small>${renderCustomRequestImage(referenceImage, "request reference image")}</section>` : ""}`;
+  }
+
+  renderRequests();
+  renderRequestShortcutDropdown();
+}
+
 async function viewRequestDetails(id) {
   const pane = $("#customRequestActivePane");
   if (!pane || !id) return;
@@ -328,30 +674,132 @@ async function viewRequestDetails(id) {
   renderRequests();
 }
 
+function setAdminCustomRequestMessageError(
+  message = ""
+) {
+  const errorBox =
+    $("#adminCustomRequestMessageError");
+
+  if (!errorBox) return;
+
+  const text =
+    String(message || "").trim();
+
+  errorBox.textContent = text;
+  errorBox.hidden = !text;
+}
+
+document.addEventListener("input", (event) => {
+  if (
+    event.target?.id ===
+    "adminCustomRequestMessage"
+  ) {
+    setAdminCustomRequestMessageError("");
+  }
+});
+
 async function sendAdminCustomRequestMessage(id) {
   if (adminCustomRequestMessagePromise) return adminCustomRequestMessagePromise;
-  const input = $("#adminCustomRequestMessage");
-  const imageInput = $("#adminCustomRequestImage");
-  const message = String(input?.value || "").trim();
-  const image = imageInput?.files?.[0] || null;
-  if (!message && !image) return showToast("Type a message or attach an image before sending.", "error");
-  const button = document.querySelector(`[data-request-message-send="${CSS.escape(String(id))}"]`);
-  if (button) button.disabled = true;
+
+  const input =
+    $("#adminCustomRequestMessage");
+
+  const imageInput =
+    $("#adminCustomRequestImage");
+
+  const message =
+    String(input?.value || "").trim();
+
+  const image =
+    imageInput?.files?.[0] || null;
+
+  if (!message && !image) {
+    setAdminCustomRequestMessageError(
+      "Type a message or attach an image before sending."
+    );
+
+    input?.focus();
+    return;
+  }
+
+  setAdminCustomRequestMessageError("");
+
+  const button =
+    document.querySelector(
+      `[data-request-message-send="${CSS.escape(String(id))}"]`
+    );
+
+  if (button) {
+    button.disabled = true;
+  }
+
   const body = new FormData();
+
   body.append("message", message);
-  if (image) body.append("image", image);
-  adminCustomRequestMessagePromise = (async () => {
-    try {
-      await fetchJson(API.requestMessages(id), { method: "POST", body });
-      if (input) input.value = "";
-      clearAdminCustomRequestAttachment();
-      await loadRequests();
-      await viewRequestDetails(id);
-    } finally {
-      adminCustomRequestMessagePromise = null;
-      if (button && document.contains(button)) button.disabled = false;
-    }
-  })();
+
+  if (image) {
+    body.append("image", image);
+  }
+
+  adminCustomRequestMessagePromise =
+    (async () => {
+      try {
+
+        try {
+          await fetchJson(
+            API.requestMessages(id),
+            {
+              method: "POST",
+              body
+            }
+          );
+        } catch (error) {
+          console.error(
+            "Send Custom Request message failed:",
+            error
+          );
+
+          setAdminCustomRequestMessageError(
+            error?.message ||
+            "Unable to send message. Please try again."
+          );
+
+          return;
+        }
+
+
+        if (input) {
+          input.value = "";
+        }
+
+        clearAdminCustomRequestAttachment();
+
+        setAdminCustomRequestMessageError("");
+
+
+        try {
+          await loadRequests();
+          await refreshActiveAdminCustomRequest(
+            id
+          );
+        } catch (refreshError) {
+          console.error(
+            "Refresh Custom Request after send failed:",
+            refreshError
+          );
+        }
+      } finally {
+        adminCustomRequestMessagePromise = null;
+
+        if (
+          button &&
+          document.contains(button)
+        ) {
+          button.disabled = false;
+        }
+      }
+    })();
+
   return adminCustomRequestMessagePromise;
 }
 
@@ -429,4 +877,49 @@ function setupRequestActions() {
 
 function highlightRequestRow(id) {
   setTimeout(() => document.querySelector(`[data-request-row="${CSS.escape(String(id))}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 80);
+}
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  const pendingAdminCustomRequestIds = new Set();
+  let adminCustomRequestResyncRequested = false;
+
+  const scheduleAdminCustomRequestRealtimeRefresh =
+    globalThis.PartyShopRealtime?.createDebouncedTask(
+      async () => {
+        const activeId = String(adminCustomRequestActiveId || "");
+        const refreshActive = Boolean(
+          appState.currentPage === "requests" &&
+          activeId &&
+          (adminCustomRequestResyncRequested || pendingAdminCustomRequestIds.has(activeId))
+        );
+        pendingAdminCustomRequestIds.clear();
+        adminCustomRequestResyncRequested = false;
+
+        if (appState.currentPage === "requests") {
+          await loadRequests();
+        } else {
+          await refreshRequestGlobalIndicator();
+        }
+        if (refreshActive) await refreshActiveAdminCustomRequest(activeId);
+      },
+      220
+    ) || (() => {});
+
+  document.addEventListener("partyshop:realtime", event => {
+    const type = String(event.detail?.type || "");
+    if (!type.startsWith("custom_request.")) return;
+    const requestId = Number(event.detail?.payload?.requestId || 0);
+    if (requestId) pendingAdminCustomRequestIds.add(String(requestId));
+    globalThis.BackofficeRealtimeInvalidation?.mark("requests");
+    scheduleAdminCustomRequestRealtimeRefresh();
+  });
+
+  document.addEventListener("partyshop:realtime-resync", () => {
+    adminCustomRequestResyncRequested = true;
+    globalThis.BackofficeRealtimeInvalidation?.mark("requests");
+    scheduleAdminCustomRequestRealtimeRefresh();
+  });
 }

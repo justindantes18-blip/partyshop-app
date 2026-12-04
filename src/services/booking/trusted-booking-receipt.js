@@ -23,6 +23,9 @@ async function loadTrustedBookingReceipt({
   const trustedQuery = query || require("../../database/query").dbQuery;
 
   const booking = customerBookingDisplayModel(bookingRow);
+  const refundSummary = await require('../finance/refund-receipts').loadConfirmedRefundSummary({
+    bookingId: booking.id, checkoutGroupId: booking.checkout_group_id
+  }, trustedQuery);
   const items = await trustedQuery(
     `SELECT
        bi.id,
@@ -92,7 +95,8 @@ async function loadTrustedBookingReceipt({
        base_price_snapshot AS unit_price,
        additional_charge,
        total_value AS subtotal,
-       source_type
+       source_type,
+       selection_json
      FROM booking_service_selections
      WHERE booking_id = ?
      ORDER BY id ASC`,
@@ -144,17 +148,42 @@ async function loadTrustedBookingReceipt({
     };
   });
 
-  const normalizedServices = (services || []).map(service => ({
-    service_id: Number(service.service_id || 0),
-    service_name: service.service_name || "Service",
-    category: service.category || "Service",
-    price_unit: service.price_unit || "per service",
-    qty: Number(service.qty || 1),
-    unit_price: Number(service.unit_price || 0),
-    additional_charge: Number(service.additional_charge || 0),
-    subtotal: Number(service.subtotal || 0),
-    source_type: service.source_type || "standalone"
-  }));
+  const normalizedServices = (services || []).map(service => {
+    let selection = {};
+    try {
+      selection = typeof service.selection_json === "string"
+        ? JSON.parse(service.selection_json || "{}")
+        : service.selection_json || {};
+    } catch (_error) {
+      selection = {};
+    }
+    return {
+      service_id: Number(service.service_id || 0),
+      service_name: service.service_name || "Service",
+      category: service.category || "Service",
+      price_unit: service.price_unit || "per service",
+      qty: Number(service.qty || 1),
+      unit_price: Number(service.unit_price || 0),
+      additional_charge: Number(service.additional_charge || 0),
+      subtotal: Number(service.subtotal || 0),
+      source_type: selection.source_type || service.source_type || "standalone",
+      included_service_duration_hours: Number(
+        selection.included_service_duration_hours ?? selection.overtime?.included_service_duration_hours ?? 0
+      ) || null,
+      actual_event_duration_minutes: Number(
+        selection.actual_event_duration_minutes ?? selection.overtime?.actual_event_duration_minutes ?? 0
+      ) || null,
+      overtime_hours: Math.max(0, Number(
+        selection.overtime_hours ?? selection.overtime?.overtime_hours ?? 0
+      )),
+      overtime_rate: Math.max(0, Number(
+        selection.overtime_rate ?? selection.overtime?.overtime_rate ?? 0
+      )),
+      overtime_charge: Math.max(0, Number(
+        selection.overtime_charge ?? selection.overtime?.overtime_charge ?? 0
+      ))
+    };
+  });
 
   const sourceBookingPaid = Number(bookingRow.amount_paid || bookingRow.paid_amount || 0);
   const linkedSalesPaid = Number(bookingRow.linked_sales_amount_paid || 0);
@@ -174,6 +203,7 @@ async function loadTrustedBookingReceipt({
   return {
     booking: {
       ...booking,
+      refund_summary: refundSummary,
       subtotal: Number(booking.subtotal || booking.amount || 0),
       amount: Number(booking.amount || booking.subtotal || 0),
       amount_paid: Number(booking.amount_paid || booking.paid_amount || 0),
@@ -218,7 +248,7 @@ async function loadTrustedBookingReceipt({
           payment_plan: bookingRow.payment_option || "full",
           payment_status: combinedPaymentStatus,
           checkout_payment_status: bookingRow.checkout_payment_status || "",
-          payment_method: "gcash",
+          payment_method: bookingRow.payment_method || "paymongo",
           paymongo_checkout_id: bookingRow.checkout_paymongo_checkout_id || "",
           paymongo_payment_id: bookingRow.checkout_paymongo_payment_id || "",
           paid_at: bookingRow.checkout_paid_at || bookingRow.paid_at || ""

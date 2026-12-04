@@ -1,3 +1,4 @@
+const { verifiedPaymentFacts } = require("../../services/checkout/provider-payment-facts");
 const express = require("express");
 const crypto = require("crypto");
 
@@ -301,6 +302,11 @@ function createPayMongoWebhookRoutes({
         });
       }
 
+      if (eventType === 'payment.refund.updated') {
+        await require('../../services/finance/refund-requests').handleRefundWebhook(event.attributes.data || {});
+        return res.json({ message: 'Refund event reconciled' });
+      }
+
       if (
         eventType !==
         "checkout_session.payment.paid"
@@ -323,8 +329,8 @@ function createPayMongoWebhookRoutes({
           ? sessionAttributes.payments
           : [];
 
-      const firstPayment =
-        payments[0] || {};
+      const firstPayment = payments.find(payment => String(payment?.attributes?.status || "").toLowerCase() === "paid") || payments[0] || {};
+      const providerFacts = verifiedPaymentFacts(firstPayment);
 
       const firstPaymentAttrs =
         firstPayment?.attributes || {};
@@ -430,7 +436,8 @@ function createPayMongoWebhookRoutes({
             checkoutGroupIdFromMetadata,
           checkoutSessionId,
           paymongoPaymentId,
-          paidAmount
+          paidAmount,
+          ...providerFacts
         });
 
         await markPayMongoWebhookProcessed(
@@ -453,7 +460,8 @@ function createPayMongoWebhookRoutes({
             salesOrderIdFromMetadata,
           checkoutSessionId,
           paymongoPaymentId,
-          paidAmount
+          paidAmount,
+          ...providerFacts
         });
 
         await markPayMongoWebhookProcessed(
@@ -472,6 +480,7 @@ function createPayMongoWebhookRoutes({
         checkoutSessionId,
         paymongoPaymentId,
         paidAmount,
+        ...providerFacts,
         paymentType:
           paymentMetadata?.payment_type ||
           "downpayment"

@@ -105,6 +105,10 @@ inventoryCatalogRoutes.get(
       [ids]
     );
 
+    const productHolds = await require('../../services/inventory/product-stock-holds').protectedProductLines(null, ids);
+    const heldQuantity = (inventoryId, variantId = null) => productHolds.filter(row =>
+      Number(row.inventory_id) === Number(inventoryId) && Number(row.variant_id || 0) === Number(variantId || 0)
+    ).reduce((sum, row) => sum + Number(row.qty), 0);
     const variantsByInventory = {};
     (variants || []).forEach(variant => {
       const inventoryId = Number(variant.inventory_id);
@@ -115,6 +119,8 @@ inventoryCatalogRoutes.get(
         color: variant.color || "",
         size: variant.size || "",
         quantity: Number(variant.quantity || 0),
+        reserved_quantity: heldQuantity(inventoryId, variant.id),
+        available_quantity: Math.max(0, Number(variant.quantity || 0) - heldQuantity(inventoryId, variant.id)),
         price_adjustment: Number(variant.price_adjustment || 0),
         image: variant.image || "",
         status: variant.status || "available"
@@ -122,6 +128,15 @@ inventoryCatalogRoutes.get(
     });
 
     const operationalItems = items.map(item => {
+      const isProduct = String(item.item_type).toLowerCase() === 'for_sale';
+      const reservedQuantity = isProduct
+        ? productHolds.filter(row => Number(row.inventory_id) === Number(item.id)).reduce((sum, row) => sum + Number(row.qty), 0)
+        : Number(item.reserved_quantity || 0);
+      const itemVariants = variantsByInventory[Number(item.id)] || [];
+      const availableProductQuantity = itemVariants.length
+        ? itemVariants.filter(variant => ['available','active','low'].includes(String(variant.status).toLowerCase()))
+          .reduce((sum, variant) => sum + variant.available_quantity, 0)
+        : Math.max(0, Number(item.quantity || 0) - reservedQuantity);
       const damagedLostQty = Number(item.damaged_lost_qty || 0);
       const damagedQuantity = Number(item.damaged_quantity || 0);
       const lostQuantity = Number(item.lost_quantity || 0);
@@ -139,9 +154,9 @@ inventoryCatalogRoutes.get(
         is_event_addon: normalizeDatabaseFlag(item.is_event_addon),
         ai_builder_enabled: normalizeDatabaseFlag(item.ai_builder_enabled),
         is_visible: normalizeDatabaseFlag(item.is_visible, 1),
-        reserved_quantity: Number(item.reserved_quantity || 0),
+        reserved_quantity: reservedQuantity,
         damaged_lost_qty: unavailableQty,
-        available_quantity: Math.max(0, Number(item.quantity || 0) - Number(item.reserved_quantity || 0) - unavailableQty),
+        available_quantity: isProduct ? availableProductQuantity : Math.max(0, Number(item.quantity || 0) - reservedQuantity - unavailableQty),
         is_customizable: Number(item.is_customizable || 0),
         customization_note: item.customization_note || "",
         variants: variantsByInventory[Number(item.id)] || []
@@ -228,7 +243,8 @@ inventoryCatalogRoutes.get(
                 inventory_id: variant.inventory_id,
                 color: variant.color,
                 size: variant.size,
-                quantity: variant.quantity,
+                quantity: variant.available_quantity,
+                available_quantity: variant.available_quantity,
                 price_adjustment: variant.price_adjustment,
                 image: variant.image,
                 status: variant.status

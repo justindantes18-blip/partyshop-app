@@ -63,6 +63,11 @@ const {
 } = require("../../services/services/service-catering-sync");
 
 const {
+  catalogServiceMutationLockName,
+  lockAffectedPackageCatalogForServiceMutation
+} = require("../../services/services/service-catalog-locks");
+
+const {
   attachServiceChildren
 } = require("../../services/services/service-catalog-enrichment");
 
@@ -76,12 +81,28 @@ const {
 } = require("../../services/admin/admin-activity");
 
 const {
+  attachServiceSchedulingConfiguration,
+  canManageServiceScheduling,
+  parseServiceSchedulingConfiguration,
+  syncServiceSchedulingConfiguration
+} = require("../../services/services/service-scheduling-configuration");
+
+const {
   DEBUG
 } = require("../../utils/shared/logger");
 
+function hasServiceSchedulingFields(body = {}) {
+  return [
+    "service_team_id",
+    "preparation_minutes",
+    "setup_minutes"
+  ].some(field => Object.prototype.hasOwnProperty.call(body, field));
+}
+
 function createServiceWriteRoutes({
   servicesSetup,
-  cateringSetup
+  cateringSetup,
+  schedulingSetup
 }) {
   const router = express.Router();
 router.post("/services", requireBackOffice, secureImageUploadFields([
@@ -94,6 +115,7 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
   try {
         await servicesSetup.ready;
         await cateringSetup.ready;
+        await schedulingSetup.ready;
 
         if (servicesSetup.error) {
         throw servicesSetup.error;
@@ -101,6 +123,10 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
 
         if (cateringSetup.error) {
         throw cateringSetup.error;
+        }
+
+        if (schedulingSetup.error) {
+        throw schedulingSetup.error;
         }
   } catch (setupErr) {
     cleanupFailedUploads();
@@ -125,6 +151,16 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
   } = req.body;
   const actor = getBackOfficeActor(req);
 
+  if (
+    hasServiceSchedulingFields(req.body) &&
+    !canManageServiceScheduling(req.authUser)
+  ) {
+    cleanupFailedUploads();
+    return res.status(403).json({
+      message: "Only an Owner or Admin can change Service Team and operational timing configuration."
+    });
+  }
+
   if (!service_name || !category || price === undefined || !price_unit || !status) {
     cleanupFailedUploads();
     return res.status(400).json({ message: "Service name, category, price, price unit, and status are required." });
@@ -140,6 +176,7 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
   let customerOptionsSchema = null;
   let cateringInclusions = { value: null, isLegacy: false };
   let eventSelection;
+  let schedulingConfiguration;
   try {
     servingStyles = cleanServingStyles(req.body.serving_styles);
     dishCategoryRules = cleanDishCategoryRules(req.body.dish_category_rules);
@@ -154,6 +191,7 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
       appliesToAllEvents: req.body.applies_to_all_events,
       eventTypes: req.body.event_types
     });
+    schedulingConfiguration = parseServiceSchedulingConfiguration(req.body);
     if (cateringInclusions.isLegacy) throw new Error("Choose structured Catering staff and material inclusions before saving a new service.");
   } catch (parseErr) {
     cleanupFailedUploads();
@@ -247,6 +285,11 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
       ]
     );
       const serviceId = result.insertId;
+      await syncServiceSchedulingConfiguration(
+        connection,
+        serviceId,
+        schedulingConfiguration
+      );
       if (eventSelection.eventTypes.length) {
         await transactionQuery(
           connection,
@@ -278,7 +321,8 @@ router.post("/services", requireBackOffice, secureImageUploadFields([
     let savedService = null;
     try {
       const savedRows = await dbQuery("SELECT * FROM services WHERE id = ? LIMIT 1", [serviceId]);
-      savedService = (await attachServiceChildren(await attachServiceEventTypes(savedRows, dbQuery)))[0] || null;
+      const enriched = await attachServiceChildren(await attachServiceEventTypes(savedRows, dbQuery));
+      savedService = (await attachServiceSchedulingConfiguration(enriched, dbQuery))[0] || null;
     } catch (readError) {
       if (DEBUG) console.warn("Saved service reload failed:", readError.message);
     }
@@ -308,6 +352,7 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
   try {
         await servicesSetup.ready;
         await cateringSetup.ready;
+        await schedulingSetup.ready;
 
         if (servicesSetup.error) {
         throw servicesSetup.error;
@@ -315,6 +360,10 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
 
         if (cateringSetup.error) {
         throw cateringSetup.error;
+        }
+
+        if (schedulingSetup.error) {
+        throw schedulingSetup.error;
         }
   } catch (setupErr) {
     cleanupFailedUploads();
@@ -341,6 +390,16 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
   } = req.body;
   const actor = getBackOfficeActor(req);
 
+  if (
+    hasServiceSchedulingFields(req.body) &&
+    !canManageServiceScheduling(req.authUser)
+  ) {
+    cleanupFailedUploads();
+    return res.status(403).json({
+      message: "Only an Owner or Admin can change Service Team and operational timing configuration."
+    });
+  }
+
   if (!service_name || !category || price === undefined || !price_unit || !status) {
     cleanupFailedUploads();
     return res.status(400).json({ message: "Service name, category, price, price unit, and status are required." });
@@ -356,6 +415,7 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
   let customerOptionsSchema = null;
   let cateringInclusions = { value: null, isLegacy: false };
   let eventSelection;
+  let schedulingConfiguration;
   try {
     servingStyles = cleanServingStyles(req.body.serving_styles);
     dishCategoryRules = cleanDishCategoryRules(req.body.dish_category_rules);
@@ -370,6 +430,7 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
       appliesToAllEvents: req.body.applies_to_all_events,
       eventTypes: req.body.event_types
     });
+    schedulingConfiguration = parseServiceSchedulingConfiguration(req.body);
   } catch (parseErr) {
     cleanupFailedUploads();
     return res.status(400).json({ message: parseErr.message });
@@ -418,6 +479,7 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
     }
 
     const transactionResult = await withDbTransaction(async (connection) => {
+      await lockAffectedPackageCatalogForServiceMutation(connection, Number(id));
       const rows = await transactionQuery(connection, "SELECT image, included_staff_materials FROM services WHERE id = ? LIMIT 1 FOR UPDATE", [id]);
       if (!rows.length) {
         const notFound = new Error("Service not found.");
@@ -504,12 +566,21 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
         await transactionQuery(connection, `UPDATE package_services SET dish_rule_mode = 'inherit', requires_catering_dish_selection = 0, requires_serving_style_selection = 0 WHERE service_id = ?`, [id]);
         oldDishImagesToDelete = (oldDishes || []).map(dish => dish.image).filter(Boolean);
       }
+      // Service configuration children are finalized before the shared Team
+      // mapping/Team locks, matching final manifest verification order.
+      await syncServiceSchedulingConfiguration(
+        connection,
+        Number(id),
+        schedulingConfiguration
+      );
 
       return {
         image,
         oldCoverImageToDelete: (remove_image === "1" || imageFile) && oldImage && oldImage !== image ? oldImage : null,
         oldDishImagesToDelete
       };
+    }, {
+      advisoryLocks: [catalogServiceMutationLockName(id)]
     });
 
     const image = transactionResult.image;
@@ -529,7 +600,8 @@ router.put("/services/:id", requireBackOffice, secureImageUploadFields([
     let savedService = null;
     try {
       const savedRows = await dbQuery("SELECT * FROM services WHERE id = ? LIMIT 1", [id]);
-      savedService = (await attachServiceChildren(await attachServiceEventTypes(savedRows, dbQuery)))[0] || null;
+      const enriched = await attachServiceChildren(await attachServiceEventTypes(savedRows, dbQuery));
+      savedService = (await attachServiceSchedulingConfiguration(enriched, dbQuery))[0] || null;
     } catch (readError) {
       if (DEBUG) console.warn("Saved service reload failed:", readError.message);
     }

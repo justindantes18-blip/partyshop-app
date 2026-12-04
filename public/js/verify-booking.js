@@ -17,10 +17,19 @@ function consumeQrTokenFromUrl() {
 
   let currentBooking = null;
   let currentItems = [];
-  let currentFulfillment = null;
+  let currentLinkedSalesOrder = null;
   let releaseSubmitting = false;
   let returnSubmitting = false;
   let paymentSubmitting = false;
+  const serviceMutationsInFlight = new Set();
+  let pendingServiceConfirmation = null;
+  let serviceConfirmationReturnFocus = null;
+  let manualPaymentAttemptKey = "";
+
+  function createManualPaymentAttemptKey() {
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+    return `manual-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
 
   function escHtml(value = "") {
     return String(value ?? "")
@@ -99,8 +108,8 @@ function consumeQrTokenFromUrl() {
   const STATUS_LABELS = {
 pending: "Pending",
 pending_release: "Waiting for Delivery",
-delivered: "Released",
-not_delivered: "Not Yet Released",
+delivered: "Delivered",
+not_delivered: "Waiting for Delivery",
 awaiting_return: "Awaiting Return",
 pending_return: "Awaiting Return",
 due_today: "Return Due Today",
@@ -184,58 +193,44 @@ return {
 };
 }
 
-function renderQrFulfillment(fulfillment = {}) {
-const container = document.getElementById("booking-fulfillment");
-if (!container) return;
+function renderOperationalServices(
+  fulfillment = {},
+  {
+    deliveryComplete = false,
+    eventComplete = false,
+    bookingCompleted = false
+  } = {}
+) {
+  const services = Array.isArray(fulfillment.services?.items)
+    ? fulfillment.services.items
+    : [];
+  const section = document.getElementById("service-items-section");
+  const list = document.getElementById("service-items-list");
 
-currentFulfillment = fulfillment;
-const percentage = Math.max(0, Math.min(100, Number(fulfillment.percentage || 0)));
-const services = Array.isArray(fulfillment.services?.items) ? fulfillment.services.items : [];
-const rentals = Array.isArray(fulfillment.rentals?.items) ? fulfillment.rentals.items : [];
-const blockers = Array.isArray(fulfillment.blockers) ? fulfillment.blockers : [];
-const bookingCompleted = normalizeStatusKey(fulfillment.booking_status) === "completed";
+  if (!section || !list) return;
 
-const serviceRows = services.length
-  ? services.map(service => `<li class="booking-fulfillment-item ${service.complete ? "is-complete" : "is-pending"}">
-      <span class="material-symbols-outlined" aria-hidden="true">${service.complete ? "check_circle" : "radio_button_unchecked"}</span>
-      <div><strong>${escHtml(service.service_name || "Booked service")}</strong><small>${service.complete ? "Completed" : "Scheduled"}</small></div>
-      ${bookingCompleted ? "" : `<button type="button" class="btn btn-outline" data-qr-service-action="${service.complete ? "reopen" : "complete"}" data-qr-fulfillment-id="${escHtml(service.id)}">${service.complete ? "Reopen" : "Mark Completed"}</button>`}
-    </li>`).join("")
-  : `<li class="booking-fulfillment-empty">No booked services.</li>`;
+  section.hidden = services.length === 0;
+  list.innerHTML = services.map(service => {
+    const complete = Boolean(service.complete);
+    const canUpdate = deliveryComplete && eventComplete && !bookingCompleted;
+    const action = complete ? "reopen" : "complete";
+    const actionLabel = complete ? "Reopen" : "Mark Completed";
 
-const rentalRows = rentals.length
-  ? rentals.map(item => `<li class="booking-fulfillment-item ${item.complete ? "is-complete" : "is-pending"}">
-      <span class="material-symbols-outlined" aria-hidden="true">${item.complete ? "check_circle" : "assignment_return"}</span>
-      <div><strong>${escHtml(`${Number(item.quantity || 0)} ${item.item_name || "Rental item"}`)}</strong><small>${item.complete ? "Returned" : item.qty_released > 0 ? "Awaiting full return" : "Awaiting release and return"}</small></div>
-    </li>`).join("")
-  : `<li class="booking-fulfillment-empty">No rental requirements.</li>`;
-
-const blockersHtml = blockers.length
-  ? `<ul class="booking-fulfillment-blockers">${blockers.map(blocker => `<li>${escHtml(blocker.message || "Requirement incomplete.")}</li>`).join("")}</ul>`
-  : `<p class="booking-fulfillment-ready">All required fulfillment is complete.</p>`;
-
-const completionHtml = fulfillment.ready_to_complete
-  ? `<div class="booking-fulfillment-complete"><strong>Ready to Complete</strong><button type="button" class="btn btn-primary" data-qr-complete-booking>Complete Booking</button></div>`
-  : bookingCompleted
-    ? `<p class="booking-fulfillment-ready">This Booking is completed.</p>`
-    : `<p class="booking-fulfillment-empty">Booking remains Confirmed until every requirement is complete.</p>`;
-
-container.innerHTML = `<div class="booking-fulfillment">
-  <div class="booking-fulfillment-summary">
-    <div><strong>${percentage}%</strong><span>${Number(fulfillment.completed_count || 0)} of ${Number(fulfillment.total_count || 0)} requirements complete</span></div>
-    <progress class="booking-fulfillment-progress" aria-label="Booking fulfillment progress" value="${percentage}" max="100">${percentage}%</progress>
-  </div>
-  <div class="booking-fulfillment-columns">
-    <section><h5>Services <span>${Number(fulfillment.services?.completed_count || 0)} / ${Number(fulfillment.services?.total_count || 0)}</span></h5><ul>${serviceRows}</ul></section>
-    <section><h5>Rentals <span>${Number(fulfillment.rentals?.completed_count || 0)} / ${Number(fulfillment.rentals?.total_count || 0)}</span></h5><ul>${rentalRows}</ul></section>
-  </div>
-  <div class="booking-fulfillment-meta">
-    <span><strong>Payment:</strong> ${escHtml(fulfillment.payment?.required ? (fulfillment.payment.complete ? "Fully settled" : `${formatMoney(fulfillment.payment.balance)} remaining`) : "No amount due")}</span>
-    <span><strong>Event:</strong> ${escHtml(fulfillment.event_timing?.label || "Schedule unavailable")}</span>
-  </div>
-  <div class="booking-fulfillment-left"><h5>What's Left?</h5>${blockersHtml}</div>
-  ${completionHtml}
-</div>`;
+    return `
+      <div class="item-row service-item-row ${complete ? "is-complete" : "is-scheduled"}">
+        <span class="service-item-status" aria-hidden="true">
+          <span class="material-symbols-outlined">${complete ? "check_circle" : "schedule"}</span>
+        </span>
+        <div>
+          <div class="item-name">${escHtml(service.service_name || "Booked service")}</div>
+          <div class="item-meta">${complete ? "Completed" : "Scheduled"}</div>
+        </div>
+        ${canUpdate
+          ? `<button type="button" class="btn ${complete ? "btn-outline" : "btn-primary"} service-action-btn" data-qr-service-action="${action}" data-qr-fulfillment-id="${escHtml(service.id)}">${actionLabel}</button>`
+          : `<div class="item-qty">${complete ? "Completed" : "Scheduled"}</div>`}
+      </div>
+    `;
+  }).join("");
 }
 
 function setActionButton(button, icon, label, disabled = false) {
@@ -248,9 +243,63 @@ button.innerHTML = `
 `;
 }
 
-  function allItemsChecked() {
+function openServiceActionConfirmation(button) {
+  const dialog = document.getElementById("service-confirm-dialog");
+  const title = document.getElementById("service-confirm-title");
+  const message = document.getElementById("service-confirm-message");
+  const cancelButton = document.getElementById("service-confirm-cancel");
+  const confirmButton = document.getElementById("service-confirm-submit");
+  const action = button?.dataset.qrServiceAction;
+  const fulfillmentId = button?.dataset.qrFulfillmentId;
+  const serviceName = button
+    ?.closest(".service-item-row")
+    ?.querySelector(".item-name")
+    ?.textContent.trim() || "this booked service";
+
+  if (
+    !dialog ||
+    typeof dialog.showModal !== "function" ||
+    !["complete", "reopen"].includes(action) ||
+    !fulfillmentId ||
+    dialog.open ||
+    serviceMutationsInFlight.has(`${action}:${fulfillmentId}`)
+  ) return;
+
+  const isReopen = action === "reopen";
+  pendingServiceConfirmation = {
+    action,
+    fulfillmentId,
+    button
+  };
+  serviceConfirmationReturnFocus = button;
+  title.textContent = isReopen
+    ? "Reopen Service?"
+    : "Mark Service Completed?";
+  message.textContent = isReopen
+    ? `Reopen "${serviceName}" and clear its completion status?`
+    : `Confirm that "${serviceName}" has been completed.`;
+  setActionButton(
+    confirmButton,
+    isReopen ? "restart_alt" : "task_alt",
+    isReopen ? "Reopen Service" : "Mark Completed",
+    false
+  );
+  cancelButton.disabled = false;
+  document.body.classList.add("qr-modal-open");
+  dialog.showModal();
+  cancelButton.focus();
+}
+
+  function allRentalItemsChecked() {
     const checks = Array.from(document.querySelectorAll(".item-check"));
     return checks.length > 0 && checks.every(check => check.checked);
+  }
+
+  function allDeliveryItemsChecked() {
+    const checks = Array.from(
+      document.querySelectorAll(".delivery-item-check")
+    );
+    return checks.every(check => check.checked);
   }
 
   function readReturnQuantity(input) {
@@ -282,7 +331,7 @@ button.innerHTML = `
       if (qtyDamaged === null || qtyLost === null) {
         errorMessage = "Damaged and lost must be non-negative whole numbers.";
       } else if (qtyDamaged + qtyLost > releasedQty) {
-        errorMessage = `Damaged and lost cannot exceed the ${releasedQty} released.`;
+        errorMessage = `Damaged and lost cannot exceed the ${releasedQty} delivered.`;
       }
 
       const goodReturned = errorMessage
@@ -331,17 +380,59 @@ button.innerHTML = `
       returnNotes.value = "";
     }
   }
+  function renderRentalRecoveryInfo(booking = {}, items = []) {
+    const method = String(booking.rental_return_method || "").toLowerCase();
+    const hasLegacySchedule = !method && Boolean(booking.rental_return_date || booking.rental_return_time);
+    if (!["customer_return", "staff_pickup"].includes(method) && !hasLegacySchedule) return "";
+    const schedule = method === "staff_pickup"
+      ? `Staff Pickup: ${escHtml(formatDate(booking.rental_pickup_date))}, ${escHtml(formatTime(booking.rental_pickup_window_start))}–${escHtml(formatTime(booking.rental_pickup_window_end))} at Event Venue`
+      : `${method === "customer_return" ? "Return to Store: " : "Legacy Return Schedule: "}${escHtml(formatDate(booking.rental_return_date))} • ${escHtml(formatTime(booking.rental_return_time))}`;
+    return `<div class="info-box"><span>Return Schedule</span><strong>${schedule}</strong></div>`;
+  }
+
   function renderVerification(data) {
     currentBooking = data.booking || {};
     currentItems = (Array.isArray(data.items) ? data.items : [])
       .filter(item => normalizeStatusKey(item.item_type) !== "for_sale");
+    currentLinkedSalesOrder = data.linked_sales_order || null;
 
     const booking = currentBooking;
+    const fulfillment = data.fulfillment || {};
     const flow = getVerificationFlow(booking);
+    const shopItems = Array.isArray(currentLinkedSalesOrder?.items)
+      ? currentLinkedSalesOrder.items
+      : [];
+    const hasRentals = currentItems.length > 0;
+    const hasShopItems = shopItems.length > 0;
+    const linkedShopItemsDelivered = !currentLinkedSalesOrder ||
+      normalizeStatusKey(currentLinkedSalesOrder.status) === "completed";
+    const deliveryComplete = flow.isReleased && linkedShopItemsDelivered;
+    const bookingCompleted = normalizeStatusKey(booking.status) === "completed";
+    const eventComplete = Boolean(fulfillment.event_timing?.complete);
+    const totalAmount = Number(booking.subtotal || booking.amount || 0);
+    const amountPaid = Number(booking.amount_paid || 0);
+    const hasReportedBalance = booking.balance !== null &&
+      booking.balance !== undefined && booking.balance !== "";
+    const reportedBalance = Number(booking.balance);
+    const balance = Math.max(
+      0,
+      hasReportedBalance && Number.isFinite(reportedBalance)
+        ? reportedBalance
+        : totalAmount - amountPaid
+    );
+    const balanceCents = Math.max(0, Math.round(balance * 100));
+    const paymentStatus = String(
+      booking.payment_status ||
+      (balanceCents === 0 ? "paid" : amountPaid > 0 ? "partially paid" : "unpaid")
+    ).replaceAll("_", " ");
 
-    renderQrFulfillment(data.fulfillment || {});
+    currentBooking.balance = balance;
 
-
+    renderOperationalServices(fulfillment, {
+      deliveryComplete,
+      eventComplete,
+      bookingCompleted
+    });
 
     document.getElementById("booking-info").innerHTML = `
       <div class="info-box">
@@ -358,14 +449,17 @@ button.innerHTML = `
         <span>Event Schedule</span>
         <strong>
           ${escHtml(formatDate(booking.event_date))}
-          ${booking.event_end_date && booking.event_end_date !== booking.event_date ? ` to ${escHtml(formatDate(booking.event_end_date))}` : ""}
-          • ${escHtml(formatTime(booking.event_start_time))}
+          ${escHtml(formatTime(booking.event_start_time))}
+          to ${escHtml(formatDate(booking.event_end_date || booking.event_date))}
+          ${escHtml(formatTime(booking.event_end_time))}
         </strong>
       </div>
 
-      <div class="info-box">
+      <div class="info-box" ${renderRentalRecoveryInfo(booking, currentItems) ? "" : "hidden"}>
         <span>Return Schedule</span>
-        <strong>${escHtml(formatDate(booking.rental_return_date))} • ${escHtml(formatTime(booking.rental_return_time))}</strong>
+        <strong>${booking.rental_return_method === "staff_pickup"
+          ? `Staff Pickup: ${escHtml(formatDate(booking.rental_pickup_date))}, ${escHtml(formatTime(booking.rental_pickup_window_start))}–${escHtml(formatTime(booking.rental_pickup_window_end))} at Event Venue`
+          : `${booking.rental_return_method === "customer_return" ? "Return to Store: " : "Legacy Return Schedule: "}${escHtml(formatDate(booking.rental_return_date))} • ${escHtml(formatTime(booking.rental_return_time))}`}</strong>
       </div>
 
       <div class="info-box">
@@ -373,15 +467,80 @@ button.innerHTML = `
         <strong>${escHtml(booking.event_type || "Not set")}</strong>
       </div>
 
+      <div class="info-box">
+        <span>Total</span>
+        <strong>${formatMoney(totalAmount)}</strong>
+      </div>
+
+      <div class="info-box">
+        <span>Paid</span>
+        <strong>${formatMoney(amountPaid)}</strong>
+      </div>
+
+      <div class="info-box">
+        <span>Balance</span>
+        <strong>${formatMoney(balance)}</strong>
+      </div>
+
+      <div class="info-box">
+        <span>Payment Status</span>
+        <strong>${escHtml(paymentStatus)}</strong>
+      </div>
+
     `;
 
-    document.getElementById("release-status").innerHTML = statusBadge(flow.releaseStatus);
+    document.getElementById("release-status").innerHTML = statusBadge(
+      deliveryComplete ? "delivered" : "pending_release"
+    );
+    document.getElementById("operational-delivery-status").innerHTML = statusBadge(
+      deliveryComplete ? "delivered" : "pending_release"
+    );
     document.getElementById("return-status").innerHTML = statusBadge(flow.returnStatus);
+    document.getElementById("return-status-box").hidden = !hasRentals;
+    document.getElementById("rental-items-section").hidden = !hasRentals;
 
-    const totalAmount = Number(booking.subtotal || booking.amount || 0);
-    const amountPaid = Number(booking.amount_paid || 0);
-    const balance = Number(booking.balance ?? Math.max(0, totalAmount - amountPaid));
+    const operationalTitle = document.getElementById("operational-title");
+    const operationalDescription = document.getElementById("operational-description");
+    const operationalGuidance = document.getElementById("operational-guidance");
+    const rentalSectionTitle = document.querySelector("#rental-items-section .panel-section-title");
+
+    if (bookingCompleted) {
+      operationalTitle.textContent = "Booking Completed";
+      operationalDescription.textContent = "All required event fulfillment has been completed.";
+    } else if (deliveryComplete) {
+      operationalTitle.textContent = "Post-Event Fulfillment";
+      operationalDescription.textContent = "Complete only the services and rental return steps that apply to this booking.";
+    } else {
+      operationalTitle.textContent = "Event Delivery";
+      operationalDescription.textContent = "Confirm the applicable Rental and Shop Items for delivery. Services remain scheduled until completed after the event.";
+    }
+
+    if (rentalSectionTitle) {
+      rentalSectionTitle.textContent = deliveryComplete ? "Rental Return" : "Rental Items";
+    }
+
+    const waitingForEvent = deliveryComplete &&
+      !bookingCompleted &&
+      !eventComplete;
+
+    operationalGuidance.hidden = !waitingForEvent;
+    operationalGuidance.textContent = waitingForEvent
+      ? booking.event_end_date && booking.event_end_time
+        ? `Available after the event ends on ${formatDate(booking.event_end_date)} at ${formatTime(booking.event_end_time)}.`
+        : "Available after the event end date has fully passed."
+      : "";
+
+    const paymentPanel = document.getElementById("manual-payment-panel");
     const paymentSummary = document.getElementById("manual-payment-summary");
+    const paymentControls = paymentPanel?.querySelectorAll("select, input, textarea, button") || [];
+
+    if (paymentPanel) {
+      paymentPanel.hidden = balanceCents === 0 || bookingCompleted;
+    }
+    paymentControls.forEach(control => {
+      control.disabled = balanceCents === 0 || bookingCompleted;
+    });
+
     if (paymentSummary) {
       paymentSummary.innerHTML = `
         <div><span>Total</span><strong>${formatMoney(totalAmount)}</strong></div>
@@ -389,18 +548,59 @@ button.innerHTML = `
         <div><span>Balance</span><strong>${formatMoney(balance)}</strong></div>
       `;
     }
+    const paymentAmountInput = document.getElementById("manual-payment-amount");
+    if (paymentAmountInput) {
+      paymentAmountInput.max = (balanceCents / 100).toFixed(2);
+    }
+    if (balanceCents > 0 && !bookingCompleted) {
+      setActionButton(
+        document.getElementById("manual-payment-btn"),
+        "receipt_long",
+        "Record Payment",
+        false
+      );
+    }
 
     const itemsList = document.getElementById("items-list");
 
-    if (!currentItems.length) {
-      itemsList.innerHTML = `<div class="empty">No rental items found for this booking.</div>`;
-    } else {
+    if (hasRentals) {
       itemsList.innerHTML = currentItems.map(item => {
         const releasedQty = Number(item.qty_released || 0);
         const qtyDamaged = Math.max(0, Number(item.qty_damaged || 0));
         const qtyLost = Math.max(0, Number(item.qty_lost || 0));
         const goodReturned = Math.max(0, releasedQty - qtyDamaged - qtyLost);
-        const returnInputsDisabled = !flow.isReleased || flow.isReturned;
+        const returnClosed = flow.isReturned || bookingCompleted;
+        const returnAvailable = deliveryComplete && eventComplete;
+
+        if (returnClosed) {
+          return `
+            <div class="item-row return-item-row is-complete">
+              <span class="service-item-status" aria-hidden="true">
+                <span class="material-symbols-outlined">task_alt</span>
+              </span>
+              <div>
+                <div class="item-name">${escHtml(item.item_name || "Unnamed item")}</div>
+                <div class="item-meta">Rental return completed.</div>
+              </div>
+              <div class="item-qty">Returned</div>
+            </div>
+          `;
+        }
+
+        if (deliveryComplete && !eventComplete) {
+          return `
+            <div class="item-row return-item-row">
+              <span class="service-item-status" aria-hidden="true">
+                <span class="material-symbols-outlined">schedule</span>
+              </span>
+              <div>
+                <div class="item-name">${escHtml(item.item_name || "Unnamed item")}</div>
+                <div class="item-meta">Available for return after the event ends.</div>
+              </div>
+              <div class="item-qty">Delivered: ${releasedQty}</div>
+            </div>
+          `;
+        }
 
         return `
         <div
@@ -408,19 +608,19 @@ button.innerHTML = `
           data-booking-item-id="${Number(item.booking_item_id)}"
           data-released-qty="${releasedQty}"
         >
-        <input type="checkbox" class="item-check" aria-label="Accounted: ${escHtml(item.item_name || "Unnamed item")}" ${flow.isReturned ? "checked disabled" : ""}>
+        <input type="checkbox" class="item-check${returnAvailable ? "" : " delivery-item-check"}" aria-label="Confirm rental item: ${escHtml(item.item_name || "Unnamed item")}">
           <div>
             <div class="item-name">${escHtml(item.item_name || "Unnamed item")}</div>
             <div class="item-meta">${escHtml(item.category || "Rental item")} ${item.item_type ? `• ${escHtml(item.item_type.replaceAll("_", " "))}` : ""}</div>
-            ${flow.isReleased ? `
+            ${returnAvailable ? `
               <div class="return-accounting">
                 <label>
                   <span>Damaged</span>
-                  <input type="number" class="form-input return-quantity-input return-damaged-input" min="0" max="${releasedQty}" step="1" inputmode="numeric" value="${qtyDamaged}" ${returnInputsDisabled ? "disabled" : ""}>
+                  <input type="number" class="form-input return-quantity-input return-damaged-input" min="0" max="${releasedQty}" step="1" inputmode="numeric" value="${qtyDamaged}">
                 </label>
                 <label>
                   <span>Lost / Missing</span>
-                  <input type="number" class="form-input return-quantity-input return-lost-input" min="0" max="${releasedQty}" step="1" inputmode="numeric" value="${qtyLost}" ${returnInputsDisabled ? "disabled" : ""}>
+                  <input type="number" class="form-input return-quantity-input return-lost-input" min="0" max="${releasedQty}" step="1" inputmode="numeric" value="${qtyLost}">
                 </label>
                 <div class="return-good-summary">
                   <span>Good Returned</span>
@@ -430,38 +630,63 @@ button.innerHTML = `
               </div>
             ` : ""}
           </div>
-          <div class="item-qty">${flow.isReleased ? `Released: ${releasedQty}` : `Qty: ${Number(item.qty || 0)}`}</div>
+          <div class="item-qty">${returnAvailable ? `Delivered: ${releasedQty}` : `Qty: ${Number(item.qty || 0)}`}</div>
         </div>
       `;
       }).join("");
+    } else {
+      itemsList.innerHTML = "";
     }
+
+    const shopItemsSection = document.getElementById("shop-items-section");
+    const shopItemsList = document.getElementById("shop-items-list");
+    shopItemsSection.hidden = !hasShopItems;
+    shopItemsList.innerHTML = hasShopItems
+      ? shopItems.map(item => {
+          const variant = [item.selected_color, item.selected_size]
+            .filter(Boolean)
+            .join(" / ");
+          const delivered = linkedShopItemsDelivered;
+
+          return `
+            <div class="item-row">
+              ${delivered
+                ? `<span class="shop-item-status" aria-label="Delivered"><span class="material-symbols-outlined" aria-hidden="true">check_circle</span></span>`
+                : `<input type="checkbox" class="delivery-item-check" aria-label="Confirm shop item: ${escHtml(item.item_name || "Shop item")}">`}
+              <div>
+                <div class="item-name">${escHtml(item.item_name || "Shop item")}</div>
+                <div class="item-meta">${variant ? `${escHtml(variant)} &bull; ` : ""}No return required.</div>
+              </div>
+              <div class="item-qty">${delivered ? "Delivered" : `Qty: ${Number(item.qty || 0)}`}</div>
+            </div>
+          `;
+        }).join("")
+      : "";
 
         const deliverBtn = document.getElementById("deliver-btn");
         const returnBtn = document.getElementById("return-btn");
         const returnNotes = document.getElementById("return-notes");
 
-        if (flow.isReleased) {
-          setActionButton(deliverBtn, "check_circle", "Already Released", true);
-        } else {
-          setActionButton(deliverBtn, "local_shipping", "Confirm Release", false);
+        deliverBtn.hidden = deliveryComplete || bookingCompleted;
+        if (!deliverBtn.hidden) {
+          setActionButton(deliverBtn, "local_shipping", "Confirm Delivery", false);
         }
 
-        if (!flow.isReleased) {
-          setActionButton(returnBtn, "lock", "Available After Release", true);
-        } else if (flow.isReturned) {
-          setActionButton(returnBtn, "task_alt", "Already Returned", true);
-        } else {
+        returnBtn.hidden = !hasRentals || !deliveryComplete || !eventComplete || flow.isReturned || bookingCompleted;
+        if (!returnBtn.hidden) {
           setActionButton(returnBtn, "assignment_return", "Confirm Return", false);
         }
 
         if (returnNotes) {
-          returnNotes.disabled = !flow.isReleased || flow.isReturned;
-          returnNotes.placeholder = !flow.isReleased
-            ? "Return notes will be Available After Release."
-            : flow.isReturned
-              ? "This booking has already been returned."
-              : "Optional notes for returned items";
+          returnNotes.disabled = returnBtn.hidden;
+          returnNotes.placeholder = "Optional notes for returned items";
         }
+
+        document.getElementById("return-notes-group").hidden = returnBtn.hidden;
+        document.getElementById("staff-authorization-group").hidden = bookingCompleted;
+        document.getElementById("operational-form-spacer").hidden = bookingCompleted;
+        document.getElementById("operational-actions").hidden =
+          deliverBtn.hidden && returnBtn.hidden;
 
     document.getElementById("loading").hidden = true;
     document.getElementById("verify-content").hidden = false;
@@ -508,14 +733,16 @@ button.innerHTML = `
     clearMessage();
 
     const flow = getVerificationFlow(currentBooking || {});
+    const linkedShopItemsDelivered = !currentLinkedSalesOrder ||
+      normalizeStatusKey(currentLinkedSalesOrder.status) === "completed";
 
-    if (flow.isReleased) {
-      showMessage("success", "This booking is already release confirmed.");
+    if (flow.isReleased && linkedShopItemsDelivered) {
+      showMessage("success", "This event delivery is already confirmed.");
       return;
     }
 
-    if (!allItemsChecked()) {
-      showMessage("error", "Please check all rental items before confirming this booking release.");
+    if (!allDeliveryItemsChecked()) {
+      showMessage("error", "Please check all applicable Rental and Shop Items before confirming Delivery.");
       return;
     }
 
@@ -533,18 +760,18 @@ button.innerHTML = `
       if (!response.ok) {
         showMessage(
           "error",
-          safeResponseMessage(response, data, "Unable to confirm the release.")
+          safeResponseMessage(response, data, "Unable to confirm Delivery.")
         );
-        setActionButton(btn, "local_shipping", "Confirm Release", false);
+        setActionButton(btn, "local_shipping", "Confirm Delivery", false);
         return;
       }
 
-      showMessage("success", data.message || "Booking release confirmed. Return tracking is now available.");
+      showMessage("success", data.message || "Event delivery confirmed. Post-event fulfillment is now available.");
       await loadVerification({ keepMessage: true });
     } catch (error) {
       console.error(error);
       showMessage("error", "Unable to connect to the server.");
-      setActionButton(btn, "local_shipping", "Confirm Release", false);
+      setActionButton(btn, "local_shipping", "Confirm Delivery", false);
     } finally {
       releaseSubmitting = false;
     }
@@ -554,7 +781,7 @@ button.innerHTML = `
     if (returnSubmitting) return;
     clearMessage();
 
-    if (!allItemsChecked()) {
+    if (!allRentalItemsChecked()) {
       showMessage("error", "Please check all rental items before confirming return.");
       return;
     }
@@ -617,6 +844,17 @@ button.innerHTML = `
     if (paymentSubmitting) return;
     clearMessage();
 
+    const paymentPanel = document.getElementById("manual-payment-panel");
+    const trustedBalanceCents = Math.max(
+      0,
+      Math.round(Number(currentBooking?.balance || 0) * 100)
+    );
+
+    if (paymentPanel?.hidden || trustedBalanceCents === 0) {
+      showMessage("error", "This booking has no outstanding balance.");
+      return;
+    }
+
     const paymentMethod = document.getElementById("manual-payment-method")?.value || "";
     const amountReceived = Number(document.getElementById("manual-payment-amount")?.value || 0);
     const referenceNumber = document.getElementById("manual-payment-reference")?.value.trim() || "";
@@ -628,6 +866,9 @@ button.innerHTML = `
     }
 
     const btn = document.getElementById("manual-payment-btn");
+    if (!manualPaymentAttemptKey) {
+      manualPaymentAttemptKey = createManualPaymentAttemptKey();
+    }
     paymentSubmitting = true;
     setActionButton(btn, "hourglass_top", "Recording...", true);
 
@@ -641,7 +882,8 @@ button.innerHTML = `
           payment_method: paymentMethod,
           amount_received: amountReceived,
           reference_number: referenceNumber,
-          payment_notes: paymentNotes
+          payment_notes: paymentNotes,
+          idempotency_key: manualPaymentAttemptKey
         })
       });
 
@@ -652,7 +894,7 @@ button.innerHTML = `
           "error",
           safeResponseMessage(response, data, "Unable to record the manual payment.")
         );
-        setActionButton(btn, "receipt_long", "Record Manual Payment", false);
+        setActionButton(btn, "receipt_long", "Record Payment", false);
         return;
       }
 
@@ -660,23 +902,29 @@ button.innerHTML = `
       document.getElementById("manual-payment-amount").value = "";
       document.getElementById("manual-payment-reference").value = "";
       document.getElementById("manual-payment-notes").value = "";
+      manualPaymentAttemptKey = "";
       await loadVerification({ keepMessage: true });
-      setActionButton(btn, "receipt_long", "Record Manual Payment", false);
     } catch (error) {
       console.error(error);
       showMessage("error", "Unable to connect to the server.");
-      setActionButton(btn, "receipt_long", "Record Manual Payment", false);
+      setActionButton(btn, "receipt_long", "Record Payment", false);
     } finally {
       paymentSubmitting = false;
     }
   }
 
-  async function updateQrFulfillment(action, fulfillmentId = "") {
+  async function updateQrServiceFulfillment(action, fulfillmentId, button) {
+    const requestKey = `${action}:${fulfillmentId}`;
+    if (serviceMutationsInFlight.has(requestKey)) return;
+
     clearMessage();
-    const completingBooking = action === "complete-booking";
-    const endpoint = completingBooking
-      ? `/api/booking-verification/${encodeURIComponent(token)}/complete`
-      : `/api/booking-verification/${encodeURIComponent(token)}/service-fulfillments/${encodeURIComponent(fulfillmentId)}/${action}`;
+    serviceMutationsInFlight.add(requestKey);
+    const originalLabel = action === "reopen" ? "Reopen" : "Mark Completed";
+    setActionButton(button, "hourglass_top", "Updating...", true);
+
+    const endpoint =
+      `/api/booking-verification/${encodeURIComponent(token)}` +
+      `/service-fulfillments/${encodeURIComponent(fulfillmentId)}/${action}`;
 
     try {
       const response = await fetch(endpoint, { method: "POST" });
@@ -685,36 +933,60 @@ button.innerHTML = `
       if (!response.ok) {
         showMessage(
           "error",
-          safeResponseMessage(response, data, "Unable to update Booking fulfillment.")
+          safeResponseMessage(response, data, "Unable to update service fulfillment.")
         );
-        if (data.fulfillment) renderQrFulfillment(data.fulfillment);
+        setActionButton(button, action === "reopen" ? "restart_alt" : "task_alt", originalLabel, false);
         return;
       }
 
-      showMessage("success", data.message || "Booking fulfillment updated.");
+      showMessage("success", data.message || "Service fulfillment updated.");
       await loadVerification({ keepMessage: true });
     } catch (error) {
       console.error(error);
       showMessage("error", "Unable to connect to the server.");
+      setActionButton(button, action === "reopen" ? "restart_alt" : "task_alt", originalLabel, false);
+    } finally {
+      serviceMutationsInFlight.delete(requestKey);
     }
   }
 
-  document.getElementById("booking-fulfillment")?.addEventListener("click", event => {
+  document.getElementById("service-items-list")?.addEventListener("click", event => {
     const serviceAction = event.target.closest("[data-qr-service-action]");
     if (serviceAction) {
-      const action = serviceAction.dataset.qrServiceAction;
-      const prompt = action === "reopen"
-        ? "Reopen this service and clear its completion record?"
-        : "Mark this booked service as completed?";
-      if (window.confirm(prompt)) {
-        updateQrFulfillment(action, serviceAction.dataset.qrFulfillmentId);
-      }
-      return;
+      openServiceActionConfirmation(serviceAction);
     }
+  });
 
-    if (event.target.closest("[data-qr-complete-booking]") && window.confirm("Complete this Booking after the server verifies all requirements?")) {
-      updateQrFulfillment("complete-booking");
-    }
+  const serviceConfirmDialog = document.getElementById("service-confirm-dialog");
+  const serviceConfirmCancel = document.getElementById("service-confirm-cancel");
+  const serviceConfirmSubmit = document.getElementById("service-confirm-submit");
+
+  serviceConfirmCancel?.addEventListener("click", () => {
+    if (serviceConfirmDialog?.open) serviceConfirmDialog.close("cancel");
+  });
+
+  serviceConfirmSubmit?.addEventListener("click", () => {
+    const confirmation = pendingServiceConfirmation;
+    if (!confirmation || !serviceConfirmDialog?.open) return;
+
+    pendingServiceConfirmation = null;
+    serviceConfirmSubmit.disabled = true;
+    serviceConfirmDialog.close("confirm");
+    updateQrServiceFulfillment(
+      confirmation.action,
+      confirmation.fulfillmentId,
+      confirmation.button
+    );
+  });
+
+  serviceConfirmDialog?.addEventListener("close", () => {
+    const returnFocus = serviceConfirmationReturnFocus;
+    pendingServiceConfirmation = null;
+    serviceConfirmationReturnFocus = null;
+    document.body.classList.remove("qr-modal-open");
+    if (serviceConfirmCancel) serviceConfirmCancel.disabled = false;
+    if (serviceConfirmSubmit) serviceConfirmSubmit.disabled = false;
+    if (returnFocus?.isConnected) returnFocus.focus();
   });
 
   document.getElementById("deliver-btn")?.addEventListener("click", markReleased);

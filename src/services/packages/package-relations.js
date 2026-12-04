@@ -80,8 +80,8 @@ async function validatePackageInventoryRelations(
   const rows =
     await transactionQuery(
       connection,
-      "SELECT id, item_name, item_type, status FROM inventory WHERE id IN (?) FOR UPDATE",
-      [ids]
+      "SELECT id, item_name, item_type, status FROM inventory WHERE id IN (?) ORDER BY id ASC FOR UPDATE",
+      [[...ids].sort((left, right) => left - right)]
     );
 
   const byId =
@@ -228,22 +228,25 @@ async function validatePackageCateringRelations(
 
   const validated = [];
 
+  const sortedIds = [...ids].sort((left, right) => left - right);
+  const lockedServiceRows = sortedIds.length
+    ? await transactionQuery(
+        connection,
+        "SELECT id, service_name, category, status, min_coverage_hours, max_coverage_hours FROM services WHERE id IN (?) ORDER BY id ASC FOR UPDATE",
+        [sortedIds]
+      )
+    : [];
+  const lockedServicesById = new Map(
+    lockedServiceRows.map(service => [Number(service.id), service])
+  );
+
   for (
     const input
     of services || []
   ) {
-    const serviceRows =
-      await transactionQuery(
-        connection,
-        "SELECT id, service_name, category, status, min_coverage_hours, max_coverage_hours FROM services WHERE id = ? FOR UPDATE",
-        [
-          input.service_id
-        ]
-      );
+    const service = lockedServicesById.get(Number(input.service_id));
 
-    if (
-      !serviceRows.length
-    ) {
+    if (!service) {
       throw Object.assign(
         new Error(
           "Selected service was not found."
@@ -253,9 +256,6 @@ async function validatePackageCateringRelations(
         }
       );
     }
-
-    const service =
-      serviceRows[0];
 
     if (
       String(

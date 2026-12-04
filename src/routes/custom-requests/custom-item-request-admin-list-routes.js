@@ -25,7 +25,10 @@ customItemRequestAdminListRoutes.get(
          r.status,
          r.request_type,
          r.booking_id,
+         r.sales_order_id,
          r.service_id,
+         b.booking_code,
+         so.order_code,
 
          DATE_FORMAT(
            r.event_date,
@@ -59,7 +62,13 @@ customItemRequestAdminListRoutes.get(
 
          COALESCE(
            (
-             SELECT m.message
+             SELECT CASE
+               WHEN NULLIF(TRIM(m.message), '') IS NOT NULL
+                 THEN m.message
+               WHEN m.image IS NOT NULL
+                 THEN 'Sent an image'
+               ELSE 'New message'
+             END
              FROM custom_request_messages m
              WHERE m.request_id = r.id
              ORDER BY
@@ -103,14 +112,10 @@ customItemRequestAdminListRoutes.get(
          ) AS last_message_at
 
        FROM custom_item_requests r
+       LEFT JOIN bookings b ON b.id = r.booking_id
+       LEFT JOIN sales_orders so ON so.id = r.sales_order_id
 
        ORDER BY
-         CASE
-           WHEN r.admin_viewed_at IS NULL
-             THEN 0
-           ELSE 1
-         END ASC,
-
          last_message_at DESC,
          r.id DESC`,
       (error, rows) => {

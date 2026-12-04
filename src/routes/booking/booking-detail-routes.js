@@ -31,6 +31,14 @@ bookingDetailRoutes.get(
          COALESCE(NULLIF(TRIM(b.customer_name), ''), NULLIF(TRIM(u.full_name), ''), 'Customer') AS customer_name,
          b.alternate_contact_phone,
          b.event_type,
+         b.venue AS venue_address,
+         b.venue,
+         b.venue_name,
+         b.venue_house_unit,
+         b.venue_street,
+         b.venue_barangay,
+         b.venue_city,
+         b.venue_province,
 
          DATE_FORMAT(
            b.event_date,

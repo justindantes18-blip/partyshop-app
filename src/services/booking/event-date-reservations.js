@@ -7,6 +7,14 @@ const {
   eachDateInclusive
 } = require("../../utils/shared/date-time");
 
+const {
+  CHECKOUT_HOLD_MINUTES
+} = require("../checkout/checkout-hold-policy");
+
+const {
+  UNRESOLVED_PROVIDER_STATUS_SQL
+} = require("../checkout/checkout-attempt-status");
+
 const VALID_RESERVATION_STATUSES =
   new Set([
     "prepared",
@@ -217,23 +225,30 @@ const existingRows =
     connection,
     `SELECT
        DATE_FORMAT(
-         reserved_date,
+         reservation.reserved_date,
          '%Y-%m-%d'
        ) AS reserved_date,
 
-       booking_id,
-       reservation_status,
+       reservation.booking_id,
+       reservation.reservation_status,
 
        CASE
-         WHEN reservation_status = 'prepared'
-          AND hold_expires_at IS NOT NULL
-          AND hold_expires_at <= NOW()
+         WHEN reservation.reservation_status = 'prepared'
+          AND reservation.hold_expires_at IS NOT NULL
+          AND reservation.hold_expires_at <= NOW()
+          AND (
+            attempt.id IS NULL
+            OR LOWER(COALESCE(attempt.status, '')) NOT IN
+              (${UNRESOLVED_PROVIDER_STATUS_SQL})
+          )
          THEN 1
          ELSE 0
        END AS is_expired_prepared
 
-     FROM event_date_reservations
-     WHERE reserved_date IN (?)`,
+     FROM event_date_reservations reservation
+     LEFT JOIN checkout_attempts attempt
+       ON attempt.id = reservation.checkout_attempt_id
+     WHERE reservation.reserved_date IN (?)`,
     [
       dates
     ]
@@ -285,11 +300,19 @@ for (const row of existingRows) {
 for (const date of expiredDates) {
   await transactionQuery(
     connection,
-    `DELETE FROM event_date_reservations
-     WHERE reserved_date = ?
-       AND reservation_status = 'prepared'
-       AND hold_expires_at IS NOT NULL
-       AND hold_expires_at <= NOW()`,
+    `DELETE reservation
+     FROM event_date_reservations reservation
+     LEFT JOIN checkout_attempts attempt
+       ON attempt.id = reservation.checkout_attempt_id
+     WHERE reservation.reserved_date = ?
+       AND reservation.reservation_status = 'prepared'
+       AND reservation.hold_expires_at IS NOT NULL
+       AND reservation.hold_expires_at <= NOW()
+       AND (
+         attempt.id IS NULL
+         OR LOWER(COALESCE(attempt.status, '')) NOT IN
+           (${UNRESOLVED_PROVIDER_STATUS_SQL})
+       )`,
     [
       date
     ]
@@ -377,7 +400,7 @@ if (
      SET hold_expires_at =
        DATE_ADD(
          NOW(),
-         INTERVAL 15 MINUTE
+         INTERVAL ${CHECKOUT_HOLD_MINUTES} MINUTE
        )
      WHERE booking_id = ?
        AND reserved_date IN (?)

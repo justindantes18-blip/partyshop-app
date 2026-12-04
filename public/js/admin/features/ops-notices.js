@@ -1,18 +1,22 @@
-// Shared operational notification loading, rendering, and interactions.
+
 
 function getNotificationPage(notification = {}) {
   const type = normalize(firstValue(notification, ["type", "notification_type", "category", "event"], ""));
-  const text = normalize([
-    type,
-    firstValue(notification, ["title", "subject"], ""),
-    firstValue(notification, ["message", "body", "description"], ""),
-  ].join(" "));
-
-  if (text.includes("custom_request") || text.includes("custom request")) return "requests";
-  if (text.includes("payment") || text.includes("paid") || text.includes("partial") || text.includes("full_payment")) return "transactions";
-  if (text.includes("low_stock") || text.includes("low stock") || text.includes("inventory")) return "inventory";
-  if (text.includes("booking") || text.includes("cancellation") || text.includes("cancelled") || text.includes("canceled") || text.includes("upcoming")) return "bookings";
-  return "";
+  return {
+    custom_request: "requests",
+    booking: "bookings",
+    sales_order: "transactions",
+    payment: "transactions",
+    refund: "transactions",
+    refund_booking: "transactions",
+    refund_sales_order: "transactions",
+    refund_request: "transactions",
+    refund_request_booking: "transactions",
+    refund_request_sales_order: "transactions",
+    low_stock: "inventory",
+    inventory: "inventory",
+    account_administration: "account-management"
+  }[type] || "";
 }
 
 function renderNotificationsDropdown() {
@@ -110,6 +114,13 @@ function setupNotificationDropdown() {
     } else if (type === "sales_order" && refId) {
       await loadTransactions();
       openTransactionRecord(refId, "sales-order");
+    } else if (type.startsWith("refund") || page === "transactions") {
+      await loadTransactions();
+      const refundTabBtn = document.querySelector('[data-transaction-tab="refunds"]');
+      if (refundTabBtn && type.startsWith("refund")) refundTabBtn.click();
+      if (type.startsWith("refund_request") && refId && typeof openAdminRefundRequest === "function") {
+        await openAdminRefundRequest(refId);
+      }
     }
   });
 
@@ -129,4 +140,30 @@ async function loadNotifications() {
   const unread = notifications.filter((n) => !n.read_at && !n.is_read).length;
   setText("notifBadge", formatCount(unread));
   renderNotificationsDropdown();
+}
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  const scheduleBackofficeNotificationRealtimeRefresh =
+    globalThis.PartyShopRealtime?.createDebouncedTask(
+      async () => {
+        if (!appState.adminUser) return;
+        await loadNotifications();
+      },
+      180
+    ) || (() => {});
+
+  document.addEventListener("partyshop:realtime", event => {
+    const type = String(event.detail?.type || "");
+    if (type.startsWith("notification.")) {
+      scheduleBackofficeNotificationRealtimeRefresh();
+    }
+  });
+
+  document.addEventListener(
+    "partyshop:realtime-resync",
+    scheduleBackofficeNotificationRealtimeRefresh
+  );
 }

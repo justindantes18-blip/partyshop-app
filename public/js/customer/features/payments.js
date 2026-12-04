@@ -41,7 +41,7 @@ function handleAlreadyPaidCheckout(data = {}) {
   showCheckoutCompleteConfirmation(data);
 }
 
-function handleCheckoutApiFailure(response, data = {}) {
+function handleCheckoutApiFailure(response, data = {}, context = "checkout") {
   if (handleCustomerUnauthorizedResponse(response)) return true;
   if (data.code === "CHECKOUT_PROCESSING") {
     checkoutWizardState.retryDisabledUntil = Date.now() + 2000;
@@ -49,27 +49,25 @@ function handleCheckoutApiFailure(response, data = {}) {
     return true;
   }
   if (data.code === "CHECKOUT_ATTEMPT_MISMATCH") {
-    checkoutWizardState.attemptNeedsReset = true;
-    checkoutWizardState.highestCompletedStep = Math.max(checkoutWizardState.highestCompletedStep, checkoutWizardState.currentStep);
-    goToCheckoutWizardStep(1);
-    showCustomAlert("Your checkout details changed. Please review the checkout again.", "Review checkout");
+    routeCheckoutToServerReview(data);
+    showCustomAlert("Your checkout details changed. Please review the checkout again. Your entered details were kept.", "Review checkout");
     return true;
   }
   if (["CHECKOUT_REVIEW_REQUIRED", "CHECKOUT_TOTAL_CHANGED"].includes(data.code)) {
-    checkoutWizardState.attemptNeedsReset = true;
-    checkoutWizardState.highestCompletedStep = Math.max(checkoutWizardState.highestCompletedStep, checkoutWizardState.currentStep);
-    goToCheckoutWizardStep(1);
+    const target = routeCheckoutToServerReview(data);
     renderCustomerCheckout().then(() => {
       renderCheckoutFinalReview();
       updateCheckoutProgressState();
+      if (target.fieldId) showCheckoutValidationError(data.message || "Please review this field.", target.fieldId);
     }).catch(error => console.error("Checkout review refresh failed:", error));
     const fallback = data.code === "CHECKOUT_TOTAL_CHANGED"
       ? "Booking pricing changed. Please review your checkout before paying."
       : "Some booking items or services are no longer available. Please review your checkout.";
-    showCustomAlert(data.message || fallback, "Review checkout");
+    showCustomAlert(`${data.message || fallback} Your entered details were kept.`, "Review checkout");
     return true;
   }
-  const message = response.status >= 500
+  const isPaymentProviderFailure = context === "payment_provider" && response.status >= 500;
+  const message = isPaymentProviderFailure
     ? "The payment provider is unavailable right now. Please try again."
     : data.message || data.error || "Unable to prepare checkout. Please review your selections.";
   const normalizedMessage = String(message || "").toLowerCase();
@@ -103,28 +101,44 @@ function isValidTrustedCheckoutUrl(value) {
   }
 }
 
-function canRedirectToPreparedCheckout(data = {}, mode = checkoutWizardState.mode) {
-  return Boolean(
-    isValidTrustedCheckoutUrl(data.checkout_url) &&
-    data.trusted_totals &&
-    hasRequiredCheckoutRecords(data, mode)
-  );
+function canRedirectToPreparedCheckout(data = {}, mode = checkoutWizardState.mode, options = {}) {
+  if (!isValidTrustedCheckoutUrl(data.checkout_url) || !data.trusted_totals || !hasRequiredCheckoutRecords(data, mode)) {
+    return false;
+  }
+  const serverRequiredNow = Number(data.trusted_totals?.payment_required_now);
+  if (!Number.isFinite(serverRequiredNow) || serverRequiredNow <= 0) {
+    return false;
+  }
+  const expectedPaymentNow = options?.expectedPaymentNow !== undefined
+    ? Number(options.expectedPaymentNow)
+    : (typeof buildCurrentReviewedCheckoutSnapshot === "function"
+      ? Number(buildCurrentReviewedCheckoutSnapshot()?.totals?.payment_required_now)
+      : NaN);
+  if (Number.isFinite(expectedPaymentNow) && expectedPaymentNow > 0 && Math.abs(serverRequiredNow - expectedPaymentNow) >= 0.01) {
+    data.amountMismatch = {
+      reviewed: Math.round(expectedPaymentNow * 100) / 100,
+      provider: Math.round(serverRequiredNow * 100) / 100
+    };
+    return false;
+  }
+  return true;
 }
 
 function getCheckoutPaymentBreakdown({ bookingSubtotal = 0, salesSubtotal = 0, additionalCharges = 0, paymentPlan = getSelectedBookingPaymentPlan() } = {}) {
   const bookingPaymentBase = Number(bookingSubtotal || 0) + Number(additionalCharges || 0);
   const salesPaymentBase = Number(salesSubtotal || 0);
-  const totalOrderValue = bookingPaymentBase + salesPaymentBase;
+  const roundMoney = value => Number(value.toFixed(2));
+  const totalOrderValue = roundMoney(bookingPaymentBase + salesPaymentBase);
   const normalizedPlan = normalizeBookingPaymentPlan(paymentPlan);
   const paymentLabel = bookingPaymentBase > 0
     ? normalizedPlan === "full" ? "Full Payment" : "50% Downpayment"
     : "Full Payment";
-  const requiredPaymentNow = normalizedPlan === "full" ? totalOrderValue : totalOrderValue * 0.50;
+  const requiredPaymentNow = normalizedPlan === "full" ? totalOrderValue : roundMoney(totalOrderValue * 0.50);
   const bookingRequiredNow = totalOrderValue > 0
-    ? requiredPaymentNow * (bookingPaymentBase / totalOrderValue)
+    ? roundMoney(requiredPaymentNow * (bookingPaymentBase / totalOrderValue))
     : 0;
-  const salesRequiredNow = Math.max(0, requiredPaymentNow - bookingRequiredNow);
-  const remainingBookingBalance = Math.max(0, totalOrderValue - requiredPaymentNow);
+  const salesRequiredNow = roundMoney(Math.max(0, requiredPaymentNow - bookingRequiredNow));
+  const remainingBookingBalance = roundMoney(Math.max(0, totalOrderValue - requiredPaymentNow));
   return {
     paymentLabel,
     bookingRequiredNow,
@@ -137,7 +151,14 @@ function getCheckoutPaymentBreakdown({ bookingSubtotal = 0, salesSubtotal = 0, a
   };
 }
 
-async function startCustomerRemainingBalancePayment(bookingId) {
+let remainingBalanceSubmissionPromise = null;
+function startCustomerRemainingBalancePayment(bookingId) {
+  if (remainingBalanceSubmissionPromise) return remainingBalanceSubmissionPromise;
+  remainingBalanceSubmissionPromise = submitCustomerRemainingBalancePayment(bookingId)
+    .finally(() => { remainingBalanceSubmissionPromise = null; });
+  return remainingBalanceSubmissionPromise;
+}
+async function submitCustomerRemainingBalancePayment(bookingId) {
   const booking = findCustomerBookingById(bookingId);
   if (!booking) {
     showCustomAlert('Booking not found.', 'Error');
@@ -149,6 +170,11 @@ async function startCustomerRemainingBalancePayment(bookingId) {
     return;
   }
 
+  if (!await showBeforeYouPayDialog({
+    label: 'Remaining Booking Balance',
+    totals: { totalOrderValue: Number(booking.amount || booking.total_amount || 0), requiredPaymentNow: Number(booking.balance), remainingBookingBalance: 0 },
+    terms: '<p>This payment settles the remaining booking balance after PayMongo confirms payment. Review your booking details before continuing.</p>'
+  })) return;
   try {
     const payRes = await fetch('/api/paymongo/checkout', {
       method: 'POST',
@@ -156,6 +182,8 @@ async function startCustomerRemainingBalancePayment(bookingId) {
       body: JSON.stringify({
         booking_id: booking.booking_id,
         payment_type: 'remaining_balance',
+        agreed_terms: true,
+        consent_version: PartyShopPaymentPolicy.version,
         amount: Number(booking.balance || 0)
       })
     });
@@ -210,7 +238,7 @@ async function verifyStandaloneCheckoutPayment(pending, attempts = 5) {
       if (pending.mode === "booking" && pending.booking_id) {
         const bookings = await syncCustomerBookingsFromServer();
         const booking = bookings.find(item => Number(item.booking_id || 0) === Number(pending.booking_id));
-        if (booking && !["unpaid", "awaiting_payment"].includes(String(booking.payment_status || "").toLowerCase())) return booking;
+        if (booking && ["partial", "paid"].includes(String(booking.payment_status || "").toLowerCase())) return booking;
       }
       if (pending.mode === "sale" && pending.sales_order_id) {
         const response = await fetch("/api/customer-sales-orders");
@@ -255,7 +283,7 @@ function showCheckoutCompleteConfirmation(checkout = {}) {
             <button
               type="button"
               class="btn btn-outline btn-sm"
-              data-csp-click="closeAlertThen:custNav" data-csp-arg-0="bookings" data-csp-arg-0-kind="string"
+              data-csp-click="closeAlertThen:openCustomerBookingNotification" data-csp-arg-0="${Number(checkout.booking_id)}" data-csp-arg-0-kind="string"
             >
               ${isCustomPackage ? "View Custom Package" : "View Booking"}
             </button>
@@ -280,7 +308,7 @@ function showCheckoutCompleteConfirmation(checkout = {}) {
             <button
               type="button"
               class="btn btn-outline btn-sm"
-              data-csp-click="closeAlertThen:custNav" data-csp-arg-0="bookings" data-csp-arg-0-kind="string"
+              data-csp-click="closeAlertThen:openCustomerBookingNotification" data-csp-arg-0="${Number(checkout.booking_id)}" data-csp-arg-0-kind="string"
             >
               View Custom Package
             </button>
@@ -307,7 +335,7 @@ function showCheckoutCompleteConfirmation(checkout = {}) {
                   <button
                     type="button"
                     class="btn btn-outline btn-sm"
-                    data-csp-click="closeAlertThen:custNav" data-csp-arg-0="bookings" data-csp-arg-0-kind="string"
+                    data-csp-click="closeAlertThen:openCustomerBookingNotification" data-csp-arg-0="${Number(checkout.booking_id)}" data-csp-arg-0-kind="string"
                   >
                     View Booking
                   </button>
@@ -390,80 +418,46 @@ function showCheckoutCompleteConfirmation(checkout = {}) {
   `, "Payment successful", true);
 }
 
-function handlePaymongoReturn() {
+let paymentReturnPromise = null;
+function handlePaymongoReturn({ interrupted = false } = {}) {
+  if (paymentReturnPromise) return paymentReturnPromise;
   const params = new URLSearchParams(window.location.search);
-
-  const view = params.get("view");
-  const payreturn = params.get("payreturn");
-  const bookingId = params.get("booking_id");
-  const salesOrderId = params.get("sales_order_id");
-  const checkoutGroupId = params.get("checkout_group_id");
-
-  const loggedInUser = getLoggedInCustomer();
-
-  if (!loggedInUser || loggedInUser.role !== "customer") return;
-  if (view !== "checkout") return;
-
-  if (typeof renderApp === "function") {
-    renderApp();
-  }
-
-  setTimeout(async () => {
-    let keepReturnUrlForVerification = false;
-    if (payreturn === "cancel") {
-      const pending = getPendingCustomerCheckout();
+  const pending = getPendingCustomerCheckout();
+  if (!getLoggedInCustomer()?.id || (!pending && !interrupted && params.get("view") !== "checkout")) return;
+  if (!pending && !params.get("checkout_group_id")) return;
+  if (interrupted && !params.get("payreturn") && pending?.selection_modified_since_save) return;
+  paymentReturnPromise = (async () => {
+    let verified = null;
+    let verificationFailed = false;
+    try {
+      if (pending?.checkout_attempt_key) {
+        const status = await readCustomerCheckoutAttempt(pending.checkout_attempt_key);
+        if (status?.already_paid) verified = { ...pending, ...status };
+      }
+      const groupId = pending ? pending.checkout_group_id : params.get("checkout_group_id");
+      if (!verified && groupId) {
+        verified = await verifyCombinedCheckoutPayment(groupId);
+      } else if (!verified && pending) verified = await verifyStandaloneCheckoutPayment(pending, 1);
+    } catch { verificationFailed = true; }
+    if (verified) {
+      if (pending) removeCompletedCheckoutLines(pending);
+      hostReferenceFiles.clear();
+      clearPendingCustomerCheckout();
+      clearCheckoutAttemptMetadata();
+      await updateCartUI();
+      custNav("dashboard");
+      showCheckoutCompleteConfirmation({ ...pending, ...verified });
+    } else {
       restorePendingCheckoutCart(pending);
       await updateCartUI();
       custNav("checkout");
-      const trustedTotals = pending?.trusted_totals || {};
-      const paymentSummary = pending
-        ? `<div class="payment-return-summary"><span>Payment due now: <strong>${formatPesoHtml(trustedTotals.payment_required_now || 0)}</strong></span>${Number(trustedTotals.remaining_booking_balance || 0) > 0 ? `<span>Remaining booking balance: <strong>${formatPesoHtml(trustedTotals.remaining_booking_balance)}</strong></span>` : ""}</div>`
-        : "";
-      showCustomAlert(
-        `Payment was not completed. Your cart and checkout details are still available.${paymentSummary}<div class="payment-return-actions"><button type="button" class="btn btn-outline" data-csp-click="closeAlertThen:custNav" data-csp-arg-0="checkout" data-csp-arg-0-kind="string">Return to Checkout</button></div>`,
-        "Payment was not completed",
-        true
-      );
-    } else if (payreturn === "success") {
-      const pending = getPendingCustomerCheckout();
-      let verified = null;
-      if (checkoutGroupId) verified = await verifyCombinedCheckoutPayment(checkoutGroupId);
-      else if (pending) verified = await verifyStandaloneCheckoutPayment(pending);
-
-      if (verified && (pending || checkoutGroupId)) {
-        if (pending) removeCompletedCheckoutLines(pending);
-        else {
-          clearDirectCheckoutSelection();
-          clearCheckoutSelectionSource();
-        }
-        hostReferenceFiles.clear();
-        clearPendingCustomerCheckout();
-        clearCheckoutAttemptMetadata();
-        await updateCartUI();
-        const confirmation = checkoutGroupId
-          ? verified
-          : {
-              booking_id: pending.booking_id,
-              booking_code: pending.booking_code,
-              sales_order_id: pending.sales_order_id,
-              order_code: pending.order_code,
-              trusted_totals: pending.trusted_totals || {}
-            };
-        custNav("dashboard");
-        showCheckoutCompleteConfirmation(confirmation);
-      } else {
-        keepReturnUrlForVerification = true;
-        custNav(salesOrderId ? "orders" : bookingId ? "bookings" : "checkout");
-        showCustomAlert(
-          "Your payment is being verified. Your cart has been preserved while confirmation finishes.",
-          "Payment verification in progress"
-        );
-      }
+      showCustomAlert(verificationFailed
+        ? "Payment status could not be checked. Your checkout details are restored. Retry verification before paying again."
+        : "Payment has not yet been confirmed. Your checkout details are restored. We will check the existing attempt before continuing to PayMongo.",
+      "Payment Not Completed");
     }
 
-    if (!keepReturnUrlForVerification) {
-      const cleanUrl = window.location.origin + window.location.pathname;
-      window.history.replaceState({}, document.title, cleanUrl);
-    }
-  }, 150);
+    window.history.replaceState({}, document.title, window.location.origin + window.location.pathname);
+  })().finally(() => { paymentReturnPromise = null; });
+  return paymentReturnPromise;
 }

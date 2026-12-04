@@ -25,6 +25,22 @@ const {
   getBackOfficeActor
 } = require("../../middleware/auth");
 
+const {
+  REALTIME_EVENTS
+} = require("../../services/realtime/realtime-events");
+
+const {
+  queueBookingRealtimeEventAfterCommit
+} = require("../../services/realtime/booking-realtime");
+
+const {
+  tryAutoCompleteBookingFromQr
+} = require("../../services/booking/booking-qr-auto-completion");
+
+const {
+  assertPostEventFulfillmentAvailable
+} = require("../../services/booking/booking-fulfillment");
+
 function defaultReturnValidationError(message) {
   const error = new Error(message);
   error.statusCode = 400;
@@ -170,7 +186,8 @@ function validateReturnItemCoverage(
 function createBookingReturnRoutes({
   createQrActionError,
   logInventoryMovement,
-  logAdminActivity
+  logAdminActivity,
+  notificationWriter = null
 } = {}) {
   const bookingReturnRoutes =
     express.Router();
@@ -249,9 +266,12 @@ function createBookingReturnRoutes({
                   `SELECT
                      id,
                      booking_code,
+                     customer_id,
                      release_status,
                      return_status,
-                     status
+                     status,
+                     DATE_FORMAT(COALESCE(event_end_date, event_date), '%Y-%m-%d') AS event_end_date,
+                     TIME_FORMAT(event_end_time, '%H:%i') AS event_end_time
                    FROM bookings
                    WHERE booking_qr_token = ?
                    LIMIT 1
@@ -301,6 +321,14 @@ function createBookingReturnRoutes({
                     true
                 };
               }
+
+              assertPostEventFulfillmentAvailable(
+                booking,
+                {
+                  createError: (message) =>
+                    createQrActionError(409, message)
+                }
+              );
 
               const returnItems =
                 await transactionQuery(
@@ -623,6 +651,12 @@ function createBookingReturnRoutes({
                 ]
               );
 
+              queueBookingRealtimeEventAfterCommit(connection, {
+                eventName: REALTIME_EVENTS.BOOKING_UPDATED,
+                bookingId: booking.id,
+                customerId: booking.customer_id
+              });
+
               return {
                 booking,
                 alreadyCompleted:
@@ -661,11 +695,44 @@ function createBookingReturnRoutes({
           });
         }
 
+        const qrCompletion =
+          await tryAutoCompleteBookingFromQr({
+            bookingId: result.booking.id,
+            actor,
+            logAdminActivity
+          });
+
+        if (
+          !result.alreadyCompleted &&
+          typeof notificationWriter === "function"
+        ) {
+          await notificationWriter({
+            user_role: "customer",
+            user_id: result.booking.customer_id,
+            title: "Rental Return Confirmed",
+            message: qrCompletion.changed
+              ? `Rental return for booking ${result.booking.booking_code} was confirmed and the Booking was completed.`
+              : `Rental return for booking ${result.booking.booking_code} was confirmed.`,
+            type: "booking",
+            ref_id: result.booking.id
+          }).catch(error =>
+            logServerError(
+              "send rental return notification",
+              error
+            )
+          );
+        }
+
         return res.json({
           success: true,
 
           message:
-            result.alreadyCompleted
+            qrCompletion.changed
+              ? (
+                  `Booking ${result.booking.booking_code} ` +
+                  "return confirmed and Booking completed successfully."
+                )
+              : result.alreadyCompleted
               ? (
                   `Booking ` +
                   `${result.booking.booking_code} ` +
@@ -674,7 +741,7 @@ function createBookingReturnRoutes({
               : (
                   `Booking ` +
                   `${result.booking.booking_code} ` +
-                  `marked as returned. Review fulfillment before completing the Booking.`
+                  "marked as returned. Post-event fulfillment has been refreshed."
                 )
         });
       } catch (error) {

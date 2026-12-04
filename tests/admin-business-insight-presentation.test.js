@@ -152,7 +152,7 @@ test("expected forecast path uses a tooltip-safe historical anchor without a tra
 });
 
 test("management console uses shared branding while internal admin hooks remain intact", () => {
-  assert.match(html, /<title>Yus Party Shop Management Console<\/title>/);
+  assert.match(html, /<title>YUS Party Favors Management Console<\/title>/);
   assert.match(html, />Management Access</);
   assert.match(html, />Management Login</);
   assert.match(html, /aria-label="Management navigation"/);
@@ -215,7 +215,6 @@ test("Business Health polish is compact, accessible, and backend-driven", () => 
 });
 
 test("final polish uses natural-height responsive cards and compact disclaimers", () => {
-  assert.match(css, /AI BUSINESS INSIGHTS — FINAL UI POLISH/);
   assert.match(css, /\.ai-health-components\s*\{[^}]*repeat\(3, minmax\(0, 1fr\)\)[^}]*align-items: start/s);
   assert.match(css, /@media \(max-width: 980px\)[\s\S]*?\.ai-health-components\s*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)/);
   assert.match(css, /@media \(max-width: 640px\)[\s\S]*?\.ai-health-components\s*\{[^}]*grid-template-columns: 1fr/);
@@ -225,7 +224,6 @@ test("final polish uses natural-height responsive cards and compact disclaimers"
 });
 
 test("post-Part-3 cleanup contains chart paint and stacks Business Performance copy", () => {
-  assert.match(css, /AI BUSINESS INSIGHTS — POST-PART-3 CLEANUP/);
   assert.match(css, /\.ai-forecast-chart-card\s*\{[^}]*overflow: hidden[^}]*isolation: isolate/s);
   assert.match(css, /\.ai-forecast-chart-box\s*\{[^}]*overflow: hidden[^}]*contain: layout paint/s);
   assert.match(css, /\.ai-forecast-chart-box canvas\s*\{[^}]*width: 100% !important[^}]*max-width: 100%/s);

@@ -131,7 +131,7 @@ async function syncServiceCateringChildren(
   const existingStyles =
     await transactionQuery(
       connection,
-      "SELECT * FROM service_serving_styles WHERE service_id = ? FOR UPDATE",
+      "SELECT * FROM service_serving_styles WHERE service_id = ? ORDER BY id ASC FOR UPDATE",
       [serviceId]
     );
 
@@ -247,7 +247,7 @@ async function syncServiceCateringChildren(
   const existingRules =
     await transactionQuery(
       connection,
-      "SELECT * FROM service_dish_category_rules WHERE service_id = ? FOR UPDATE",
+      "SELECT * FROM service_dish_category_rules WHERE service_id = ? ORDER BY id ASC FOR UPDATE",
       [serviceId]
     );
 
@@ -377,7 +377,7 @@ async function syncServiceCateringChildren(
   const existingDishes =
     await transactionQuery(
       connection,
-      "SELECT * FROM service_dishes WHERE service_id = ? FOR UPDATE",
+      "SELECT * FROM service_dishes WHERE service_id = ? ORDER BY id ASC FOR UPDATE",
       [serviceId]
     );
 

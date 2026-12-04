@@ -4,6 +4,10 @@ const {
   "../../database/query"
 );
 
+const {
+  getBusinessDateTimeParts
+} = require("./date-time");
+
 function normalizeCodeType(
   value
 ) {
@@ -48,7 +52,7 @@ async function reserveBusinessCode({
   connection,
   codeType,
   year =
-    new Date().getFullYear(),
+    getBusinessDateTimeParts().year,
   padLength = 3
 }) {
   if (!connection) {

@@ -1,0 +1,38 @@
+[Unit]
+Description=PartyShop internal face comparison service
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=partyshop-verifier
+Group=partyshop-verifier
+WorkingDirectory=/opt/partyshop-face-verifier
+EnvironmentFile=/etc/partyshop-face-verifier.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=OPENCV_LOG_LEVEL=SILENT
+Environment=OMP_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=2
+ExecStart=/opt/partyshop-face-verifier/.venv/bin/gunicorn --bind 127.0.0.1:5001 --workers 1 --worker-class gthread --threads 2 --timeout 30 --graceful-timeout 20 --backlog 16 --worker-tmp-dir /dev/shm --error-logfile - service:create_app()
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=1G
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

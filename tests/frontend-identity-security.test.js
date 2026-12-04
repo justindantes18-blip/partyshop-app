@@ -320,7 +320,7 @@ test("6. trusted checkout routes still derive ownership and totals server-side",
 
 test("7. pending checkout storage strips payment-provider URLs", () => {
   const source = read("public/js/customer/features/checkout.js");
-  assert.match(source, /checkout_url: legacyCheckoutUrl/);
+  assert.match(source, /localStorage\.removeItem\(PENDING_CUSTOMER_CHECKOUT_KEY\)/);
   assert.match(source, /checkout_url: discardedCheckoutUrl/);
   assert.doesNotMatch(source, /window\.location\.href\s*=\s*pending\.checkout_url/);
   assert.doesNotMatch(source, /any https URL is trusted/i);

@@ -60,6 +60,10 @@ const {
 } = require("../../services/admin/admin-activity");
 
 const {
+  syncInventoryLowStockNotificationForItem
+} = require("../../services/notifications/inventory-alerts");
+
+const {
   logInventoryMovement
 } = require("../../services/inventory/inventory-movements");
 
@@ -138,6 +142,10 @@ inventoryItemWriteRoutes.post("/inventory", requireBackOffice, secureSingleImage
         cleanSizeOptions, cleanColorOptions, allowCustomization, cleanCustomizationNote, image, status
       ]);
       if (isCompositeRentalSet) await replaceInventorySetComponents(connection, result.insertId, validatedSet.components);
+      await syncInventoryLowStockNotificationForItem(
+        result.insertId,
+        connection
+      );
       return { id: Number(result.insertId), quantity: finalQty, components: validatedSet.components };
     });
 
@@ -209,6 +217,9 @@ inventoryItemWriteRoutes.put("/inventory/:id", requireBackOffice, secureSingleIm
         : { components: [], calculatedSetQuantity: submittedQty };
       const finalQty = isCompositeRentalSet ? validatedSet.calculatedSetQuantity : submittedQty;
       const status = getInventoryStatus(finalQty);
+      await require('../../services/inventory/product-stock-holds').assertProductAdjustment(connection, id, {
+        quantity: finalQty, itemType: normalizedItemType
+      });
       await transactionQuery(connection, `UPDATE inventory SET
         item_name = ?, category = ?, description = ?, quantity = ?, base_quantity = ?, price = ?, price_unit = ?,
         pieces_per_pack = ?, set_contents = ?, capacity_per_set = ?, item_type = ?, is_event_addon = ?,
@@ -224,6 +235,10 @@ inventoryItemWriteRoutes.put("/inventory/:id", requireBackOffice, secureSingleIm
       } else {
         await replaceInventorySetComponents(connection, id, []);
       }
+      await syncInventoryLowStockNotificationForItem(
+        id,
+        connection
+      );
       return { image, oldImage, oldQty, quantity: finalQty, components: validatedSet.components };
     });
 

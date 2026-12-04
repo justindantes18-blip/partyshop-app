@@ -38,7 +38,7 @@ function createElement() {
   };
 }
 
-function createCustomerRuntime({ bookings = [], unavailableDates = [] } = {}) {
+function createCustomerRuntime({ bookings = [], serviceSchedule = [] } = {}) {
   const elements = new Map();
   const fetches = [];
   let cachedBookings = [];
@@ -89,17 +89,11 @@ function createCustomerRuntime({ bookings = [], unavailableDates = [] } = {}) {
           async json() { return bookings; }
         };
       }
-      if (url === "/api/unavailable-event-dates") {
+      if (String(url).startsWith("/api/customer-service-schedule?")) {
         return {
           ok: true,
           status: 200,
-          async json() {
-            return {
-              unavailable_dates: unavailableDates,
-              customer_name: "PRIVATE OTHER CUSTOMER",
-              booking_code: "PRIVATE-OTHER-BOOKING"
-            };
-          }
+          async json() { return { scheduled_events: serviceSchedule }; }
         };
       }
       throw new Error(`Unexpected fetch: ${url}`);
@@ -217,10 +211,75 @@ test("Dashboard renders the current month during its initial successful load", a
   assert.match(dashboardMarkup, /customer-calendar-card[\s\S]*cust-dash-side[\s\S]*Upcoming Booking[\s\S]*Pending Balance[\s\S]*AI Helper/);
   assert.match(runtime.elements.get("customer-dashboard-next-event").innerHTML, /calendar is open/i);
   assert.match(runtime.elements.get("customer-dashboard-side-insights").innerHTML, /No pending balance/i);
-  assert.deepEqual(runtime.fetches, ["/api/bookings", "/api/unavailable-event-dates"]);
+  assert.equal(runtime.fetches[0], "/api/bookings");
+  assert.match(runtime.fetches[1], /^\/api\/customer-service-schedule\?/);
 });
 
-test("calendar distinguishes own, globally booked, and available dates without exposing another customer", async () => {
+test("Dashboard authoritative reload preserves the viewed calendar month and selected date", async () => {
+  const runtime = createCustomerRuntime();
+  vm.runInContext(`
+    customerBookingState.calendarDate = CustomerUiUtils.parseLocalDate("2099-11-01");
+    customerBookingState.selectedDate = "2099-06-10";
+  `, runtime.context);
+
+  await vm.runInContext("loadCustomerDashboard()", runtime.context);
+
+  assert.equal(
+    vm.runInContext("customerBookingState.calendarDate.getMonth()", runtime.context),
+    10
+  );
+  assert.equal(
+    vm.runInContext("customerBookingState.selectedDate", runtime.context),
+    "2099-06-10"
+  );
+  assert.match(runtime.elements.get("customer-calendar-title").textContent, /November 2099/);
+});
+
+test("Dashboard authoritative reload replaces stale balance and next-event data", async () => {
+  const bookings = [
+    {
+      id: 7301,
+      booking_code: "BK-FIRST-7301",
+      event_type: "Birthday",
+      event_date: "2099-06-10",
+      subtotal: 10000,
+      amount_paid: 5000,
+      balance: 5000,
+      status: "confirmed",
+      payment_status: "partial"
+    },
+    {
+      id: 7302,
+      booking_code: "BK-NEXT-7302",
+      event_type: "Wedding",
+      event_date: "2099-07-10",
+      subtotal: 12000,
+      amount_paid: 12000,
+      balance: 0,
+      status: "confirmed",
+      payment_status: "paid"
+    }
+  ];
+  const runtime = createCustomerRuntime({ bookings });
+
+  await vm.runInContext("loadCustomerDashboard()", runtime.context);
+  assert.match(runtime.elements.get("customer-dashboard-next-event").innerHTML, /Birthday/);
+  assert.match(runtime.elements.get("customer-dashboard-side-insights").innerHTML, /5000\.00/);
+
+  Object.assign(bookings[0], {
+    amount_paid: 10000,
+    balance: 0,
+    status: "cancelled",
+    payment_status: "paid"
+  });
+  await vm.runInContext("loadCustomerDashboard()", runtime.context);
+
+  assert.match(runtime.elements.get("customer-dashboard-next-event").innerHTML, /Wedding/);
+  assert.match(runtime.elements.get("customer-dashboard-side-insights").innerHTML, /No pending balance/i);
+  assert.match(runtime.elements.get("customer-dashboard-recent").innerHTML, /data-booking-id="7301"[\s\S]*cancelled/i);
+});
+
+test("calendar shows privacy-safe Service schedules while keeping dates open for resource checks", async () => {
   const runtime = createCustomerRuntime({
     bookings: [{
       id: 7201,
@@ -235,31 +294,145 @@ test("calendar distinguishes own, globally booked, and available dates without e
       payment_status: "partial",
       balance: 1000
     }],
-    unavailableDates: ["2099-06-10", "2099-06-11"]
+    serviceSchedule: [
+      {
+        event_date: "2099-06-10",
+        event_end_date: "2099-06-10",
+        event_start_time: "14:30",
+        event_end_time: "18:30",
+        label: "Your Booking",
+        is_own: true,
+        booking_id: 7201,
+        booking_code: "BK-OWN-7201"
+      },
+      {
+        event_date: "2099-06-12",
+        event_end_date: "2099-06-12",
+        event_start_time: "19:00",
+        event_end_time: "22:00",
+        label: "Service Booking",
+        is_own: false
+      }
+    ]
   });
 
   await vm.runInContext("loadCustomerDashboard()", runtime.context);
-  vm.runInContext("customerBookingState.calendarDate = CustomerUiUtils.parseLocalDate('2099-06-01'); renderCustomerCalendar();", runtime.context);
+  vm.runInContext("customerBookingState.calendarDate = CustomerUiUtils.parseLocalDate('2099-06-01'); customerBookingState.serviceSchedule = " + JSON.stringify([
+    { event_date: "2099-06-10", event_end_date: "2099-06-10", event_start_time: "14:30", event_end_time: "18:30", is_own: true },
+    { event_date: "2099-06-12", event_end_date: "2099-06-12", event_start_time: "19:00", event_end_time: "22:00", is_own: false }
+  ]) + "; renderCustomerCalendar();", runtime.context);
 
   const calendarHtml = runtime.elements.get("customer-calendar-grid").innerHTML;
-  assert.match(htmlForCalendarDate(calendarHtml, "2099-06-10"), /Your Booking/);
-  assert.match(htmlForCalendarDate(calendarHtml, "2099-06-11"), /Booked/);
-  assert.match(htmlForCalendarDate(calendarHtml, "2099-06-12"), /Available/);
+  assert.match(htmlForCalendarDate(calendarHtml, "2099-06-10"), /Bookings scheduled[\s\S]*Your Booking/);
+  assert.match(htmlForCalendarDate(calendarHtml, "2099-06-11"), /Scheduling Open/);
+  assert.match(htmlForCalendarDate(calendarHtml, "2099-06-12"), /Bookings scheduled/);
 
   vm.runInContext("selectCustomerCalendarDate('2099-06-10')", runtime.context);
   const ownDateHtml = runtime.elements.get("customer-calendar-details-content").innerHTML;
   assert.match(ownDateHtml, /customer-calendar-own-booking-card/);
-  assert.match(ownDateHtml, /customer-calendar-own-kicker[\s\S]*Your Booking/);
-  assert.match(ownDateHtml, /customer-calendar-booking-date[\s\S]*June 10, 2099/);
-  assert.match(ownDateHtml, /customer-calendar-booking-code[\s\S]*BK-OWN-7201/);
-  assert.match(ownDateHtml, /customer-calendar-booking-event[\s\S]*Owned Event/);
-  assert.match(ownDateHtml, /Package \/ Service[\s\S]*Venue[\s\S]*Payment[\s\S]*Booking Status/);
+  assert.match(ownDateHtml, /2:30 PM - 6:30 PM/);
+  assert.match(ownDateHtml, /Your Booking/);
   assert.match(ownDateHtml, /View Booking/);
+  assert.doesNotMatch(ownDateHtml, /Owned Customer|payment_status|venue/i);
 
   vm.runInContext("selectCustomerCalendarDate('2099-06-11')", runtime.context);
-  const privateDateHtml = runtime.elements.get("customer-calendar-details-content").innerHTML;
-  assert.match(privateDateHtml, /booked|booking/i);
-  assert.doesNotMatch(privateDateHtml, /PRIVATE OTHER CUSTOMER|PRIVATE-OTHER-BOOKING|Owned Package/);
+  const openDateHtml = runtime.elements.get("customer-calendar-details-content").innerHTML;
+  assert.match(openDateHtml, /Scheduling Open|open for schedule checking/i);
+  assert.doesNotMatch(openDateHtml, /Owned Package/);
+
+  vm.runInContext("selectCustomerCalendarDate('2099-06-12')", runtime.context);
+  const otherDateHtml = runtime.elements.get("customer-calendar-details-content").innerHTML;
+  assert.match(otherDateHtml, /7:00 PM - 10:00 PM[\s\S]*Service Booking/);
+  assert.match(otherDateHtml, /do not necessarily make this time unavailable/i);
+  assert.doesNotMatch(otherDateHtml, /BK-OWN|Owned Customer|Owned Package|Laguna|PHP/i);
+});
+
+test("calendar displays a start time when the end time is missing", () => {
+  const { context } = createCustomerRuntime();
+  assert.equal(
+    vm.runInContext("customerCalendarScheduleTimeLabel({ event_start_time: '13:30:00', event_end_time: null })", context),
+    "1:30 PM"
+  );
+});
+
+test("calendar displays a complete start/end time range", () => {
+  const { context } = createCustomerRuntime();
+  assert.equal(
+    vm.runInContext("customerCalendarScheduleTimeLabel({ event_start_time: '13:30:00', event_end_time: '18:30:00' })", context),
+    "1:30 PM - 6:30 PM"
+  );
+});
+
+test("calendar reports time not recorded only when both times are absent", () => {
+  const { context } = createCustomerRuntime();
+  assert.equal(
+    vm.runInContext("customerCalendarScheduleTimeLabel({ event_start_time: null, event_end_time: null })", context),
+    "Time not recorded"
+  );
+});
+
+test("selected Service Booking detail card uses the purple booking palette", () => {
+  const css = read("public/css/style.css");
+  const start = css.indexOf(".customer-calendar-own-booking-card--event {");
+  const end = css.indexOf(".customer-calendar-own-booking-card--rental", start);
+  const eventCardCss = css.slice(start, end);
+  assert.match(eventCardCss, /var\(--purple-600\)/);
+  assert.doesNotMatch(eventCardCss, /var\(--success\)/);
+});
+
+test("partial payment computes outstanding amount when stored balance is stale", () => {
+  const { context } = createCustomerRuntime();
+  assert.equal(vm.runInContext(`getCustomerBookingOutstandingBalance({
+    amount: 25000,
+    amount_paid: 12500,
+    balance: 0,
+    payment_status: "partial"
+  })`, context), 12500);
+});
+
+test("paid booking remains at zero outstanding", () => {
+  const { context } = createCustomerRuntime();
+  assert.equal(vm.runInContext(`getCustomerBookingOutstandingBalance({
+    amount: 25000,
+    amount_paid: 0,
+    balance: 25000,
+    payment_status: "paid"
+  })`, context), 0);
+});
+
+test("unpaid booking uses the trusted amount less amount paid", () => {
+  const { context } = createCustomerRuntime();
+  assert.equal(vm.runInContext(`getCustomerBookingOutstandingBalance({
+    amount: 9000,
+    amount_paid: 0,
+    balance: 0,
+    payment_status: "unpaid"
+  })`, context), 9000);
+});
+
+test("cancelled booking is not selected for the pending balance card", () => {
+  const { context } = createCustomerRuntime();
+  const selected = vm.runInContext(`getCustomerPendingBalanceBooking([{
+    id: 1,
+    date: "2099-08-29",
+    amount: 9000,
+    amount_paid: 0,
+    balance: 9000,
+    status: "cancelled",
+    payment_status: "unpaid"
+  }])`, context);
+  assert.equal(selected, null);
+});
+
+test("pending balance card selects the nearest upcoming event date and time", () => {
+  const { context } = createCustomerRuntime();
+  const selected = vm.runInContext(`getCustomerPendingBalanceBooking([
+    { id: 1, date: "2099-08-30", event_start_time: "09:00", amount: 5000, amount_paid: 0, balance: 5000, status: "confirmed", payment_status: "unpaid" },
+    { id: 2, date: "2099-08-29", event_start_time: "18:00", amount: 8000, amount_paid: 2000, balance: 0, status: "confirmed", payment_status: "partial" },
+    { id: 3, date: "2099-08-29", event_start_time: "12:00", amount: 7000, amount_paid: 1000, balance: 0, status: "confirmed", payment_status: "partial" }
+  ])`, context);
+  assert.equal(selected.id, 3);
+  assert.equal(selected.balance, 6000);
 });
 
 test("notification rendering handles valid, missing, and invalid timestamps without throwing", () => {

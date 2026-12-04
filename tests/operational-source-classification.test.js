@@ -21,29 +21,33 @@ function trustedCustomPackage() {
   });
 }
 
-test("the centralized classifier uses the five approved categories and classification priority", () => {
+test("the centralized classifier uses the seven approved categories and trusted composition priority", () => {
   assert.deepEqual(OPERATIONAL_SOURCE_CATEGORIES, [
     "Packages",
-    "Rentals / Services",
     "Custom Packages",
+    "Services",
+    "Rentals",
+    "Services + Rentals",
     "Combined Checkouts",
-    "Sales Orders"
+    "Shop Items"
   ]);
 
   assert.equal(classifyOperationalSource({ record_type: "booking", id: 1, package_id: 9 }), "Packages");
-  assert.equal(classifyOperationalSource({ record_type: "booking", id: 2 }), "Rentals / Services");
+  assert.equal(classifyOperationalSource({ record_type: "booking", id: 2, booking_service_count: 1 }), "Services");
+  assert.equal(classifyOperationalSource({ record_type: "booking", id: 20, booking_rental_count: 1 }), "Rentals");
+  assert.equal(classifyOperationalSource({ record_type: "booking", id: 21, booking_service_count: 1, booking_rental_count: 1 }), "Services + Rentals");
   assert.equal(classifyOperationalSource({ record_type: "booking", id: 3, customer_selections: trustedCustomPackage() }), "Custom Packages");
   assert.equal(classifyOperationalSource({
     record_type: "booking", id: 4, checkout_group_id: 101, linked_sales_order_id: 31,
     customer_selections: trustedCustomPackage()
-  }), "Custom Packages");
+  }), "Combined Checkouts");
   assert.equal(classifyOperationalSource({ record_type: "booking", id: 5, checkout_group_id: 102, linked_sales_order_id: 32 }), "Combined Checkouts");
   assert.equal(classifyOperationalSource({ record_type: "booking", id: 6, package_id: 10, checkout_group_id: 103, linked_sales_order_id: 33 }), "Combined Checkouts");
-  assert.equal(classifyOperationalSource({ record_type: "sales_order", id: 34 }), "Sales Orders");
+  assert.equal(classifyOperationalSource({ record_type: "sales_order", id: 34 }), "Shop Items");
   assert.equal(classifyOperationalSource({
     record_type: "sales_order", id: 35, checkout_group_id: 104, linked_booking_id: 7, linked_sales_order_id: 35,
     linked_booking_customer_selections: trustedCustomPackage()
-  }), "Custom Packages");
+  }), "Combined Checkouts");
 });
 
 test("the classifier trusts only the persisted Custom Package identity and a complete checkout relationship", () => {
@@ -52,10 +56,10 @@ test("the classifier trusts only the persisted Custom Package identity and a com
   }), "Packages");
   assert.equal(classifyOperationalSource({
     record_type: "sales_order", id: 36, checkout_group_id: 105
-  }), "Sales Orders");
+  }), "Shop Items");
 });
 
-test("the SQL CASE builder uses the same Custom Package then combined then package priority", () => {
+test("the SQL CASE builder uses the same combined, Custom Package, Package, Service, and Rental priority", () => {
   const sql = buildOperationalSourceSqlCase({
     bookingId: "t.booking_id",
     salesOrderId: "t.sales_order_id",
@@ -63,15 +67,19 @@ test("the SQL CASE builder uses the same Custom Package then combined then packa
     linkedBookingId: "cg.booking_id",
     linkedSalesOrderId: "cg.sales_order_id",
     bookingPackageId: "b.package_id",
-    bookingSelections: "b.customer_selections"
+    bookingSelections: "b.customer_selections",
+    bookingServiceCount: "service_count",
+    bookingRentalCount: "rental_count"
   });
 
   assert.match(sql, /JSON_EXTRACT[\s\S]*_trusted_transaction_identity\.booking_origin/);
   assert.match(sql, /custom_package_builder[\s\S]*display_title[\s\S]*Custom Package/);
   assert.match(sql, /cg\.id IS NOT NULL[\s\S]*COALESCE\(cg\.booking_id, t\.booking_id\) IS NOT NULL[\s\S]*COALESCE\(cg\.sales_order_id, t\.sales_order_id\) IS NOT NULL/);
-  assert.ok(sql.indexOf("'Custom Packages'") < sql.indexOf("'Combined Checkouts'"));
-  assert.ok(sql.indexOf("'Combined Checkouts'") < sql.indexOf("'Packages'"));
-  assert.ok(sql.indexOf("'Packages'") < sql.indexOf("'Rentals / Services'"));
+  assert.ok(sql.indexOf("'Combined Checkouts'") < sql.indexOf("'Custom Packages'"));
+  assert.ok(sql.indexOf("'Custom Packages'") < sql.indexOf("'Packages'"));
+  assert.ok(sql.indexOf("'Packages'") < sql.indexOf("'Services + Rentals'"));
+  assert.ok(sql.indexOf("'Services + Rentals'") < sql.indexOf("'Rentals'"));
+  assert.ok(sql.indexOf("'Rentals'") < sql.indexOf("'Services'"));
 });
 
 test("admin booking, transaction, and sales tables render the fixed source categories", () => {
@@ -82,9 +90,12 @@ test("admin booking, transaction, and sales tables render the fixed source categ
 
   assert.match(adminHtml, /Package \/ Services<\/th><th>Source \/ Category<\/th><th>Payment/);
   assert.match(adminHtml, /Payment Method<\/th><th>Source \/ Category<\/th><th>Status/);
-  assert.match(ledgerUi, /COLLECTION_CATEGORY_OPTIONS = \["Packages", "Rentals \/ Services", "Custom Packages", "Combined Checkouts", "Sales Orders"\]/);
+  for (const label of ["Packages", "Custom Packages", "Services", "Rentals", "Services + Rentals", "Combined Checkouts", "Shop Items"]) {
+    assert.match(ledgerUi, new RegExp(`"${label.replace("+", "\\+")}"`));
+  }
+  assert.doesNotMatch(ledgerUi, /Rentals \/ Services/);
   assert.match(ledgerUi, /\["source_category", "source_label", "category_label"\]/);
   assert.match(ledgerUi, /createDoughnutChart\("transactionsMethodChart", labels, values, "transactionsMethodLegend", formatPeso\)/);
-  assert.match(bookingUi, /\["source_category", "source_label", "category_label"\]/);
+  assert.match(bookingUi, /\[\s*"source_category",\s*"source_label",\s*"category_label"\s*\]/);
   assert.match(chartUi, /labels\.map\(\(label, index\)[\s\S]*?formatter \? formatter\(value\)/);
 });

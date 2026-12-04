@@ -13,9 +13,19 @@ const {
 } = require("../../utils/shared/logger");
 
 const {
+  BUSINESS_SQL_CURRENT_DATE,
+  businessCalendarDate,
+  businessDateRangeToUtcMysqlBounds
+} = require(
+  "../../utils/shared/date-time"
+);
+
+const {
   loadTrustedCollectionSummary,
   loadTrustedCollectionBuckets
 } = require("../../services/finance/trusted-collection-ledger");
+
+
 
 const adminDashboardRoutes =
   express.Router();
@@ -87,17 +97,30 @@ function buildDashboardSalesRange(periodValue, anchorValue, fallback = new Date(
       ? String(start.getFullYear())
       : `${DASHBOARD_MONTH_LONG[start.getMonth()]} ${start.getFullYear()}`;
 
-  return {
-    period,
-    anchor,
-    start,
-    end,
-    startKey: localDateKey(start),
-    endKey: localDateKey(end),
-    startSql: `${localDateKey(start)} 00:00:00`,
-    endSql: `${localDateKey(end)} 23:59:59`,
-    label
-  };
+      const utcBounds =
+    businessDateRangeToUtcMysqlBounds(
+      localDateKey(start),
+      localDateKey(end)
+    );
+    return {
+      period,
+      anchor,
+      start,
+      end,
+      startKey:
+        localDateKey(start),
+
+      endKey:
+        localDateKey(end),
+
+      startBound:
+        utcBounds.startBound,
+
+      endBoundExclusive:
+        utcBounds.endBoundExclusive,
+
+      label
+    };
 }
 
 function buildDashboardSalesSeries(periodValue, anchorValue, rows = []) {
@@ -138,7 +161,7 @@ function buildDashboardFinancialResponse({
 }) {
   return {
     monthlyRevenue: Number(trustedSummary?.total || 0),
-    monthlyRevenueRangeLabel: monthlyRange.label,
+    monthlyRevenueRangeLabel: `Payments collected in ${monthlyRange.label}`,
     dailySales: buildDashboardSalesSeries(
       salesRange.period,
       localDateKey(salesRange.anchor),
@@ -155,7 +178,8 @@ adminDashboardRoutes.get(
   requireBackOffice,
   async (req, res) => {
     try {
-      const now = new Date();
+     const now =
+      businessCalendarDate();
       const salesRange = buildDashboardSalesRange(
         req.query.period,
         req.query.anchor,
@@ -187,7 +211,7 @@ adminDashboardRoutes.get(
                   COALESCE(
                     event_end_date,
                     event_date
-                  ) >= CURDATE()
+                  ) >= ${BUSINESS_SQL_CURRENT_DATE}
                   AND LOWER(
                     COALESCE(status, '')
                   ) NOT IN
@@ -205,18 +229,29 @@ adminDashboardRoutes.get(
           WHERE LOWER(
             COALESCE(status, '')
           ) <> 'awaiting_payment'
-        `),
+            AND DATE(event_date) BETWEEN ? AND ?
+        `, [monthlyRange.startKey, monthlyRange.endKey]),
 
-        loadTrustedCollectionSummary({
-          startBound: monthlyRange.startSql,
-          endBound: monthlyRange.endSql
-        }),
+      loadTrustedCollectionSummary({
+        startBound:
+          monthlyRange.startBound,
 
-        loadTrustedCollectionBuckets({
-          bucket: salesRange.period === "year" ? "month_number" : "day",
-          startBound: salesRange.startSql,
-          endBound: salesRange.endSql
-        }),
+        endBoundExclusive:
+          monthlyRange.endBoundExclusive
+      }),
+
+      loadTrustedCollectionBuckets({
+        bucket:
+          salesRange.period === "year"
+            ? "month_number"
+            : "day",
+
+        startBound:
+          salesRange.startBound,
+
+        endBoundExclusive:
+          salesRange.endBoundExclusive
+      }),
 
         dbQuery(`
           SELECT
@@ -271,6 +306,8 @@ adminDashboardRoutes.get(
             'canceled'
           )
 
+          AND DATE(event_date) BETWEEN ? AND ?
+
           GROUP BY COALESCE(
             NULLIF(
               TRIM(event_type),
@@ -282,7 +319,7 @@ adminDashboardRoutes.get(
           ORDER BY
             count DESC,
             label ASC
-        `),
+        `, [monthlyRange.startKey, monthlyRange.endKey]),
 
         dbQuery(`
           SELECT
@@ -301,11 +338,12 @@ adminDashboardRoutes.get(
           WHERE LOWER(
             COALESCE(status, '')
           ) <> 'awaiting_payment'
+            AND DATE(event_date) BETWEEN ? AND ?
           ORDER BY
             event_date DESC,
             id DESC
           LIMIT 6
-        `),
+        `, [monthlyRange.startKey, monthlyRange.endKey]),
 
         dbQuery(`
           SELECT
@@ -334,6 +372,9 @@ adminDashboardRoutes.get(
       });
 
       const dashboard = {
+        eventMonthLabel:
+          monthlyRange.label,
+
         totalBookings:
           Number(
             bookingSummaryRows[0]

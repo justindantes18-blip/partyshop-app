@@ -1,7 +1,7 @@
-// =======================================================
-// CUSTOM PACKAGE BUILDER FRONTEND FIX
-// Customer Custom Package Builder state shared by the loaded feature scripts.
-// =======================================================
+
+
+
+
 
 window.customPackageBuilderCurrent = window.customPackageBuilderCurrent || null;
 window.customPackageBuilderPlanId = window.customPackageBuilderPlanId || null;
@@ -120,6 +120,21 @@ function customPackageAvailabilityPayload() {
           ?.value || ""
       ).trim(),
 
+    event_end_date:
+      String(
+        document.getElementById("cpb-event-end-date")?.value || ""
+      ).trim(),
+
+    event_start_time:
+      CustomerUiUtils.normalizeTimeValue(
+        document.getElementById("cpb-event-start-time")?.value || ""
+      ),
+
+    event_end_time:
+      CustomerUiUtils.normalizeTimeValue(
+        document.getElementById("cpb-event-end-time")?.value || ""
+      ),
+
     guest_count:
       cpbAttendanceValue(
         "cpb-guest-count"
@@ -149,6 +164,10 @@ function customPackageAvailabilityCacheKey(
       payload.event_date || ""
     ),
 
+    String(payload.event_end_date || ""),
+    String(payload.event_start_time || ""),
+    String(payload.event_end_time || ""),
+
     payload.guest_count ?? null,
     payload.catering_pax ?? null,
 
@@ -170,20 +189,22 @@ function setCustomPackageRequirementAvailability(checkbox, status = null) {
     checkbox.dataset.cpbAvailabilityState = "unconfirmed";
     delete checkbox.dataset.cpbAvailabilityReason;
     if (badge) { badge.hidden = true; badge.textContent = ""; }
-    if (help) help.textContent = CPB_REQUIREMENT_HELP[checkbox.dataset.key] || "Available event option";
+    if (help) help.textContent = CPB_REQUIREMENT_HELP[checkbox.dataset.key] || "Eligible Builder option";
   } else if (status === "checking") {
     card?.classList.add("is-checking");
     if (badge) { badge.hidden = false; badge.textContent = "Checking..."; }
- } else if (status === "unknown") {
+ } else if (
+  status === "unknown" ||
+  status?.verified === false ||
+  status?.available === null
+ ) {
   card?.classList.remove(
     "is-checking"
   );
 
-  /*
-   * Preserve a genuinely confirmed
-   * unavailable result.
-   */
+
   if (
+    status === "unknown" &&
     previousState ===
     "unavailable"
   ) {
@@ -212,15 +233,16 @@ function setCustomPackageRequirementAvailability(checkbox, status = null) {
         "Not available for the selected event details.";
     }
   } else {
-    /*
-     * Network / 429 failure does not mean
-     * the option is unavailable.
-     */
+
     checkbox.disabled = false;
 
     checkbox.removeAttribute(
       "aria-disabled"
     );
+
+    const unknownReason =
+      status?.reason ||
+      "Availability could not be confirmed right now.";
 
     checkbox.dataset
       .cpbAvailabilityState =
@@ -228,7 +250,7 @@ function setCustomPackageRequirementAvailability(checkbox, status = null) {
 
     checkbox.dataset
       .cpbAvailabilityReason =
-      "Availability has not been confirmed yet.";
+      unknownReason;
 
     card?.classList.remove(
       "is-unavailable"
@@ -243,7 +265,7 @@ function setCustomPackageRequirementAvailability(checkbox, status = null) {
 
     if (help) {
       help.textContent =
-        "Availability will be checked again when you build.";
+        `${unknownReason} Availability will be checked again when you build.`;
     }
   }
 }
@@ -265,7 +287,7 @@ function setCustomPackageRequirementAvailability(checkbox, status = null) {
     checkbox.dataset.cpbAvailabilityState = "available";
     delete checkbox.dataset.cpbAvailabilityReason;
     if (badge) { badge.hidden = true; badge.textContent = ""; }
-    if (help) help.textContent = CPB_REQUIREMENT_HELP[checkbox.dataset.key] || "Available event option";
+    if (help) help.textContent = CPB_REQUIREMENT_HELP[checkbox.dataset.key] || "Eligible Builder option";
   }
   window.syncCustomPackageRequirementCard?.(checkbox);
   return wasSelected && !checkbox.checked ? checkbox.value : null;
@@ -276,30 +298,19 @@ window.initializeCustomPackageBuilderUX = function () {
   if (!shell || shell.dataset.cpbUxReady === "1") return;
   shell.dataset.cpbUxReady = "1";
   const eventDate = document.getElementById("cpb-event-date");
- if (eventDate) {
-  eventDate.min =
-    typeof getTodayLocalDateString ===
-    "function"
-      ? getTodayLocalDateString()
-      : "";
-
-  eventDate.dataset.blockBookedDates =
-    "1";
-
-  if (
-    typeof refreshCheckoutDateControl ===
-    "function"
-  ) {
-    refreshCheckoutDateControl(
-      eventDate
-    );
-  }
-
-  window
-    .syncUnavailableEventDateControl?.(
-      eventDate
-    );
-}
+  const eventEndDate = document.getElementById("cpb-event-end-date");
+  const minimumDate = typeof getTodayLocalDateString === "function"
+    ? getTodayLocalDateString()
+    : "";
+  [eventDate, eventEndDate].filter(Boolean).forEach(input => {
+    input.min = minimumDate;
+    if (typeof refreshCheckoutDateControl === "function") {
+      refreshCheckoutDateControl(input);
+    }
+  });
+  if (eventEndDate) eventEndDate.min = eventDate?.value || minimumDate;
+  refreshCustomerTimeControl?.("cpb-event-start-time");
+  refreshCustomerTimeControl?.("cpb-event-end-time");
   shell.querySelectorAll("[data-cpb-card] [data-cpb-requirement]").forEach(checkbox => {
     const label = checkbox.closest("[data-cpb-card]")?.querySelector(":scope > label");
     const title = label?.querySelector(".customer-ai-option-label");
@@ -316,7 +327,7 @@ window.initializeCustomPackageBuilderUX = function () {
     titleRow.append(title, badge);
     const help = document.createElement("small");
     help.dataset.cpbRequirementHelp = "1";
-    help.textContent = CPB_REQUIREMENT_HELP[checkbox.dataset.key] || "Available event option";
+    help.textContent = CPB_REQUIREMENT_HELP[checkbox.dataset.key] || "Eligible Builder option";
     copy.append(titleRow, help);
   });
   shell.querySelectorAll("[data-cpb-group]").forEach(group => {
@@ -375,7 +386,7 @@ if (
     "cpb-availability-refresh";
 
   refresh.textContent =
-    "Refresh availability";
+    "Refresh options";
 
   refresh.addEventListener(
     "click",
@@ -404,6 +415,26 @@ window.scheduleCustomPackageRequirementAvailability = function (delay = 350) {
   state.timer = setTimeout(() => window.refreshCustomPackageRequirementAvailability(), delay);
 };
 
+window.invalidateCustomPackageRequirementAvailability = function ({
+  message = "Event details changed. Check availability again for the current schedule."
+} = {}) {
+  const state = window.customPackageBuilderAvailabilityState;
+  clearTimeout(state.timer);
+  state.timer = null;
+  state.controller?.abort();
+  state.controller = null;
+  state.promise = null;
+  state.requestKey = "";
+  state.lastCheckedAt = 0;
+  state.sequence += 1;
+  state.cache.clear();
+
+  document.querySelectorAll(
+    '[data-cpb-requirement][data-kind]:not([data-kind="preference"])'
+  ).forEach(checkbox => setCustomPackageRequirementAvailability(checkbox, null));
+  setCustomPackageAvailabilityMessage(message);
+};
+
 window.refreshCustomPackageRequirementAvailability =
 async function ({
   force = false
@@ -425,11 +456,8 @@ async function ({
   const payload =
     customPackageAvailabilityPayload();
 
-  const eventType =
-    payload.event_type;
-
-  const eventDate =
-    payload.event_date;
+  const eventDate = payload.event_date;
+  const schedule = validateCustomPackageSchedule({ focus: false, showError: false });
 
   const checkboxes = [
     ...shell.querySelectorAll(
@@ -438,10 +466,8 @@ async function ({
   ];
 
   if (
-    !eventType ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(
-      eventDate
-    )
+    !/^\d{4}-\d{2}-\d{2}$/.test(eventDate) ||
+    !schedule.ok
   ) {
     checkboxes.forEach(
       checkbox =>
@@ -452,7 +478,7 @@ async function ({
     );
 
     setCustomPackageAvailabilityMessage(
-      "Choose an Event Type and Event Date to check availability."
+      "Complete the event schedule to review Builder options."
     );
 
     return {
@@ -475,9 +501,7 @@ async function ({
   const now =
     Date.now();
 
-  /*
-   * Remove expired cached checks.
-   */
+
   for (
     const [key, entry]
     of state.cache.entries()
@@ -499,10 +523,7 @@ async function ({
       requestKey
     );
 
-  /*
-   * Reuse the same trusted response for
-   * 30 seconds when inputs didn't change.
-   */
+
   if (
     !force &&
     cached &&
@@ -518,7 +539,9 @@ async function ({
               cached.requirements?.[
                 checkbox.dataset.key
               ] || {
-                available: false
+                available: null,
+                verified: false,
+                reason: "Availability could not be confirmed right now."
               }
             )
         )
@@ -530,7 +553,7 @@ async function ({
     setCustomPackageAvailabilityMessage(
       removed.length
         ? `${removed.join(", ")} ${removed.length === 1 ? "was" : "were"} removed because ${removed.length === 1 ? "it is" : "they are"} not available for the selected event details.`
-        : "Availability is up to date for the selected event details.",
+        : "Builder options are up to date. The completed Custom Package will use the shared booking availability check.",
       cached.checkedAt
     );
 
@@ -545,10 +568,7 @@ async function ({
     };
   }
 
-  /*
-   * Same input already loading?
-   * Reuse the existing Promise.
-   */
+
   if (
     state.promise &&
     state.requestKey ===
@@ -588,7 +608,7 @@ async function ({
   );
 
   setCustomPackageAvailabilityMessage(
-    "Checking current requirement availability..."
+    "Checking current Builder options..."
   );
 
   const request =
@@ -674,8 +694,9 @@ async function ({
                       .dataset
                       .key
                   ] || {
-                    available:
-                      false
+                    available: null,
+                    verified: false,
+                    reason: "Availability could not be confirmed right now."
                   }
                 )
             )
@@ -686,7 +707,7 @@ async function ({
         setCustomPackageAvailabilityMessage(
           removed.length
             ? `${removed.join(", ")} ${removed.length === 1 ? "was" : "were"} removed because ${removed.length === 1 ? "it is" : "they are"} not available for the selected event details.`
-            : "Availability is up to date for the selected event details.",
+            : "Builder options are up to date. The completed Custom Package will use the shared booking availability check.",
           checkedAt
         );
 
@@ -732,7 +753,7 @@ async function ({
 
         setCustomPackageAvailabilityMessage(
           error?.message ||
-          "Availability could not be confirmed. Final availability will still be checked when you build."
+          "Builder options could not be refreshed. The completed Custom Package will still use the shared booking availability check."
         );
 
         return {
@@ -740,7 +761,7 @@ async function ({
           confirmed: false,
           reason:
             error?.message ||
-            "Availability could not be confirmed"
+            "Builder options could not be refreshed"
         };
       } finally {
         if (
@@ -764,6 +785,9 @@ window.customPackageBuilderState = window.customPackageBuilderState || {
   customerRequest: "",
   eventType: "",
   eventDate: "",
+  eventEndDate: "",
+  eventStartTime: "",
+  eventEndTime: "",
   guestCount: null,
   cateringPax: null,
   budget: 0
@@ -869,24 +893,109 @@ window.getCustomPackageBuilderRequirements = function () {
   });
 };
 
+function syncCustomPackageBuilderTimeInput(input) {
+  const match = /^cpb-event-(start|end)-time-(slot|custom)$/.exec(input?.id || "");
+  if (!match) return false;
+  const prefix = `cpb-event-${match[1]}-time`;
+  const hidden = document.getElementById(prefix);
+  const slot = document.getElementById(`${prefix}-slot`);
+  const custom = document.getElementById(`${prefix}-custom`);
+  const value = slot?.value === "custom" ? custom?.value : slot?.value;
+  if (hidden) hidden.value = CustomerUiUtils.normalizeTimeValue(value || "");
+  refreshCustomerTimeControl?.(prefix);
+  return true;
+}
+
+function validateCustomPackageSchedule({ focus = true, showError = true } = {}) {
+  const startDateInput = document.getElementById("cpb-event-date");
+  const endDateInput = document.getElementById("cpb-event-end-date");
+  const startTimeInput = document.getElementById("cpb-event-start-time");
+  const endTimeInput = document.getElementById("cpb-event-end-time");
+  const error = document.getElementById("cpb-schedule-error");
+  const schedule = {
+    eventDate: String(startDateInput?.value || "").trim(),
+    eventEndDate: String(endDateInput?.value || "").trim(),
+    eventStartTime: CustomerUiUtils.normalizeTimeValue(startTimeInput?.value || ""),
+    eventEndTime: CustomerUiUtils.normalizeTimeValue(endTimeInput?.value || "")
+  };
+  let message = "";
+  let target = null;
+
+  if (!schedule.eventDate) {
+    message = "Choose a Start Date.";
+    target = document.getElementById("cpb-event-date-trigger") || startDateInput;
+  } else if (!schedule.eventEndDate) {
+    message = "Choose an End Date.";
+    target = document.getElementById("cpb-event-end-date-trigger") || endDateInput;
+  } else if (typeof isPastBookingDate === "function" && isPastBookingDate(schedule.eventDate)) {
+    message = "Past Start Dates are not allowed.";
+    target = document.getElementById("cpb-event-date-trigger") || startDateInput;
+  } else if (schedule.eventEndDate < schedule.eventDate) {
+    message = "End Date cannot be earlier than Start Date.";
+    target = document.getElementById("cpb-event-end-date-trigger") || endDateInput;
+  } else if (!schedule.eventStartTime) {
+    message = "Choose an Event Start Time.";
+    target = document.getElementById("cpb-event-start-time-trigger") || startTimeInput;
+  } else if (!schedule.eventEndTime) {
+    message = "Choose an Event End Time.";
+    target = document.getElementById("cpb-event-end-time-trigger") || endTimeInput;
+  } else {
+    const rangeCheck = CustomerUiUtils.validateEventDateTimeRange({
+      startDate: schedule.eventDate,
+      startTime: schedule.eventStartTime,
+      endDate: schedule.eventEndDate,
+      endTime: schedule.eventEndTime
+    });
+    if (!rangeCheck.ok) {
+      message = rangeCheck.message;
+      target = document.getElementById("cpb-event-end-time-trigger") || endTimeInput;
+    }
+  }
+
+  if (!message) {
+    const availability = window.BusinessAvailability?.validate(schedule.eventDate, schedule.eventStartTime, schedule.eventEndDate);
+    if (availability && !availability.ok) { message = availability.message; target = startTimeInput; }
+  }
+  if (showError) setCpbInlineError(error, message);
+  if (message && focus) target?.focus?.();
+  return { ok: !message, message, ...schedule };
+}
+
+window.validateCustomPackageSchedule = validateCustomPackageSchedule;
+
 document.addEventListener("change", event => {
+  syncCustomPackageBuilderTimeInput(event.target);
+  if (event.target.id === "cpb-event-date") {
+    const endDate = document.getElementById("cpb-event-end-date");
+    if (endDate) {
+      endDate.min = event.target.value || getTodayLocalDateString?.() || "";
+      if (!endDate.value) endDate.value = event.target.value || "";
+      refreshCheckoutDateControl?.(endDate);
+    }
+  }
   const checkbox = event.target.closest("[data-cpb-requirement]");
   if (checkbox) window.syncCustomPackageRequirementCard(checkbox);
-  if (event.target.matches("#cpb-event-type, #cpb-event-type-other, #cpb-event-date, #cpb-catering-pax, #cpb-use-base-package") || checkbox?.dataset.key === "catering") {
+  const affectsAvailability = event.target.matches("#cpb-event-type, #cpb-event-type-other, #cpb-event-date, #cpb-event-end-date, #cpb-event-start-time-slot, #cpb-event-start-time-custom, #cpb-event-end-time-slot, #cpb-event-end-time-custom, #cpb-guest-count, #cpb-catering-pax, #cpb-use-base-package") || checkbox?.dataset.key === "catering";
+  if (affectsAvailability) {
+    window.invalidateCustomPackageRequirementAvailability();
     window.scheduleCustomPackageRequirementAvailability(event.target.matches("#cpb-catering-pax") ? 350 : 80);
   }
-  if (event.isTrusted && event.target.matches("[data-cpb-requirement], [data-cpb-priority], [data-cpb-quantity], [data-cpb-style], #cpb-event-type, #cpb-event-type-other, #cpb-event-date, #cpb-guest-count, #cpb-catering-pax, #cpb-budget, #cpb-customer-request, #cpb-use-base-package")) window.markCustomPackagePlanStale();
+  if (event.isTrusted && event.target.matches("[data-cpb-requirement], [data-cpb-priority], [data-cpb-quantity], [data-cpb-style], #cpb-event-type, #cpb-event-type-other, #cpb-event-date, #cpb-event-end-date, #cpb-event-start-time-slot, #cpb-event-start-time-custom, #cpb-event-end-time-slot, #cpb-event-end-time-custom, #cpb-guest-count, #cpb-catering-pax, #cpb-budget, #cpb-customer-request, #cpb-use-base-package")) window.markCustomPackagePlanStale();
 });
 
 document.addEventListener("input", event => {
-  if (!event.target.matches("[data-cpb-quantity], #cpb-event-type-other, #cpb-event-date, #cpb-guest-count, #cpb-catering-pax, #cpb-budget, #cpb-customer-request")) return;
+  syncCustomPackageBuilderTimeInput(event.target);
+  if (!event.target.matches("[data-cpb-quantity], #cpb-event-type-other, #cpb-event-date, #cpb-event-end-date, #cpb-event-start-time-custom, #cpb-event-end-time-custom, #cpb-guest-count, #cpb-catering-pax, #cpb-budget, #cpb-customer-request")) return;
   if (event.target.matches("[data-cpb-quantity]")) {
     event.target.dataset.quantityMode = "manual";
     const action = event.target.closest("label")?.querySelector("[data-cpb-use-suggested]");
     if (action) action.hidden = false;
   }
   if (event.target.matches("#cpb-guest-count, #cpb-catering-pax")) window.applyCustomPackageQuantitySuggestions();
-  if (event.target.matches("#cpb-guest-count, #cpb-catering-pax, #cpb-event-type-other")) window.scheduleCustomPackageRequirementAvailability(500);
+  if (event.target.matches("#cpb-guest-count, #cpb-catering-pax, #cpb-event-type-other, #cpb-event-start-time-custom, #cpb-event-end-time-custom")) {
+    window.invalidateCustomPackageRequirementAvailability();
+    window.scheduleCustomPackageRequirementAvailability(500);
+  }
   if (event.isTrusted) window.markCustomPackagePlanStale();
 });
 
@@ -943,30 +1052,10 @@ function validateCustomPackageStructuredInputs() {
 }
 
 window.buildCustomPackageFromAI = async function () {
-  const dateAvailability =
-  await window
-    .syncUnavailableEventDateControl?.(
-      "cpb-event-date",
-      {
-        force: true,
-        clearSelected: true
-      }
-    );
-
-if (
-  dateAvailability
-    ?.selectedUnavailable
-) {
-  showCustomAlert(
-    "That Event Date has already been booked. Please choose another available date.",
-    "Date Unavailable"
-  );
-
-  return;
-}
   const selectedEventType = document.getElementById("cpb-event-type")?.value || "";
   const eventType = getEventTypeWithOther("cpb");
-  const eventDate = document.getElementById("cpb-event-date")?.value || "";
+  const schedule = validateCustomPackageSchedule();
+  const eventDate = schedule.eventDate;
   const guestCountInput = document.getElementById("cpb-guest-count");
   const guestCountText = guestCountInput?.value.trim() || "";
   const guestCount = guestCountText ? Number(guestCountText) : null;
@@ -976,10 +1065,10 @@ if (
   const stylePreference = window.getCustomPackageBuilderStylePreference();
   const optionalNotes = document.getElementById("cpb-customer-request")?.value.trim() || "";
   const resultBox = document.getElementById("cpb-result");
-  const requirements = window.getCustomPackageBuilderRequirements();
-  const physicalRequirements = requirements.filter(requirement => ["service", "rental", "shop_item"].includes(requirement.kind));
+  let requirements = window.getCustomPackageBuilderRequirements();
+  let physicalRequirements = requirements.filter(requirement => ["service", "rental", "shop_item"].includes(requirement.kind));
   const guestError = document.getElementById("cpb-guest-count-error");
-  const cateringSelected = requirements.some(requirement => requirement.kind === "service" && requirement.key === "catering");
+  let cateringSelected = requirements.some(requirement => requirement.kind === "service" && requirement.key === "catering");
   const cateringPaxInput = document.getElementById("cpb-catering-pax");
   const cateringPaxText = cateringSelected ? cateringPaxInput?.value.trim() || "" : "";
   const cateringPax = cateringPaxText ? Number(cateringPaxText) : null;
@@ -994,6 +1083,7 @@ if (
   setCpbInlineError(cateringPaxError, "");
   setCpbInlineError(planningError, "");
   setCpbInlineError(budgetError, "");
+  if (!schedule.ok) return;
   if (guestCount !== null && (!Number.isInteger(guestCount) || guestCount < 1 || guestCount > 10000)) {
     if (guestError) {
       guestError.textContent = "Guest Count must be a whole number from 1 to 10,000.";
@@ -1012,9 +1102,9 @@ if (
     budgetInput?.focus();
     return;
   }
-  if (!selectedEventType || !eventType || !eventDate) {
+  if (!selectedEventType || !eventType) {
     showCustomAlert(
-      "Please complete the event type, event date, and target budget.",
+      "Please complete the event type and target budget.",
       "Missing Fields"
     );
     return;
@@ -1036,12 +1126,44 @@ if (
     return;
   }
 
+  setCustomerAiActionBusy("cpb-generate-btn", true, "Checking availability...");
+
+  const availability = await window.refreshCustomPackageRequirementAvailability({
+    force: true
+  });
+  if (!availability?.success || !availability?.confirmed) {
+    setCustomerAiActionBusy("cpb-generate-btn", false);
+    showCustomAlert(
+      "Availability could not be checked. Please try again.",
+      "Availability Check"
+    );
+    return;
+  }
+
+
+
+  requirements = window.getCustomPackageBuilderRequirements().filter(requirement => {
+    if (!["service", "rental", "shop_item"].includes(requirement.kind)) return true;
+    const status = availability.requirements?.[requirement.key];
+    return status?.verified !== true || status.available === true;
+  });
+  physicalRequirements = requirements.filter(requirement => ["service", "rental", "shop_item"].includes(requirement.kind));
+  cateringSelected = requirements.some(requirement => requirement.kind === "service" && requirement.key === "catering");
+  if (!physicalRequirements.length && !/[\p{L}\p{N}]/u.test(optionalNotes)) {
+    setCustomerAiActionBusy("cpb-generate-btn", false);
+    setCpbInlineError(planningError, "No selected option is available for the current schedule. Choose another option or adjust the schedule.");
+    return;
+  }
+
   setCustomerAiActionBusy("cpb-generate-btn", true, "Generating...");
 
   window.customPackageBuilderState = {
     customerRequest: optionalNotes,
     eventType,
     eventDate,
+    eventEndDate: schedule.eventEndDate,
+    eventStartTime: schedule.eventStartTime,
+    eventEndTime: schedule.eventEndTime,
     guestCount,
     cateringPax,
     budget,
@@ -1075,6 +1197,9 @@ if (
         customer_request: optionalNotes,
         event_type: eventType,
         event_date: eventDate,
+        event_end_date: schedule.eventEndDate,
+        event_start_time: schedule.eventStartTime,
+        event_end_time: schedule.eventEndTime,
         guest_count: guestCount,
         catering_pax: cateringSelected ? cateringPax : null,
         budget: budget,
@@ -1152,7 +1277,7 @@ window.renderCustomPackageBuilderResult = function (data) {
     within_budget: { label: "Within Budget", message: "This package fits your target budget." },
     adjusted_within_budget: { label: "Adjusted Within Budget", message: "I made practical changes to keep this package within your target budget." },
     essentials_over_budget: { label: "Essentials Over Budget", message: "Your essential requirements exceed your target budget." },
-    over_budget: { label: "Over Budget", message: "This is the lowest trusted result for the requested change, but it exceeds your target budget." },
+    over_budget: { label: "Over Budget", message: "This is the lowest available result for the requested change, but it exceeds your target budget." },
     recommendation_unavailable: { label: "Needs Review", message: "A reliable within-budget adjustment could not be established. Review the package or change your selections." }
   };
   const status = statusMap[data.recommendation_status] || statusMap.recommendation_unavailable;
@@ -1198,7 +1323,10 @@ window.renderCustomPackageBuilderResult = function (data) {
   const essentialExplanation = data.recommendation_status === "essentials_over_budget" ? essentialRows.map(item => `<div><div><strong>${escHtml(item.name || "Essential selection")}</strong><span>Kept because it was marked Essential.</span></div><strong class="cpb-adjustment-saving">${formatPesoText(Number(item.subtotal || 0))}</strong></div>`).join("") : "";
   const styleLabel = CPB_STYLE_LABELS[details.style_preference] || "";
   window.setCustomPackageBuilderStylePreference(details.style_preference || "");
-  const eventLine = [details.event_type, details.guest_count ? `${Number(details.guest_count)} Guests` : "", styleLabel].filter(Boolean).map(escHtml).join(" &middot; ");
+  const scheduleLabel = details.event_date && details.event_end_date && details.event_start_time && details.event_end_time
+    ? `${formatCustomerDate(details.event_date)} ${formatCheckoutFulfillmentTime(details.event_start_time)} - ${formatCustomerDate(details.event_end_date)} ${formatCheckoutFulfillmentTime(details.event_end_time)}`
+    : "";
+  const eventLine = [details.event_type, details.guest_count ? `${Number(details.guest_count)} Guests` : "", scheduleLabel, styleLabel].filter(Boolean).map(escHtml).join(" &middot; ");
   const differenceLabel = Number(budget.amount_over_budget || 0) > 0 ? `${formatPesoText(Number(budget.amount_over_budget))} additional budget needed` : `${formatPesoText(Number(budget.remaining_budget || 0))} remaining`;
   const targetBudget = Number(budget.target_budget || 0);
   const packageTotal = Number(budget.custom_package_total || plan.total || 0);
@@ -1497,7 +1625,7 @@ window.configureSelectedCustomPackagePlan = async function () {
       const packageUnitCoverage = normalizedUnit === "per pack" && config.pieces_per_pack ? billingQuantity * Number(config.pieces_per_pack) : normalizedUnit === "per set" && config.capacity_per_set ? billingQuantity * Number(config.capacity_per_set) : billingQuantity;
       const trustedUnitSummary = config.quantity_fixed ? config.requested_quantity
         ? `<div class="cpb-catering-pax-info"><span>Requested coverage</span><strong>${Number(config.requested_quantity)}</strong><small>${billingQuantity} ${escHtml(billingUnitLabel)} &middot; covers ${Number(config.coverage_quantity || config.requested_quantity)}${config.pieces_per_pack ? ` &middot; ${Number(config.pieces_per_pack)} pieces per pack` : ""}${config.capacity_based && config.capacity_per_set ? ` &middot; ${Number(config.capacity_per_set)} guests per set` : ""}</small></div>`
-        : `<div class="cpb-catering-pax-info"><span>Included quantity</span><strong>${billingQuantity} ${escHtml(billingUnitLabel)}</strong><small>${config.pieces_per_pack ? `${Number(config.pieces_per_pack)} pieces per pack &middot; ${packageUnitCoverage} pieces included` : config.capacity_per_set ? `${Number(config.capacity_per_set)} guests per set &middot; up to ${packageUnitCoverage} guests covered` : escHtml(config.price_unit || "Trusted Package quantity")}</small></div>`
+        : `<div class="cpb-catering-pax-info"><span>Included quantity</span><strong>${billingQuantity} ${escHtml(billingUnitLabel)}</strong><small>${config.pieces_per_pack ? `${Number(config.pieces_per_pack)} pieces per pack &middot; ${packageUnitCoverage} pieces included` : config.capacity_per_set ? `${Number(config.capacity_per_set)} guests per set &middot; up to ${packageUnitCoverage} guests covered` : escHtml(config.price_unit || "Package quantity")}</small></div>`
         : "";
       const styles = (config.serving_styles || []).map(row => `<option value="${Number(row.id)}">${escHtml(row.style_name || "Serving style")}</option>`).join("");
       const dishGroups = (config.dish_category_rules || []).map(rule => {
@@ -1523,9 +1651,11 @@ window.configureSelectedCustomPackagePlan = async function () {
         return `<label class="cpb-choice-option"><input type="checkbox" data-config-deliverable-id="${Number(row.id)}" ${automaticIncluded ? "checked disabled" : ""}><span>${escHtml(row.deliverable_name || "Deliverable")}${automaticIncluded ? "<small>Included</small>" : ""}</span></label>`;
       }).join("");
       const durationRange = CustomerUiUtils.getDurationRange({ minimum: config.min_duration, maximum: config.max_duration });
+      const canonicalDuration = CustomerUiUtils.getCanonicalDuration({ minimum: config.min_duration, maximum: config.max_duration });
+      const durationLabel = getServiceDurationLabel({ category: config.category }) || "Service Duration";
       const reference = config.requires_reference_image ? `<label class="cpb-config-control"><span>${escHtml(config.reference_image_label || "Reference image")} ${requiredMarker(true)}</span><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" data-config-reference-file></label>` : "";
       const customization = config.customization_available === true ? `<label class="cpb-config-control cpb-customization-control"><span>Customization request <small>(optional)</small></span><textarea data-config-message maxlength="500" rows="2" placeholder="Theme, colors, style, or setup preference..."></textarea></label>` : "";
-      const body = `${optionalControl}${quantityControl}${trustedUnitSummary}${config.catering_pax ? `<div class="cpb-catering-pax-info"><span>Catering Pax</span><strong>${Number(config.catering_pax)} guests</strong></div>` : ""}${styles ? `<label class="cpb-config-control"><span>Serving Style ${requiredMarker(config.requires_serving_style_selection)}</span><select data-config-serving-style><option value="">Choose serving style</option>${styles}</select></label>` : ""}${coverage ? `<label class="cpb-config-control"><span>Coverage ${requiredMarker(config.requires_coverage_type_selection)}</span><select data-config-coverage><option value="">Choose coverage</option>${coverage}</select></label>` : ""}${deliverables ? `<fieldset class="cpb-config-fieldset"><legend><span>Deliverables ${requiredMarker(config.requires_deliverable_selection)}</span></legend><div class="cpb-choice-grid">${deliverables}</div></fieldset>` : ""}${config.requires_duration_selection ? `<label class="cpb-compact-control service-duration-field"><span>Duration ${requiredMarker(true)}</span><span class="cpb-duration-input"><input type="number"${durationRange.minimum != null ? ` min="${durationRange.minimum}"` : ""}${durationRange.maximum != null ? ` max="${durationRange.maximum}"` : ""} step="1" data-config-duration><small>hours</small></span>${durationRange.text ? `<small class="service-duration-range">${escHtml(durationRange.text)}</small>` : ""}</label>` : ""}${variants ? `<label class="cpb-config-control"><span>Variant ${requiredMarker(config.requires_variant_selection)}</span><select data-config-variant><option value="">Choose variant</option>${variants}</select></label>` : ""}${reference}${dishGroups}${groups}${customization}`;
+      const body = `${optionalControl}${quantityControl}${trustedUnitSummary}${config.catering_pax ? `<div class="cpb-catering-pax-info"><span>Catering Pax</span><strong>${Number(config.catering_pax)} guests</strong></div>` : ""}${styles ? `<label class="cpb-config-control"><span>Serving Style ${requiredMarker(config.requires_serving_style_selection)}</span><select data-config-serving-style><option value="">Choose serving style</option>${styles}</select></label>` : ""}${coverage ? `<label class="cpb-config-control"><span>Coverage ${requiredMarker(config.requires_coverage_type_selection)}</span><select data-config-coverage><option value="">Choose coverage</option>${coverage}</select></label>` : ""}${deliverables ? `<fieldset class="cpb-config-fieldset"><legend><span>Deliverables ${requiredMarker(config.requires_deliverable_selection)}</span></legend><div class="cpb-choice-grid">${deliverables}</div></fieldset>` : ""}${config.requires_duration_selection ? `<div class="cpb-catering-pax-info service-duration-field"><span>${escHtml(durationLabel.charAt(0).toUpperCase() + durationLabel.slice(1))}</span><strong>${escHtml(canonicalDuration)} hours</strong><input type="hidden" data-config-duration value="${escHtml(canonicalDuration)}"></div>` : ""}${variants ? `<label class="cpb-config-control"><span>Variant ${requiredMarker(config.requires_variant_selection)}</span><select data-config-variant><option value="">Choose variant</option>${variants}</select></label>` : ""}${reference}${dishGroups}${groups}${customization}`;
       return body ? `<div class="cpb-component-config">${body}</div>` : "";
     };
     const visibleComponents = result.data.components || [];
@@ -1543,7 +1673,7 @@ window.configureSelectedCustomPackagePlan = async function () {
       return rows.length ? `<section class="cpb-config-group"><h3>${heading}</h3><div class="cpb-config-component-list">${rows.map(componentCard).join("")}</div></section>` : "";
     }).join("");
     const complete = result.data.completion_status?.is_complete === true;
-    workspace.innerHTML = `<section class="custom-builder-section cpb-configuration-panel"><div class="custom-builder-output-head"><div><span class="custom-builder-kicker">Package Configuration</span><h2>Configure Your Custom Package</h2><p>Customize the exact options for the overall recommendation you accepted. Change Option and Remove update one component at a time.</p></div><div class="custom-builder-total-box"><span>Package Total</span><strong id="cpb-ai-plan-total">${formatPesoText(Number(result.data.trusted_total || 0))}</strong></div></div><div class="custom-builder-summary-grid"><div><span>Configured Total</span><strong id="cpb-configured-total">${formatPesoText(Number(result.data.configured_total ?? result.data.trusted_total ?? 0))}</strong></div><div><span>Difference from Package</span><strong id="cpb-configured-difference">${formatPesoText(Number(result.data.difference_from_ai_plan || 0))}</strong></div></div>${renderCustomPackageConfigurationProgress(result.data)}
+    workspace.innerHTML = `<section class="custom-builder-section cpb-configuration-panel"><div class="custom-builder-output-head"><div><span class="custom-builder-kicker">Package Configuration</span><h2>Configure Your Custom Package</h2><p>Customize the exact options for the overall recommendation you accepted. Change Option and Remove update one component at a time.</p></div><div class="custom-builder-total-box"><span>Package Total</span><strong id="cpb-ai-plan-total">${formatPesoText(Number(result.data.trusted_total || 0))}</strong></div></div><div class="custom-builder-summary-grid"><div><span>Your Total</span><strong id="cpb-configured-total">${formatPesoText(Number(result.data.configured_total ?? result.data.trusted_total ?? 0))}</strong></div><div><span>Change from Package Price</span><strong id="cpb-configured-difference">${formatPesoText(Number(result.data.difference_from_ai_plan || 0))}</strong></div></div>${renderCustomPackageConfigurationProgress(result.data)}
 
     <p
       id="cpb-configuration-status"
@@ -1760,7 +1890,7 @@ window.openCustomPackageComponentAlternatives = async function (componentKey) {
     const difference = candidateTotal - Number(component.current_total || 0);
     return `<label class="cpb-alternative-option ${candidate.current ? "is-current" : ""}"><input type="radio" name="cpb-alternative" value="${Number(candidate.id)}" ${candidate.current ? "checked" : ""}><span><strong>${escHtml(candidate.name)}</strong><small>${escHtml(candidate.description || candidate.price_unit || "Eligible alternative")}</small></span><span class="cpb-alternative-price">${formatPesoHtml(candidateTotal)}<small>${difference === 0 ? "No change" : `${difference > 0 ? "+" : ""}${formatPesoText(difference)}`}</small></span></label>`;
   }).join("");
-  root.innerHTML = `<div class="cpb-modal-backdrop" role="presentation" data-csp-click="closeCustomPackageCompositionModal" data-csp-self-only="true"><section class="cpb-composition-modal" role="dialog" aria-modal="true" aria-labelledby="cpb-alternative-title"><header><div><span class="custom-builder-kicker">Trusted Alternatives</span><h3 id="cpb-alternative-title">Change ${escHtml(component.name)}</h3></div><button type="button" class="cpb-modal-close" data-csp-click="closeCustomPackageCompositionModal" aria-label="Close"><span class="material-symbols-rounded">close</span></button></header><p>Only active, compatible options that still satisfy this requirement are shown.</p><div class="cpb-alternative-list">${options || '<p class="cpb-empty-alternatives">No other eligible option is currently available.</p>'}</div><footer><button type="button" class="btn btn-outline" data-csp-click="closeCustomPackageCompositionModal">Cancel</button><button type="button" class="btn btn-primary" ${alternatives.length ? "" : "disabled"} data-csp-click="submitCustomPackageAlternative" data-csp-arg-0="${escHtml(component.key)}" data-csp-arg-0-kind="string" data-csp-arg-1="${component.kind === "package" ? "change_base" : "swap"}" data-csp-arg-1-kind="string">Apply Change</button></footer></section></div>`;
+  root.innerHTML = `<div class="cpb-modal-backdrop" role="presentation" data-csp-click="closeCustomPackageCompositionModal" data-csp-self-only="true"><section class="cpb-composition-modal" role="dialog" aria-modal="true" aria-labelledby="cpb-alternative-title"><header><div><span class="custom-builder-kicker">Available Alternatives</span><h3 id="cpb-alternative-title">Change ${escHtml(component.name)}</h3></div><button type="button" class="cpb-modal-close" data-csp-click="closeCustomPackageCompositionModal" aria-label="Close"><span class="material-symbols-rounded">close</span></button></header><p>Only active, compatible options that still satisfy this requirement are shown.</p><div class="cpb-alternative-list">${options || '<p class="cpb-empty-alternatives">No other eligible option is currently available.</p>'}</div><footer><button type="button" class="btn btn-outline" data-csp-click="closeCustomPackageCompositionModal">Cancel</button><button type="button" class="btn btn-primary" ${alternatives.length ? "" : "disabled"} data-csp-click="submitCustomPackageAlternative" data-csp-arg-0="${escHtml(component.key)}" data-csp-arg-0-kind="string" data-csp-arg-1="${component.kind === "package" ? "change_base" : "swap"}" data-csp-arg-1-kind="string">Apply Change</button></footer></section></div>`;
   root.querySelector("input[name=cpb-alternative]")?.focus();
 };
 
@@ -1781,6 +1911,7 @@ window.removeCustomPackageComponent = async function (componentKey) {
 
 window.prepareCustomPackageCheckout = async function () {
   const current = window.customPackageBuilderConfiguration; if (!current?.completion_status?.is_complete) return;
+  if (!validateCustomPackageSchedule().ok) return;
   const response = await fetch("/api/ai/package-builder/prepare-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ configuration_id: current.configuration_id, configuration_version: current.configuration_version }) });
   const result = await response.json().catch(() => ({})); if (!response.ok || !result.success) return showCustomAlert(result.message || "Unable to prepare checkout.", "Checkout Review");
   window.aiCheckoutDraft = { id: result.data.checkout_draft_id, version: result.data.checkout_draft_version, review: result.data.review };
@@ -1814,6 +1945,8 @@ if (availabilityState) {
   availabilityState.lastCheckedAt =
     0;
 
+  availabilityState.cache?.clear();
+
   availabilityState.sequence =
     Number(
       availabilityState.sequence || 0
@@ -1823,6 +1956,13 @@ if (availabilityState) {
     "cpb-event-type",
     "cpb-event-type-other",
     "cpb-event-date",
+    "cpb-event-end-date",
+    "cpb-event-start-time",
+    "cpb-event-start-time-slot",
+    "cpb-event-start-time-custom",
+    "cpb-event-end-time",
+    "cpb-event-end-time-slot",
+    "cpb-event-end-time-custom",
     "cpb-guest-count",
     "cpb-catering-pax",
     "cpb-budget",
@@ -1831,7 +1971,12 @@ if (availabilityState) {
     const el = document.getElementById(id);
     if (el) el.value = "";
   });
-  if (typeof refreshCheckoutDateControl === "function") refreshCheckoutDateControl("cpb-event-date");
+  if (typeof refreshCheckoutDateControl === "function") {
+    refreshCheckoutDateControl("cpb-event-date");
+    refreshCheckoutDateControl("cpb-event-end-date");
+  }
+  refreshCustomerTimeControl?.("cpb-event-start-time");
+  refreshCustomerTimeControl?.("cpb-event-end-time");
   window.setCustomPackageBuilderStylePreference("");
   toggleOtherEventInput("cpb");
 
@@ -1849,7 +1994,7 @@ if (availabilityState) {
   if (basePackageChoice) basePackageChoice.checked = true;
   const guestError = document.getElementById("cpb-guest-count-error");
   if (guestError) { guestError.hidden = true; guestError.textContent = ""; }
-  ["cpb-catering-pax-error", "cpb-planning-input-error", "cpb-budget-error"].forEach(id => setCpbInlineError(document.getElementById(id), ""));
+  ["cpb-catering-pax-error", "cpb-planning-input-error", "cpb-budget-error", "cpb-schedule-error"].forEach(id => setCpbInlineError(document.getElementById(id), ""));
   document.querySelectorAll("[data-cpb-quantity-error]").forEach(error => setCpbInlineError(error, ""));
   document.getElementById("cpb-catering-pax-wrap")?.classList.add("is-hidden");
   const cateringPaxInput = document.getElementById("cpb-catering-pax");
@@ -1869,6 +2014,9 @@ if (availabilityState) {
     customerRequest: "",
     eventType: "",
     eventDate: "",
+    eventEndDate: "",
+    eventStartTime: "",
+    eventEndTime: "",
     guestCount: null,
     cateringPax: null,
     budget: 0,

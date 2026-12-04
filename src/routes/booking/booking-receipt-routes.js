@@ -46,6 +46,14 @@ async function sendBookingReceipt(req, res) {
           b.customer_id,
           COALESCE(NULLIF(TRIM(b.customer_name), ''), NULLIF(TRIM(u.full_name), ''), 'Customer') AS customer_name,
           b.event_type,
+          b.venue AS venue_address,
+          b.venue,
+          b.venue_name,
+          b.venue_house_unit,
+          b.venue_street,
+          b.venue_barangay,
+          b.venue_city,
+          b.venue_province,
 
           DATE_FORMAT(
             b.event_date,
@@ -65,6 +73,13 @@ async function sendBookingReceipt(req, res) {
             '%Y-%m-%d'
           ) AS event_end_date,
 
+          TIME_FORMAT(
+            b.event_end_time,
+            '%H:%i'
+          ) AS event_end_time,
+
+          b.rental_return_method,
+
           DATE_FORMAT(
             b.rental_return_date,
             '%Y-%m-%d'
@@ -74,6 +89,21 @@ async function sendBookingReceipt(req, res) {
             b.rental_return_time,
             '%H:%i'
           ) AS rental_return_time,
+
+          DATE_FORMAT(
+            b.rental_pickup_date,
+            '%Y-%m-%d'
+          ) AS rental_pickup_date,
+
+          TIME_FORMAT(
+            b.rental_pickup_window_start,
+            '%H:%i'
+          ) AS rental_pickup_window_start,
+
+          TIME_FORMAT(
+            b.rental_pickup_window_end,
+            '%H:%i'
+          ) AS rental_pickup_window_end,
 
           b.release_status,
 
@@ -265,6 +295,7 @@ bookingReceiptRoutes.get(
           payment_type,
 
           CASE
+            WHEN payment_type = 'refund_adjustment' THEN 'Refund Adjustment'
             WHEN payment_type =
               'partial_payment'
             THEN
@@ -301,6 +332,7 @@ bookingReceiptRoutes.get(
 
         WHERE booking_id = ?
           AND customer_id = ?
+          AND COALESCE(payment_type, '') <> 'refund_adjustment'
 
         ORDER BY transaction_id ASC
         `,
@@ -316,6 +348,14 @@ bookingReceiptRoutes.get(
            b.booking_code,
            b.customer_id,
            b.event_type,
+           b.venue AS venue_address,
+           b.venue,
+           b.venue_name,
+           b.venue_house_unit,
+           b.venue_street,
+           b.venue_barangay,
+           b.venue_city,
+           b.venue_province,
            b.event_date,
            b.package_name,
            b.customer_selections,
@@ -359,6 +399,14 @@ bookingReceiptRoutes.get(
         : null;
       const normalizedReceipts = (receipts || []).map(receipt => ({
         ...receipt,
+        venue_address: bookingDisplay?.venue_address || "",
+        venue: bookingDisplay?.venue || bookingDisplay?.venue_address || "",
+        venue_name: bookingDisplay?.venue_name || null,
+        venue_house_unit: bookingDisplay?.venue_house_unit || null,
+        venue_street: bookingDisplay?.venue_street || null,
+        venue_barangay: bookingDisplay?.venue_barangay || null,
+        venue_city: bookingDisplay?.venue_city || null,
+        venue_province: bookingDisplay?.venue_province || null,
         total_amount: Number(receipt.total_amount || 0),
         amount_paid: Number(receipt.amount_paid || 0),
         balance_after: Number(receipt.balance_after || 0)
@@ -397,6 +445,14 @@ bookingReceiptRoutes.get(
         booking_code: bookingRows[0].booking_code,
         customer_id: bookingRows[0].customer_id,
         event_type: bookingRows[0].event_type,
+        venue_address: bookingDisplay.venue_address || "",
+        venue: bookingDisplay.venue || bookingDisplay.venue_address || "",
+        venue_name: bookingDisplay.venue_name || null,
+        venue_house_unit: bookingDisplay.venue_house_unit || null,
+        venue_street: bookingDisplay.venue_street || null,
+        venue_barangay: bookingDisplay.venue_barangay || null,
+        venue_city: bookingDisplay.venue_city || null,
+        venue_province: bookingDisplay.venue_province || null,
         event_date: bookingRows[0].event_date,
         package_name: isCustomPackage ? "Custom Package" : bookingRows[0].package_name,
         payment_type: "combined_checkout",
@@ -416,7 +472,7 @@ bookingReceiptRoutes.get(
         remaining_balance: remainingCombinedBalance,
         remaining_booking_balance: remainingCombinedBalance,
         payment_plan: bookingRows[0].checkout_payment_option || "full",
-        payment_method: latestBookingReceipt.payment_method || "gcash",
+        payment_method: latestBookingReceipt.payment_method || "paymongo",
         payment_status: remainingCombinedBalance > 0
           ? (combinedPaid > 0 ? "partial" : "unpaid")
           : "paid",

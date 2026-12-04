@@ -16,6 +16,10 @@ const {
   "../inventory/inventory-movements"
 );
 
+const inventoryAlerts = require(
+  "../notifications/inventory-alerts"
+);
+
 async function restoreBookingSaleProducts(
   bookingId,
   bookingCode = ""
@@ -40,26 +44,9 @@ async function restoreBookingSaleProducts(
           return [];
         }
 
-        const items =
-          await transactionQuery(
-            connection,
-            `SELECT
-               bi.inventory_id,
-               SUM(bi.qty) AS qty,
-               i.item_name,
-               i.quantity
-             FROM booking_items bi
-             INNER JOIN inventory i
-               ON i.id = bi.inventory_id
-             WHERE bi.booking_id = ?
-               AND LOWER(i.item_type) = 'for_sale'
-             GROUP BY
-               bi.inventory_id,
-               i.item_name,
-               i.quantity
-             FOR UPDATE`,
-            [bookingId]
-          );
+        const holds = require('../inventory/product-stock-holds');
+        const { lines: items } = await holds.productLinesForScope(connection, { booking_id: bookingId, includeConsumed: true });
+        const stocks = await holds.lockProductRows(connection, items);
 
         const results = [];
 
@@ -69,18 +56,19 @@ async function restoreBookingSaleProducts(
               item.qty || 0
             );
 
-          const before =
-            Number(
-              item.quantity || 0
-            );
+          const stock = item.variant_id
+            ? stocks.variants.find(row => Number(row.id) === item.variant_id)
+            : stocks.inventory.find(row => Number(row.id) === item.inventory_id);
+          if (!stock) throw new Error('The original product stock pool is unavailable for restocking.');
+          const before = Number(stock.quantity || 0);
 
           await transactionQuery(
             connection,
-            "UPDATE inventory SET quantity = quantity + ?, status = CASE WHEN quantity + ? < 10 THEN 'low' ELSE 'active' END WHERE id = ?",
+            `UPDATE ${item.variant_id ? 'inventory_variants' : 'inventory'} SET status = CASE WHEN quantity + ? < 10 THEN 'low' ELSE 'available' END, quantity = quantity + ? WHERE id = ?`,
             [
               quantity,
               quantity,
-              item.inventory_id
+              item.variant_id || item.inventory_id
             ]
           );
 
@@ -88,12 +76,29 @@ async function restoreBookingSaleProducts(
             inventory_id:
               item.inventory_id,
 
+            variant_id: item.variant_id,
             quantity,
             before,
 
             after:
               before + quantity
           });
+        }
+
+        for (const inventoryId of new Set(
+          items.map(item => Number(item.inventory_id || 0))
+        )) {
+          if (
+            typeof inventoryAlerts
+              .syncInventoryLowStockNotificationForItem ===
+              "function"
+          ) {
+            await inventoryAlerts
+              .syncInventoryLowStockNotificationForItem(
+                inventoryId,
+                connection
+              );
+          }
         }
 
         await transactionQuery(
@@ -133,7 +138,7 @@ async function restoreBookingSaleProducts(
         bookingId,
 
       notes:
-        `Included product restored after booking cancellation ${bookingCode || bookingId}`
+        `Included product restored after booking cancellation ${bookingCode || bookingId}${movement.variant_id ? ` (variant ${movement.variant_id})` : ''}`
     });
   }
 }

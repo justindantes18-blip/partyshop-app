@@ -7,6 +7,14 @@ const {
   getBackOfficeActor
 } = require("../../middleware/auth");
 
+const {
+  REALTIME_EVENTS
+} = require("../../services/realtime/realtime-events");
+
+const {
+  publishCustomRequestRealtimeEvent
+} = require("../../services/realtime/custom-request-realtime");
+
 const customItemRequestReplyRoutes =
   express.Router();
 
@@ -60,7 +68,9 @@ customItemRequestReplyRoutes.put(
       `SELECT
          id,
          customer_id,
-         item_name
+         item_name,
+         status,
+         staff_reply
        FROM custom_item_requests
        WHERE id = ?
        LIMIT 1`,
@@ -87,6 +97,19 @@ customItemRequestReplyRoutes.put(
             });
         }
 
+        const request = rows[0];
+        const unchanged =
+          String(request.status || "").toLowerCase() === status &&
+          String(request.staff_reply || "").trim() === staffReply;
+
+        if (unchanged) {
+          return res.json({
+            success: true,
+            unchanged: true,
+            message: "Customization request is already up to date."
+          });
+        }
+
         db.query(
           `UPDATE custom_item_requests
            SET
@@ -111,8 +134,15 @@ customItemRequestReplyRoutes.put(
                 });
             }
 
+            publishCustomRequestRealtimeEvent({
+              eventName: REALTIME_EVENTS.CUSTOM_REQUEST_UPDATED,
+              requestId: Number(request.id),
+              customerId: Number(request.customer_id)
+            });
+
             return res.json({
               success: true,
+              unchanged: false,
 
               message:
                 "Customization request updated successfully."

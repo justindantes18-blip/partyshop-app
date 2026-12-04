@@ -1,4 +1,4 @@
-// Shared operational Transactions, Sales Orders, collections, receipts, and printing.
+
 
 function updateTransactionTabs() {
   $all("[data-transaction-tab]").forEach((tab) => {
@@ -6,19 +6,62 @@ function updateTransactionTabs() {
   });
 }
 
+function resolveActiveTransactionDateState() {
+  if (typeof resolveDateRangeControlState === "function") {
+    const controlState = resolveDateRangeControlState("txn", { defaultPreset: "this_year" });
+    if (controlState?.valid) {
+      return parseTransactionDateFilter(
+        controlState.preset === "custom"
+          ? `${controlState.startKey} - ${controlState.endKey}`
+          : controlState.preset
+      );
+    }
+    if (appState?.txnDateRangeState?.valid) {
+      const saved = appState.txnDateRangeState;
+      return parseTransactionDateFilter(
+        saved.preset === "custom"
+          ? `${saved.startKey} - ${saved.endKey}`
+          : saved.preset
+      );
+    }
+  }
+  return parseTransactionDateFilter($("#txnDateFilter")?.value || "this_year");
+}
+
 function transactionQueryString() {
   const params = new URLSearchParams();
-  const dateRange = String($("#txnDateFilter")?.value || "").trim();
+
+  const parsedDate = resolveActiveTransactionDateState();
   const type = $("#txnTypeFilter")?.value || "";
   const source = $("#txnSourceFilter")?.value || "";
   const status = $("#txnStatusFilter")?.value || "";
   const search = String($("#txnSearch")?.value || "").trim().replace(/\s+/g, " ");
 
-  if (dateRange) params.set("date_range", dateRange);
-  if (type) params.set("payment_type", type);
-  if (source) params.set("source", source);
-  if (status) params.set("status", status);
-  if (search) params.set("search", search);
+  if (parsedDate && !parsedDate.invalid) {
+    if (parsedDate.mode === "all") {
+      params.set("date_range", "all");
+    } else if (parsedDate.preset && parsedDate.preset !== "custom") {
+      params.set("date_range", parsedDate.preset);
+    } else if (parsedDate.startKey && parsedDate.endKey) {
+      params.set("date_range", `${parsedDate.startKey} - ${parsedDate.endKey}`);
+    }
+  }
+
+  if (type) {
+    params.set("payment_type", type);
+  }
+
+  if (source) {
+    params.set("source", source);
+  }
+
+  if (status) {
+    params.set("status", status);
+  }
+
+  if (search) {
+    params.set("search", search);
+  }
 
   return params.toString();
 }
@@ -36,11 +79,15 @@ let transactionLoadSequence = 0;
 let activeAdminReceipt = null;
 
 async function loadTransactions() {
+  if (typeof loadRefundRequests === 'function') loadRefundRequests();
   const requestSequence = ++transactionLoadSequence;
+  const salesUrl = transactionUrl(API.adminSales);
+  const collectionsUrl = transactionSummaryUrl();
+  const ordersUrl = transactionUrl(API.adminSalesOrders);
   const [salesData, collectionsData, orderData] = await Promise.all([
-    fetchFirstAvailable([transactionUrl(API.adminSales)], {}),
-    fetchFirstAvailable([transactionSummaryUrl()], null),
-    fetchFirstAvailable([transactionUrl(API.adminSalesOrders)], {}),
+    fetchFirstAvailable([salesUrl], {}),
+    fetchFirstAvailable([collectionsUrl], null),
+    fetchFirstAvailable([ordersUrl], {}),
   ]);
 
   if (requestSequence !== transactionLoadSequence) return appState.data.transactions;
@@ -57,14 +104,123 @@ async function loadTransactions() {
     salesOrderCount: Number(orderData?.count || appState.data.salesOrders.length || 0),
   };
 
+  if (
+    !appState.loadErrors[salesUrl] &&
+    !appState.loadErrors[collectionsUrl] &&
+    !appState.loadErrors[ordersUrl]
+  ) {
+    globalThis.BackofficeRealtimeInvalidation?.clear("transactions");
+  }
+
   renderTransactions();
   renderSidebarAlerts();
   return appState.data.transactions;
 }
 
+async function loadRealtimeCollectionAlertState() {
+  try {
+    appState.data.monthlyCollections = await fetchJson(API.transactionCollections);
+    renderSidebarAlerts();
+    return appState.data.monthlyCollections;
+  } catch (error) {
+    if (DEBUG) console.warn("Realtime collection alert refresh failed:", error);
+    return appState.data.monthlyCollections;
+  }
+}
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  let pendingRealtimePaymentBookingId = 0;
+  let pendingRealtimeSalesOrderId = 0;
+  let pendingRealtimeCollectionRefresh = false;
+  const scheduleBackofficePaymentRealtimeRefresh =
+    globalThis.PartyShopRealtime?.createDebouncedTask(
+      async () => {
+        if (!appState.adminUser) return;
+        const openReceipt = activeAdminReceipt
+          ? { ...activeAdminReceipt }
+          : null;
+        const receiptIsOpen = Boolean(
+          openReceipt?.recordId &&
+          $("#managementModal")?.classList.contains("open")
+        );
+
+        if (appState.currentPage === "transactions" || receiptIsOpen) {
+          await loadTransactions();
+        } else if (pendingRealtimeCollectionRefresh) {
+          await loadRealtimeCollectionAlertState();
+        }
+
+        if (
+          receiptIsOpen &&
+          (
+            Number(openReceipt.bookingId || 0) === pendingRealtimePaymentBookingId ||
+            Number(openReceipt.salesOrderId || 0) === pendingRealtimeSalesOrderId
+          ) &&
+          $("#managementModal")?.classList.contains("open")
+        ) {
+          await openTransactionRecord(
+            openReceipt.recordId,
+            openReceipt.recordType
+          );
+        }
+
+        pendingRealtimePaymentBookingId = 0;
+        pendingRealtimeSalesOrderId = 0;
+        pendingRealtimeCollectionRefresh = false;
+      },
+      220
+    ) || (() => {});
+
+  document.addEventListener("partyshop:realtime", event => {
+    const type = String(event.detail?.type || "");
+    if (type === "payment.updated") {
+      pendingRealtimePaymentBookingId = Number(
+        event.detail?.payload?.bookingId || 0
+      );
+      pendingRealtimeCollectionRefresh = true;
+    } else if (type.startsWith("sales_order.")) {
+      pendingRealtimeSalesOrderId = Number(
+        event.detail?.payload?.salesOrderId || 0
+      );
+      if (type === "sales_order.payment_updated") {
+        pendingRealtimeCollectionRefresh = true;
+      }
+    } else {
+      return;
+    }
+    globalThis.BackofficeRealtimeInvalidation?.mark("transactions");
+    if (
+      appState.currentPage === "transactions" ||
+      $("#managementModal")?.classList.contains("open") ||
+      pendingRealtimeCollectionRefresh
+    ) {
+      scheduleBackofficePaymentRealtimeRefresh();
+    }
+  });
+
+  document.addEventListener("partyshop:realtime-resync", () => {
+    globalThis.BackofficeRealtimeInvalidation?.mark("transactions");
+    pendingRealtimePaymentBookingId = Number(activeAdminReceipt?.bookingId || 0);
+    pendingRealtimeSalesOrderId = Number(activeAdminReceipt?.salesOrderId || 0);
+    pendingRealtimeCollectionRefresh = true;
+    scheduleBackofficePaymentRealtimeRefresh();
+  });
+}
+
 const MONTH_SHORT_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_LONG_LABELS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const COLLECTION_CATEGORY_OPTIONS = ["Packages", "Rentals / Services", "Custom Packages", "Combined Checkouts", "Sales Orders"];
+const COLLECTION_CATEGORY_OPTIONS = [
+  "Packages",
+  "Custom Packages",
+  "Services",
+  "Rentals",
+  "Services + Rentals",
+  "Combined Checkouts",
+  "Shop Items"
+];
 
 function collectionAmount(record, keys = ["collected_amount", "paid_amount_display", "amount", "amount_paid"]) {
   for (const key of keys) {
@@ -126,104 +282,207 @@ function normalizeTransactionDateRangeInput(value) {
     .replace(/\s+–\s+/g, " - ");
 }
 
-function parseTransactionDateFilter(value) {
-  const raw = normalizeTransactionDateRangeInput(value);
-  const now = new Date();
-  if (!raw) {
-    const start = new Date(now.getFullYear(), 0, 1);
-    const end = endOfMonth(now.getFullYear(), now.getMonth());
-    end.setHours(23, 59, 59, 999);
+function buildTransactionDateMetadata(mode, preset, startKey, endKey) {
+  if (mode === "all") {
     return {
-      mode: "default",
-      start,
-      end,
-      label: "This Month's Collections",
-      subtitle: `Collected in ${MONTH_LONG_LABELS[now.getMonth()]} ${now.getFullYear()}`,
-      rangeLabel: `Jan-${MONTH_SHORT_LABELS[now.getMonth()]} ${now.getFullYear()}`,
-      titleYear: now.getFullYear(),
+      valid: true,
+      invalid: false,
+      mode: "all",
+      preset: "all",
+      start: null,
+      end: null,
+      startKey: "",
+      endKey: "",
+      label: "All-Time Collections",
+      subtitle: "Collected across all recorded dates",
+      rangeLabel: "All Dates",
+      titleYear: "All Dates"
     };
   }
 
-  const parts = raw
+  const [startYear, startMonth, startDay] = startKey.split("-").map(Number);
+  const [endYear, endMonth, endDay] = endKey.split("-").map(Number);
+  const start = isoKeyToLocalCalendarDate(startKey, false);
+  const end = isoKeyToLocalCalendarDate(endKey, true);
+  const sameYear = startYear === endYear;
+
+  if (mode === "year") {
+    const labelMap = {
+      this_year: "This Year's Collections",
+      last_year: "Last Year's Collections"
+    };
+    return {
+      valid: true,
+      invalid: false,
+      mode: "year",
+      preset,
+      start,
+      end,
+      startKey,
+      endKey,
+      label: labelMap[preset] || "Selected Year Collections",
+      subtitle: `Collected in ${startYear}`,
+      rangeLabel: `Jan-${MONTH_SHORT_LABELS[endMonth - 1]} ${startYear}`,
+      titleYear: startYear
+    };
+  }
+
+  if (mode === "month") {
+    const labelMap = {
+      this_month: "This Month's Collections",
+      last_month: "Last Month's Collections"
+    };
+    return {
+      valid: true,
+      invalid: false,
+      mode: "month",
+      preset,
+      start,
+      end,
+      startKey,
+      endKey,
+      label: labelMap[preset] || "Selected Month Collections",
+      subtitle: `Collected in ${MONTH_LONG_LABELS[startMonth - 1]} ${startYear}`,
+      rangeLabel: `${MONTH_LONG_LABELS[startMonth - 1]} ${startYear}`,
+      titleYear: startYear
+    };
+  }
+
+  if (mode === "date") {
+    const fullDate = formatDisplayDateFromIsoKey(startKey, { month: "long", day: "numeric", year: "numeric" });
+    return {
+      valid: true,
+      invalid: false,
+      mode: "date",
+      preset,
+      start,
+      end,
+      startKey,
+      endKey,
+      label: preset === "today" ? "Today's Collections" : "Selected Date Collections",
+      subtitle: `Collected on ${fullDate}`,
+      rangeLabel: fullDate,
+      titleYear: startYear
+    };
+  }
+
+  const lastDayOfEndMonth = new Date(Date.UTC(endYear, endMonth, 0)).getUTCDate();
+  const isFullMonths = startDay === 1 && endDay === lastDayOfEndMonth;
+  const subtitleStart = isFullMonths
+    ? `${MONTH_SHORT_LABELS[startMonth - 1]} ${startYear}`
+    : formatDisplayDateFromIsoKey(startKey, { month: "short", day: "numeric", year: "numeric" });
+  const subtitleEnd = isFullMonths
+    ? `${MONTH_SHORT_LABELS[endMonth - 1]} ${endYear}`
+    : formatDisplayDateFromIsoKey(endKey, { month: "short", day: "numeric", year: "numeric" });
+
+  let rangeLabel;
+  if (!isFullMonths && sameYear && startMonth === endMonth) {
+    rangeLabel = `${MONTH_SHORT_LABELS[startMonth - 1]} ${startDay}-${endDay}, ${startYear}`;
+  } else if (!isFullMonths) {
+    rangeLabel = `${formatDisplayDateFromIsoKey(startKey, { month: "short", day: "numeric" })} - ${formatDisplayDateFromIsoKey(endKey, { month: "short", day: "numeric", year: "numeric" })}`;
+  } else if (sameYear) {
+    rangeLabel = `${MONTH_SHORT_LABELS[startMonth - 1]}-${MONTH_SHORT_LABELS[endMonth - 1]} ${startYear}`;
+  } else {
+    rangeLabel = `${MONTH_SHORT_LABELS[startMonth - 1]} ${startYear}-${MONTH_SHORT_LABELS[endMonth - 1]} ${endYear}`;
+  }
+
+  return {
+    valid: true,
+    invalid: false,
+    mode: "range",
+    preset,
+    start,
+    end,
+    startKey,
+    endKey,
+    label: preset === "this_week" ? "This Week's Collections" : "Selected Period Collections",
+    subtitle: `Collected from ${subtitleStart} to ${subtitleEnd}`,
+    rangeLabel,
+    titleYear: sameYear ? startYear : `${startYear}-${endYear}`
+  };
+}
+
+function parseTransactionDateFilter(value, now = new Date()) {
+  const rawInput = normalizeTransactionDateRangeInput(value);
+  const todayKey = manilaTodayKey(now);
+  const [todayYear, todayMonth] = todayKey.split("-").map(Number);
+
+  if (!rawInput) {
+    const pad = (v) => String(v).padStart(2, "0");
+    const lastDay = new Date(Date.UTC(todayYear, todayMonth, 0)).getUTCDate();
+    const startKey = `${todayYear}-01-01`;
+    const endKey = `${todayYear}-${pad(todayMonth)}-${pad(lastDay)}`;
+    return {
+      valid: true,
+      invalid: false,
+      mode: "default",
+      preset: "",
+      start: isoKeyToLocalCalendarDate(startKey, false),
+      end: isoKeyToLocalCalendarDate(endKey, true),
+      startKey,
+      endKey,
+      label: "Year-to-Date Collections",
+      subtitle: `Collected from January through ${MONTH_LONG_LABELS[todayMonth - 1]} ${todayYear}`,
+      rangeLabel: `Jan-${MONTH_SHORT_LABELS[todayMonth - 1]} ${todayYear}`,
+      titleYear: todayYear
+    };
+  }
+
+  const presetResolved = resolveAdminDatePresetRange(rawInput, now);
+  if (presetResolved) {
+    return buildTransactionDateMetadata(
+      presetResolved.mode,
+      presetResolved.preset,
+      presetResolved.startKey,
+      presetResolved.endKey
+    );
+  }
+
+  const parts = rawInput
     .replace(/\s+to\s+/i, " - ")
     .replace(/\s+–\s+/g, " - ")
     .split(/\s+-\s+/)
     .map((part) => part.trim())
     .filter(Boolean);
+
+  if (!parts.length || parts.length > 2) {
+    return { valid: false, invalid: true, error: "Choose a valid date range." };
+  }
+
   const startRaw = parts[0];
   const endRaw = parts[1] || parts[0];
   const start = parseFlexibleDate(startRaw, false);
   const end = parseFlexibleDate(endRaw, true);
-  if (!start || !end) return parseTransactionDateFilter("");
-  start.setHours(0, 0, 0, 0);
-  end.setHours(23, 59, 59, 999);
+  if (!start || !end) {
+    return { valid: false, invalid: true, error: "Choose a valid date range." };
+  }
+
+  const startKey = dateKey(start);
+  const endKey = dateKey(end);
+  if (!startKey || !endKey || startKey > endKey) {
+    return { valid: false, invalid: true, error: "From Date cannot be later than To Date." };
+  }
 
   const isRange = parts.length > 1;
   const isYear = !isRange && /^\d{4}$/.test(startRaw);
   const isMonth = !isRange && /^\d{4}-\d{2}$/.test(startRaw);
   const isExactDate = !isRange && /^\d{4}-\d{2}-\d{2}$/.test(startRaw);
-  const sameYear = start.getFullYear() === end.getFullYear();
-  const monthRange = isRange && /^\d{4}-\d{2}$/.test(startRaw) && /^\d{4}-\d{2}$/.test(endRaw);
 
   if (isYear) {
-    const year = start.getFullYear();
-    const currentYearEnd = year === now.getFullYear() ? now.getMonth() : 11;
-    const cappedEnd = endOfMonth(year, currentYearEnd);
-    cappedEnd.setHours(23, 59, 59, 999);
-    return {
-      mode: "year",
-      start,
-      end: cappedEnd,
-      label: "Selected Year Collections",
-      subtitle: `Collected in ${year}`,
-      rangeLabel: `Jan-${MONTH_SHORT_LABELS[currentYearEnd]} ${year}`,
-      titleYear: year,
-    };
+    return buildTransactionDateMetadata("year", "", `${startRaw}-01-01`, `${startRaw}-12-31`);
   }
-
   if (isMonth) {
-    return {
-      mode: "month",
-      start,
-      end,
-      label: "Selected Month Collections",
-      subtitle: `Collected in ${MONTH_LONG_LABELS[start.getMonth()]} ${start.getFullYear()}`,
-      rangeLabel: `${MONTH_LONG_LABELS[start.getMonth()]} ${start.getFullYear()}`,
-      titleYear: start.getFullYear(),
-    };
+    return buildTransactionDateMetadata("month", "", startKey, endKey);
   }
-
-  if (isExactDate) {
-    const fullDate = start.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
-    return {
-      mode: "date",
-      start,
-      end,
-      label: "Selected Period Collections",
-      subtitle: `Collected on ${fullDate}`,
-      rangeLabel: fullDate,
-      titleYear: start.getFullYear(),
-    };
+  if (isExactDate || (isRange && startKey === endKey)) {
+    return buildTransactionDateMetadata("date", isRange ? "custom" : "", startKey, endKey);
   }
-
-  const subtitleStart = start.toLocaleDateString("en-PH", { month: "short", day: monthRange ? undefined : "numeric", year: "numeric" });
-  const subtitleEnd = end.toLocaleDateString("en-PH", { month: "short", day: monthRange ? undefined : "numeric", year: "numeric" });
-  return {
-    mode: "range",
-    start,
-    end,
-    label: "Selected Period Collections",
-    subtitle: `Collected from ${subtitleStart} to ${subtitleEnd}`,
-    rangeLabel: sameYear
-      ? `${MONTH_SHORT_LABELS[start.getMonth()]}-${MONTH_SHORT_LABELS[end.getMonth()]} ${start.getFullYear()}`
-      : `${MONTH_SHORT_LABELS[start.getMonth()]} ${start.getFullYear()}-${MONTH_SHORT_LABELS[end.getMonth()]} ${end.getFullYear()}`,
-    titleYear: sameYear ? start.getFullYear() : `${start.getFullYear()}-${end.getFullYear()}`,
-  };
+  return buildTransactionDateMetadata("range", isRange ? "custom" : "", startKey, endKey);
 }
 
 function transactionFilterState() {
   return {
-    date: parseTransactionDateFilter($("#txnDateFilter")?.value || ""),
+    date: resolveActiveTransactionDateState(),
     query: $("#txnSearch")?.value || "",
     type: $("#txnTypeFilter")?.value || "",
     source: $("#txnSourceFilter")?.value || "",
@@ -232,10 +491,17 @@ function transactionFilterState() {
   };
 }
 
-function transactionMatchesFilters(txn, filters) {
-  const txnDate = getTransactionDate(txn);
+function recordMatchesBusinessDateRange(value, dateFilter) {
+  if (!dateFilter || dateFilter.mode === "all") return true;
+  if (!dateFilter.startKey || !dateFilter.endKey) return true;
+  const recordKey = dateKey(value);
+  return Boolean(recordKey && recordKey >= dateFilter.startKey && recordKey <= dateFilter.endKey);
+}
 
-  if (!txnDate || txnDate < filters.date.start || txnDate > filters.date.end) return false;
+function transactionMatchesFilters(txn, filters) {
+  const txnDateValue = firstValue(txn, ["paid_at", "transaction_date", "created_at", "date"]);
+
+  if (!recordMatchesBusinessDateRange(txnDateValue, filters.date)) return false;
 
   const isCombined = Boolean(txn?.is_combined_checkout);
   const isSales = normalize(firstValue(txn, ["source_type", "source"], "")) === "sales_order" || Boolean(firstValue(txn, ["sales_order_id"], ""));
@@ -291,9 +557,9 @@ function transactionMatchesFilters(txn, filters) {
 }
 
 function salesOrderMatchesFilters(order, filters) {
-  const orderDate = toDate(firstValue(order, ["paid_at", "created_at", "date", "pickup_date"]));
+  const orderDateValue = firstValue(order, ["paid_at", "created_at", "date", "pickup_date"]);
 
-  if (!orderDate || orderDate < filters.date.start || orderDate > filters.date.end) return false;
+  if (!recordMatchesBusinessDateRange(orderDateValue, filters.date)) return false;
 
   const hasBalance = Number(firstValue(order, ["balance", "balance_after"], 0)) > 0 || ["partial", "unpaid"].includes(normalize(firstValue(order, ["payment_status", "status"], "")));
   if (filters.tab === "booking") return false;
@@ -332,25 +598,47 @@ function salesOrderMatchesFilters(order, filters) {
 }
 
 function buildMonthBuckets(filters) {
+  const dateFilter = filters?.date;
+  if (!dateFilter || dateFilter.mode === "all" || !dateFilter.startKey || !dateFilter.endKey) {
+    const [currentYear] = manilaTodayKey().split("-").map(Number);
+    return MONTH_SHORT_LABELS.map((label, monthIndex) => ({
+      year: currentYear,
+      month: monthIndex,
+      label,
+      total: 0
+    }));
+  }
+
+  if (dateFilter.mode === "date") {
+    const [year, month] = dateFilter.startKey.split("-").map(Number);
+    return [{
+      year,
+      month: month - 1,
+      label: formatDisplayDateFromIsoKey(dateFilter.startKey, { month: "short", day: "numeric" }),
+      total: 0
+    }];
+  }
+
+  const [startYear, startMonth] = dateFilter.startKey.split("-").map(Number);
+  const [endYear, endMonth] = dateFilter.endKey.split("-").map(Number);
   const buckets = [];
-  const cursor = new Date(filters.date.start.getFullYear(), filters.date.start.getMonth(), 1);
-  const end = new Date(filters.date.end.getFullYear(), filters.date.end.getMonth(), 1);
-  while (cursor <= end) {
+  let cursorYear = startYear;
+  let cursorMonth = startMonth;
+
+  while (cursorYear < endYear || (cursorYear === endYear && cursorMonth <= endMonth)) {
     buckets.push({
-      year: cursor.getFullYear(),
-      month: cursor.getMonth(),
-      label: filters.date.mode === "month" ? `${MONTH_SHORT_LABELS[cursor.getMonth()]} ${cursor.getFullYear()}` : MONTH_SHORT_LABELS[cursor.getMonth()],
+      year: cursorYear,
+      month: cursorMonth - 1,
+      label: dateFilter.mode === "month"
+        ? `${MONTH_SHORT_LABELS[cursorMonth - 1]} ${cursorYear}`
+        : MONTH_SHORT_LABELS[cursorMonth - 1],
       total: 0,
     });
-    cursor.setMonth(cursor.getMonth() + 1);
-  }
-  if (filters.date.mode === "date") {
-    return [{
-      year: filters.date.start.getFullYear(),
-      month: filters.date.start.getMonth(),
-      label: filters.date.start.toLocaleDateString("en-PH", { month: "short", day: "numeric" }),
-      total: 0,
-    }];
+    cursorMonth += 1;
+    if (cursorMonth > 12) {
+      cursorMonth = 1;
+      cursorYear += 1;
+    }
   }
   return buckets;
 }
@@ -370,9 +658,9 @@ function backendTransactionSummary() {
   const kpis = summary.kpis || {};
   const categoryDistribution = asArray(summary.category_distribution);
 
-  // IMPORTANT:
-  // All KPI cards must use the same selected period as the
-  // monthly chart and Source / Category donut.
+
+
+
   const selectedPeriodCollections = Number(
     kpis.selected_period_collections || 0
   );
@@ -398,12 +686,14 @@ function backendTransactionSummary() {
 
   const bookingPackageCollections =
     categoryTotal("Packages") +
-    categoryTotal("Rentals / Services") +
     categoryTotal("Custom Packages") +
+    categoryTotal("Services") +
+    categoryTotal("Rentals") +
+    categoryTotal("Services + Rentals") +
     categoryTotal("Combined Checkouts");
 
   const salesOrderCollections =
-    categoryTotal("Sales Orders");
+    categoryTotal("Shop Items");
 
   return {
     titleYear:
@@ -436,7 +726,7 @@ function backendTransactionSummary() {
 
     total: selectedPeriodCollections,
 
-    // Used by Total Collections card.
+
     kpiTotal: selectedPeriodCollections,
 
     bookingPackageCollections,
@@ -548,7 +838,7 @@ function renderTransactions() {
     filters.status ||
     filters.query ||
     filters.tab !== "all" ||
-    $("#txnDateFilter")?.value
+    (filters.date?.mode && filters.date.mode !== "all")
   );
 
 setText(
@@ -563,7 +853,7 @@ setText(
 
 setText(
   "txnCollectionsLabel",
-  "Booking / Package"
+  "Booking-side Collections"
 );
 
 setText(
@@ -583,7 +873,7 @@ setText(
 
 setText(
   "txnPartialSub",
-  "Standalone sales orders"
+  "Standalone Shop Item collections"
 );
 
 setText(
@@ -606,18 +896,25 @@ setText(
   "Remaining balances"
 );
 
-  requestAnimationFrame(() => {
-    fitTransactionKpiValues();
-  });
+  const refundsCard = $("#refundRequestsCard");
+  const isRefundsTab = activeTab === "refunds";
 
   if (receiptsCard) {
     receiptsCard.hidden = false;
     receiptsCard.classList.toggle("is-secondary", activeTab === "sales");
+    const receiptsFilters = receiptsCard.querySelector(".filters-grid");
+    const receiptsTable = receiptsCard.querySelector(".table-wrap");
+    if (receiptsFilters) receiptsFilters.hidden = isRefundsTab;
+    if (receiptsTable) receiptsTable.hidden = isRefundsTab;
   }
 
   if (salesCard) {
-    salesCard.hidden = activeTab === "booking";
+    salesCard.hidden = activeTab === "booking" || isRefundsTab;
     salesCard.classList.toggle("is-secondary", activeTab === "all" || activeTab === "balances");
+  }
+
+  if (refundsCard) {
+    refundsCard.classList.toggle("is-highlighted-section", isRefundsTab);
   }
 
   if (salesNote) {
@@ -640,7 +937,7 @@ setText(
             : esc(firstValue(t, ["reference_code", "booking_code", "order_code", "sales_order_code"], "—"));
 
           return `<tr>
-            <td class="code">${referenceLabel}${combined ? `<small class="record-relationship">${formatCount(t.internal_allocation_count)} trusted allocations</small>` : ""}</td>
+            <td class="code">${referenceLabel}${combined ? `<small class="record-relationship">${formatCount(t.internal_allocation_count)} payment allocations</small>` : ""}</td>
             <td>${esc(firstValue(t, ["customer_name", "customer"], "—"))}</td>
             <td>${formatPeso(collectionAmount(t))}</td>
             <td>${formatPeso(firstValue(t, ["balance_after", "balance"], 0))}</td>
@@ -759,12 +1056,12 @@ function receiptDetailGrid(rows) {
 function adminReceiptDocumentHtml({ title, reference, statusHtml = "", content, navigation = "" }) {
   return `<article class="receipt-record-detail admin-receipt-document">
     <header class="admin-receipt-paper-header">
-      <div><span class="admin-receipt-brand">Yus Party Shop</span><h2>${esc(title)}</h2><p>Official back-office payment record</p></div>
+      <div><div class="admin-receipt-brand-lockup"><img class="admin-receipt-logo" src="/images/yus-logo.png" alt="YUS Party Favors" width="500" height="500"><span class="admin-receipt-brand">YUS Party Favors</span></div><h2>${esc(title)}</h2><p>Official back-office payment record</p></div>
       <div class="admin-receipt-reference"><small>Reference</small><strong>${esc(reference || "Receipt")}</strong>${statusHtml}</div>
     </header>
     ${content}
     ${navigation}
-    <footer class="admin-receipt-paper-footer"><strong>Yus Party Shop</strong><span>Keep this receipt for your records.</span></footer>
+    <footer class="admin-receipt-paper-footer"><strong>YUS Party Favors</strong><span>Keep this receipt for your records.</span></footer>
   </article>`;
 }
 
@@ -793,8 +1090,8 @@ function transactionDetailHtml(record, type = "transaction", items = []) {
         ["Payment Method", firstValue(record, ["payment_method", "method"], "Not recorded")],
         ["Payment Status", "", badge(firstValue(record, ["payment_status"], "—"))],
         ["Order Status", "", badge(firstValue(record, ["status"], "—"))],
-        ["Created", firstValue(record, ["created_at"], "Not recorded")],
-        ["Paid", firstValue(record, ["paid_at"], "Not recorded")],
+        ["Created",formatDateTime(firstValue(record,["created_at"],""),"Not recorded")],
+        ["Paid",formatDateTime(firstValue(record,["paid_at"],""),"Not recorded")],
         ["Notes", firstValue(record, ["notes"], "None")],
       ]
     : [
@@ -806,7 +1103,7 @@ function transactionDetailHtml(record, type = "transaction", items = []) {
         ["Balance After", formatPeso(firstValue(record, ["balance_after", "balance"], 0))],
         ["Payment Method", firstValue(record, ["payment_method", "method"], "Not recorded")],
         ["Source / Category", firstValue(record, ["source_category", "source_label", "category_label"], "—")],
-        ["Paid", firstValue(record, ["paid_at", "transaction_date", "created_at"], "Not recorded")],
+        ["Paid",formatDateTime(firstValue(record,["paid_at","transaction_date","created_at"],""),"Not recorded")],
         ["Status", "", badge(firstValue(record, ["status", "payment_status"], "—"))],
       ];
   return `<div class="receipt-record-detail">${receiptDetailGrid(rows)}${type === "sales-order" ? `<section class="receipt-detail-section"><h4>Items</h4>${salesOrderItemsHtml(items)}</section>` : ""}</div>`;
@@ -829,10 +1126,11 @@ function bookingReceiptDetailHtml(payload, transaction = {}) {
     ["Payment Method", paymentMethod],
     ["Amount Collected", formatPeso(receiptAmount)],
     ["Booking Cumulative Paid", formatPeso(paid)],
+    ["Confirmed Refunds (Separate Adjustments)", formatPeso(Number(booking.refund_summary?.total || 0))],
     ["Balance After", formatPeso(balance)],
     ["Payment Status", "", badge(paymentStatus)],
     ["Booking Status", "", badge(booking.status || "—")],
-    ["Payment Date", firstValue(transaction, ["paid_at", "transaction_date", "created_at"], booking.paid_at || "Not recorded")]
+    ["Payment Date",formatDateTime(firstValue(transaction,["paid_at","transaction_date","created_at"],booking.paid_at || ""),"Not recorded")]
   ];
   return adminReceiptDocumentHtml({
     title: "Booking Payment Receipt",
@@ -861,7 +1159,7 @@ function combinedPaymentDetailHtml(record, { navigation = true } = {}) {
     ["Payment Status", "", badge(paymentStatus)],
     ["Transaction Status", "", badge(firstValue(record, ["status", "transaction_payment_status", "payment_status"], "—"))],
     ["Receipt Codes", record.receipt_codes || record.receipt_no || "Not recorded"],
-    ["Paid Date", firstValue(record, ["paid_at", "transaction_date"], "Not recorded")]
+    ["Paid Date",formatDateTime(firstValue(record,["paid_at","transaction_date"],""),"Not recorded")]
   ];
   const actions = navigation
     ? `<div class="payment-record-actions"><button type="button" class="btn-secondary" data-open-payment-booking="${esc(record.booking_id)}"><span class="material-symbols-rounded">event_note</span>View Booking</button><button type="button" class="btn-secondary" data-open-payment-sales-order="${esc(record.sales_order_id)}"><span class="material-symbols-rounded">storefront</span>View Shop Order</button></div>`
@@ -895,11 +1193,12 @@ function salesOrderReceiptHtml(order = {}, items = []) {
     ["Delivery Address", fulfillment.address],
     ["Total", formatPeso(total)],
     ["Amount Paid", formatPeso(amountPaid)],
+    ["Confirmed Refunds (Separate Adjustments)", formatPeso(Number(order.refund_summary?.total || 0))],
     ["Balance", formatPeso(balance)],
     ["Payment Method", firstValue(order, ["payment_method", "method"], "Not recorded")],
     ["Payment Status", "", badge(firstValue(order, ["payment_status"], "—"))],
     ["Order Status", "", badge(firstValue(order, ["status"], "—"))],
-    ["Date", firstValue(order, ["paid_at", "created_at"], "Not recorded")]
+    ["Date",formatDateTime(firstValue(order,["paid_at","created_at"],""),"Not recorded")]
   ];
   return adminReceiptDocumentHtml({
     title: "Sales Order Receipt",
@@ -921,7 +1220,7 @@ function genericPaymentReceiptHtml(record = {}) {
     ["Amount Collected", formatPeso(collectionAmount(record))],
     ["Balance After", formatPeso(firstValue(record, ["balance_after", "balance"], 0))],
     ["Payment Status", "", badge(paymentStatus)],
-    ["Payment Date", firstValue(record, ["paid_at", "transaction_date", "created_at"], "Not recorded")]
+    ["Payment Date", formatDateTime(firstValue(record, ["paid_at", "transaction_date", "created_at"],""), "Not recorded")]
   ];
   return adminReceiptDocumentHtml({
     title: "Payment Receipt",
@@ -997,7 +1296,14 @@ async function openTransactionRecord(id, type = "transaction") {
   if (!record) return showToast("Record not found.", "error");
   try {
     const detail = await loadTransactionDetail(record, type);
-    activeAdminReceipt = buildAdminReceiptPresentation(detail, record);
+    activeAdminReceipt = {
+      ...buildAdminReceiptPresentation(detail, record),
+      recordId: id,
+      recordType: type,
+      bookingId: Number(firstValue(record, ["booking_id"], 0)) || null,
+      salesOrderId: Number(firstValue(record, ["sales_order_id", "order_id"], 0)) ||
+        (type === "sales-order" ? Number(firstValue(record, ["id"], 0)) : null)
+    };
     openManagementModal(activeAdminReceipt.title, activeAdminReceipt.reference, activeAdminReceipt.bodyHtml);
     const modal = $("#managementModal");
     const headerActions = $("#managementModalHeaderActions");
@@ -1045,39 +1351,6 @@ function printActiveAdminReceipt() {
   writeReceiptPrintWindow(win, activeAdminReceipt);
 }
 
-function fitTransactionKpiValue(elementId) {
-  const element = document.getElementById(elementId);
-
-  if (!element) {
-    return;
-  }
-
-  const maximumFontSize = 30;
-  const minimumFontSize = 17;
-
-  element.style.fontSize = `${maximumFontSize}px`;
-
-  let currentFontSize = maximumFontSize;
-
-  while (
-    element.scrollWidth > element.clientWidth &&
-    currentFontSize > minimumFontSize
-  ) {
-    currentFontSize -= 1;
-    element.style.fontSize = `${currentFontSize}px`;
-  }
-}
-
-function fitTransactionKpiValues() {
-  [
-    "txnTotal",
-    "txnMonthly",
-    "txnPartial",
-    "txnFull",
-    "txnBalances"
-  ].forEach(fitTransactionKpiValue);
-}
-
 function setupBackendActionButtons() {
   document.addEventListener("click", async (event) => {
     const target = event.target.closest("[data-view-receipt], [data-view-sales-order], [data-print-active-receipt], [data-open-payment-booking], [data-open-payment-sales-order]");
@@ -1100,9 +1373,3 @@ function setupBackendActionButtons() {
     if (target.dataset.viewSalesOrder) return openTransactionRecord(target.dataset.viewSalesOrder, "sales-order");
   });
 }
-
-window.addEventListener("resize", () => {
-  requestAnimationFrame(() => {
-    fitTransactionKpiValues();
-  });
-});

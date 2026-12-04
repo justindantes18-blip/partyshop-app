@@ -1,4 +1,4 @@
-// -- CUSTOMER NAV ---------------------------------------------
+
 const CUSTOMER_NAVIGATION = Object.freeze({
   dashboard: { buttonId: 'cnav-dashboard', title: 'Dashboard' },
   packages: { buttonId: 'cnav-packages', title: 'Packages' },
@@ -6,6 +6,7 @@ const CUSTOMER_NAVIGATION = Object.freeze({
   rentals: { buttonId: 'cnav-rentals', title: 'Rentals' },
   products: { buttonId: 'cnav-products', title: 'Shop Items' },
   bookings: { buttonId: 'cnav-bookings', title: 'My Bookings' },
+  media: { buttonId: 'cnav-media', title: 'My Photos & Videos' },
   orders: { buttonId: 'cnav-orders', title: 'My Orders' },
   requests: { buttonId: 'cnav-requests', title: 'My Custom Requests' },
   budget: { buttonId: 'cnav-budget', title: 'AI Helper' },
@@ -34,8 +35,15 @@ function syncCustomerNavigationState(page) {
   if (topbarTitle) topbarTitle.textContent = navigation?.title || 'Customer Portal';
 }
 
-function custNav(page){
+function custNav(page, { syncLocation = true } = {}){
+  if (typeof closeCustomerMediaLightbox === "function") {
+    closeCustomerMediaLightbox({ returnFocus: false });
+  }
+  if (syncLocation && typeof syncCustomerMediaLocation === "function") {
+    syncCustomerMediaLocation(page);
+  }
   if (page !== "dashboard") invalidateCustomerDashboardLoads();
+  globalThis.CustomerRealtimeInvalidation?.setCurrentPage(page);
   syncCustomerNavigationState(page);
 
   const main = document.getElementById('customer-content');
@@ -49,6 +57,7 @@ function custNav(page){
   packages: custPackages,
   budget: custBudget,
   bookings: custBookings,
+  media: custMedia,
   orders: custOrders,
   requests: custRequests,
   profile: custProfile,
@@ -71,10 +80,15 @@ function custNav(page){
 
   if (page === 'dashboard') {
     setTimeout(loadCustomerDashboard, 0);
+    setTimeout(() => globalThis.CustomerDashboardTour?.onDashboardRendered(), 0);
   }
 
   if (page === 'bookings') {
     setTimeout(loadCustomerBookingsPage, 0);
+  }
+
+  if (page === 'media') {
+    setTimeout(loadCustomerMediaPage, 0);
   }
 
   if (page === "orders") {

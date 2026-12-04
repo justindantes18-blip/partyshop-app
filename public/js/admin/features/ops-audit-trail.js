@@ -1,7 +1,12 @@
-// Shared operational activity-log loading, filtering, and rendering.
+
 
 async function loadActivityLogs() {
-  const data = await fetchFirstAvailable([API.logs], []);
+  const scope = isSystemAdministrator()
+    ? ($("#activityScopeFilter")?.value || "all")
+    : "operational";
+  const data = await fetchFirstAvailable([
+    `${API.logs}?scope=${encodeURIComponent(scope)}`
+  ], []);
   appState.data.logs = asArray(data?.logs || data);
   renderActivityLogs();
   return appState.data.logs;

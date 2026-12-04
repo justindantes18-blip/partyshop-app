@@ -1,10 +1,200 @@
-// -- CHATBOT ---------------------------------------------------
+
 
 let chatOpen = false;
 let chatInitialized = false;
 let chatBusy = false;
 let customerChatResetPromise = null;
 
+const CUSTOMER_CHAT_RECORDING_MAX_MS =
+  60 * 1000;
+const CUSTOMER_CHAT_RECORDING_MAX_BYTES =
+  10 * 1024 * 1024;
+
+let customerChatVoiceState = "idle";
+let customerChatVoiceController = null;
+
+function formatCustomerChatRecordingTime(
+  elapsedMs = 0
+) {
+  const totalSeconds = Math.min(
+    60,
+    Math.max(
+      0,
+      Math.floor(elapsedMs / 1000)
+    )
+  );
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function setCustomerChatVoiceUi(
+  state = "idle",
+  message = ""
+) {
+  customerChatVoiceState = state;
+
+  const button =
+    document.getElementById(
+      "chat-microphone"
+    );
+
+  const icon =
+    button?.querySelector(
+      ".material-symbols-rounded"
+    );
+
+  const status =
+    document.getElementById(
+      "chat-recording-status"
+    );
+
+  const recording =
+    state === "recording";
+  const transcribing =
+    state === "transcribing";
+  const requesting =
+    state === "requesting";
+
+  if (button) {
+    button.classList.toggle(
+      "is-recording",
+      recording
+    );
+
+    button.setAttribute(
+      "aria-pressed",
+      String(recording)
+    );
+
+    button.setAttribute(
+      "aria-label",
+      recording
+        ? "Stop recording"
+        : transcribing
+          ? "Transcribing recording"
+          : "Record a message to transcribe"
+    );
+
+    button.disabled =
+      requesting ||
+      transcribing ||
+      (chatBusy && !recording);
+  }
+
+  if (icon) {
+    icon.textContent =
+      recording
+        ? "stop"
+        : transcribing || requesting
+          ? "progress_activity"
+          : "mic";
+  }
+
+  if (status) {
+    status.className =
+      `chat-recording-status is-${state}`;
+
+    status.textContent =
+      String(message || "");
+
+    status.hidden =
+      !status.textContent;
+  }
+}
+
+function customerChatVoiceLibrary() {
+  return globalThis.PartyShopVoiceTranscription || null;
+}
+
+function cancelCustomerChatRecording() {
+  if (customerChatVoiceController) {
+    customerChatVoiceController.cancel();
+  } else {
+    setCustomerChatVoiceUi("idle");
+  }
+}
+
+function releaseCustomerChatMicrophone() {
+  cancelCustomerChatRecording();
+}
+
+function customerChatRecorderMimeType() {
+  return customerChatVoiceLibrary()?.supportedMimeType() || "";
+}
+
+function customerChatAudioFilename(mimeType = "") {
+  return customerChatVoiceLibrary()?.recordingFilename(mimeType) || "voice-input.webm";
+}
+
+function customerChatMicrophoneErrorMessage(error) {
+  return customerChatVoiceLibrary()?.microphoneErrorMessage(error) ||
+    "The microphone could not start. Please try again.";
+}
+
+function insertCustomerChatTranscript(transcript) {
+  const input = document.getElementById("chat-input");
+  if (!input) return;
+
+  input.value = String(transcript || "").trim();
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.focus();
+}
+
+function getCustomerChatVoiceController() {
+  if (customerChatVoiceController) return customerChatVoiceController;
+
+  const voice = customerChatVoiceLibrary();
+  if (!voice?.createController) return null;
+
+  customerChatVoiceController = voice.createController({
+    endpoint: "/api/ai/chatbot/transcribe",
+    maxDurationMs: CUSTOMER_CHAT_RECORDING_MAX_MS,
+    maxBytes: CUSTOMER_CHAT_RECORDING_MAX_BYTES,
+    onStateChange: ({ state, message }) => setCustomerChatVoiceUi(state, message),
+    onTranscript: insertCustomerChatTranscript
+  });
+
+  return customerChatVoiceController;
+}
+
+function transcribeCustomerChatRecording(blob) {
+  const controller = getCustomerChatVoiceController();
+  if (!controller) {
+    setCustomerChatVoiceUi("error", "Voice input is not supported in this browser.");
+    return Promise.resolve();
+  }
+  return controller.transcribe(blob);
+}
+
+function stopCustomerChatRecording() {
+  getCustomerChatVoiceController()?.stop();
+}
+
+function startCustomerChatRecording() {
+  if (chatBusy) return Promise.resolve(false);
+
+  const controller = getCustomerChatVoiceController();
+  if (!controller) {
+    setCustomerChatVoiceUi("error", "Voice input is not supported in this browser.");
+    return Promise.resolve(false);
+  }
+
+  return controller.start();
+}
+
+function toggleCustomerChatRecording() {
+  if (chatBusy && customerChatVoiceState !== "recording") return;
+
+  const controller = getCustomerChatVoiceController();
+  if (!controller) {
+    setCustomerChatVoiceUi("error", "Voice input is not supported in this browser.");
+    return;
+  }
+
+  controller.toggle();
+}
 
 function showChatbotFab() {
   const fab = document.getElementById("chatbot-fab");
@@ -30,6 +220,7 @@ function hideChatbot() {
     panel.classList.remove("open");
     panel.setAttribute("aria-hidden", "true");
   }
+  cancelCustomerChatRecording();
   chatOpen = false;
 }
 
@@ -67,6 +258,8 @@ function clearChatbotMessages() {
   if (quick) quick.innerHTML = "";
   if (input) input.value = "";
 
+  cancelCustomerChatRecording();
+
   chatInitialized = false;
   chatBusy = false;
 }
@@ -87,6 +280,7 @@ function setChatbotOpen(shouldOpen, { clear = false } = {}) {
 
   if (chatOpen && !chatInitialized) initChat();
   if (chatOpen) requestAnimationFrame(() => document.getElementById("chat-input")?.focus());
+  if (!chatOpen) cancelCustomerChatRecording();
   if (!chatOpen && clear) clearChatbotMessages();
 }
 
@@ -168,7 +362,7 @@ function initChat() {
 
   appendCustomerChatText(
     "bot",
-    "Hi! I'm Yus Party Assistant. Ask me about booking steps, payments, Packages, Services, Rentals, Shop Items, or your account records."
+    "Hi! I'm Yus Party Assistant. I can explain booking, verified payments, receipts, AI planning tools, custom requests, cancellations, and refund procedures. I provide guidance only and cannot complete transactions or change records."
   );
 
   buildChatQuickButtons();
@@ -182,18 +376,20 @@ function buildChatQuickButtons() {
 
   const buttons = isCustomer
     ? [
-        "How to Book?",
-        "Payment Options",
-        "Browse Packages",
-        "Shop Items",
-        "My Bookings"
+        "How do I book a package?",
+        "Estimate my event budget",
+        "Build a custom package",
+        "Where is my payment status?",
+        "View my orders and receipts",
+        "How do I request a cancellation or refund?",
+        "Where are my custom requests?"
       ]
     : [
-        "How to Book?",
-        "Payment Options",
+        "How do I book a package?",
+        "Estimate my event budget",
         "Browse Packages",
-        "Shop Items",
-        "Check Available Date"
+        "What payment options are available?",
+        "How do cancellations and refunds work?"
       ];
 
   quick.innerHTML = buttons
@@ -205,10 +401,10 @@ function buildChatQuickButtons() {
 
 
 
-// ============================================================
-// CUSTOMER CHATBOT FRONTEND — PART 5A
-// Safe response rendering and API connection.
-// ============================================================
+
+
+
+
 
 function appendCustomerChatText(
   sender,
@@ -367,6 +563,11 @@ function appendCustomerChatCards(
         String(card.type);
     }
 
+    if (card.ref) {
+      article.dataset.ref =
+        String(card.ref);
+    }
+
     const heading =
       document.createElement(
         "div"
@@ -476,6 +677,36 @@ function appendCustomerChatCards(
       article.appendChild(meta);
     }
 
+    if (card.ref) {
+      const askButton =
+        document.createElement("button");
+
+      askButton.type = "button";
+      askButton.className =
+        "chat-result-ask";
+      askButton.textContent =
+        "Ask about this";
+
+      askButton.addEventListener(
+        "click",
+        () => {
+          const input =
+            document.getElementById(
+              "chat-input"
+            );
+
+          if (!input || chatBusy) {
+            return;
+          }
+
+          input.value = `Tell me more about ${String(card.title || "this option")}`;
+          sendChat(String(card.ref));
+        }
+      );
+
+      article.appendChild(askButton);
+    }
+
     container.appendChild(article);
   });
 
@@ -500,7 +731,9 @@ function openCustomerChatTarget(
   const customerOnlyTargets =
     new Set([
       "bookings",
-      "orders"
+      "orders",
+      "requests",
+      "media"
     ]);
 
   const isCustomer = Boolean(getLoggedInCustomer());
@@ -744,6 +977,11 @@ function setCustomerChatBusy(
       "#chatbot-panel .chat-send"
     );
 
+  const voiceButton =
+    document.getElementById(
+      "chat-microphone"
+    );
+
   if (input) {
     input.disabled =
       chatBusy;
@@ -767,9 +1005,20 @@ function setCustomerChatBusy(
         : "false"
     );
   }
+
+  if (voiceButton) {
+    voiceButton.disabled =
+      customerChatVoiceState ===
+        "requesting" ||
+      customerChatVoiceState ===
+        "transcribing" ||
+      (chatBusy &&
+        customerChatVoiceState !==
+          "recording");
+  }
 }
 
-async function sendChat() {
+async function sendChat(selectedRef = "") {
   const input =
     document.getElementById(
       "chat-input"
@@ -796,10 +1045,7 @@ async function sendChat() {
   try {
     setCustomerChatBusy(true);
 
-    /*
-     * Wait for a pending chatbot reset before
-     * sending a new message after reopening.
-     */
+
     if (customerChatResetPromise) {
       await customerChatResetPromise;
     }
@@ -839,7 +1085,15 @@ async function sendChat() {
 
           body:
             JSON.stringify({
-              message
+              message,
+              ...(selectedRef
+                ? {
+                    selected_ref:
+                      String(selectedRef)
+                        .trim()
+                        .slice(0, 80)
+                  }
+                : {})
             })
         }
       );

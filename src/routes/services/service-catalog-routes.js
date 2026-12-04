@@ -26,9 +26,14 @@ const {
   DEBUG
 } = require("../../utils/shared/logger");
 
+const {
+  attachServiceSchedulingConfiguration
+} = require("../../services/services/service-scheduling-configuration");
+
 function createServiceCatalogRoutes({
   servicesSetup,
-  cateringSetup
+  cateringSetup,
+  schedulingSetup
 }) {
   const router = express.Router();
 
@@ -44,6 +49,9 @@ function createServiceCatalogRoutes({
       try {
         await servicesSetup.ready;
         await cateringSetup.ready;
+        if (hasBackOfficeAccess) {
+          await schedulingSetup.ready;
+        }
 
         if (servicesSetup.error) {
           throw servicesSetup.error;
@@ -51,6 +59,10 @@ function createServiceCatalogRoutes({
 
         if (cateringSetup.error) {
           throw cateringSetup.error;
+        }
+
+        if (hasBackOfficeAccess && schedulingSetup.error) {
+          throw schedulingSetup.error;
         }
       } catch (setupErr) {
         return res.status(503).json({
@@ -70,7 +82,9 @@ function createServiceCatalogRoutes({
         const services = await attachServiceChildren(servicesWithEvents);
 
         if (hasBackOfficeAccess) {
-          return res.json(services);
+          return res.json(
+            await attachServiceSchedulingConfiguration(services, dbQuery)
+          );
         }
 
         const requestedEventType = String(req.query.event_type || "").trim();

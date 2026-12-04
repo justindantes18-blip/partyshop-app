@@ -1,4 +1,4 @@
-// Read-only AI Workspace conversation and structured response renderer.
+
 
 const AI_WORKSPACE_NAVIGATION = Object.freeze({
   bookings: "bookings",
@@ -12,6 +12,10 @@ const AI_WORKSPACE_NAVIGATION = Object.freeze({
 });
 
 const AI_WORKSPACE_CHART_TYPES = new Set(["line", "bar", "pie", "doughnut"]);
+const AI_WORKSPACE_PROVENANCE_SOURCES = new Set([
+  "Bookings", "Transactions", "Sales Orders", "Rental Assets",
+  "Inventory", "Packages", "Services", "AI Business Insights"
+]);
 const AI_WORKSPACE_STARTERS = Object.freeze([
   "What bookings need attention?",
   "What inventory is low or unavailable?",
@@ -20,10 +24,15 @@ const AI_WORKSPACE_STARTERS = Object.freeze([
   "Show monthly revenue for this year.",
   "Compare package and Sales Order revenue this year.",
   "Which packages generated the most collected revenue this year?",
+  "Which services were booked most this year?",
   "Explain the latest AI Business Insights."
 ]);
 let aiWorkspacePending = false;
 let aiWorkspaceChartSequence = 0;
+const AI_WORKSPACE_VOICE_MAX_MS = 60 * 1000;
+const AI_WORKSPACE_VOICE_MAX_BYTES = 10 * 1024 * 1024;
+let aiWorkspaceVoiceState = "idle";
+let aiWorkspaceVoiceController = null;
 
 function workspaceElement(tag, className = "", text = "") {
   const element = document.createElement(tag);
@@ -39,18 +48,161 @@ function setAiWorkspaceError(message = "") {
   error.classList.toggle("is-hidden", !message);
 }
 
-function setAiWorkspaceLoading(isLoading) {
-  aiWorkspacePending = Boolean(isLoading);
+function aiWorkspaceVoiceIsBusy() {
+  return Boolean(aiWorkspaceVoiceController?.isBusy());
+}
+
+function syncAiWorkspaceComposerState() {
   const input = document.getElementById("aiWorkspaceInput");
   const send = document.getElementById("aiWorkspaceSend");
   const clear = document.getElementById("aiWorkspaceClear");
+  const microphone = document.getElementById("aiWorkspaceMicrophone");
+  const voiceBusy = aiWorkspaceVoiceIsBusy();
+
   if (input) input.disabled = aiWorkspacePending;
   if (send) {
-    send.disabled = aiWorkspacePending;
+    send.disabled = aiWorkspacePending || voiceBusy;
     const label = send.querySelector("span:last-child");
     if (label) label.textContent = aiWorkspacePending ? "Thinking..." : "Send";
   }
   if (clear) clear.disabled = aiWorkspacePending;
+  if (microphone) {
+    microphone.disabled = aiWorkspacePending ||
+      aiWorkspaceVoiceState === "requesting" ||
+      aiWorkspaceVoiceState === "transcribing";
+  }
+}
+
+function setAiWorkspaceLoading(isLoading) {
+  aiWorkspacePending = Boolean(isLoading);
+  syncAiWorkspaceComposerState();
+}
+
+function setAiWorkspaceVoiceUi({ state = "idle", message = "" } = {}) {
+  aiWorkspaceVoiceState = state;
+  const microphone = document.getElementById("aiWorkspaceMicrophone");
+  const icon = microphone?.querySelector(".material-symbols-rounded");
+  const status = document.getElementById("aiWorkspaceVoiceStatus");
+  const recording = state === "recording";
+  const transcribing = state === "transcribing";
+  const requesting = state === "requesting";
+
+  if (microphone) {
+    microphone.classList.toggle("is-recording", recording);
+    microphone.classList.toggle("is-transcribing", transcribing || requesting);
+    microphone.setAttribute("aria-pressed", String(recording));
+    microphone.setAttribute(
+      "aria-label",
+      recording
+        ? "Stop recording"
+        : transcribing
+          ? "Transcribing recording"
+          : "Record a question to transcribe"
+    );
+  }
+
+  if (icon) {
+    icon.textContent = recording
+      ? "stop"
+      : transcribing || requesting
+        ? "progress_activity"
+        : "mic";
+  }
+
+  if (status) {
+    status.className = `ai-workspace-voice-status is-${state}`;
+    status.textContent = state === "error" ? "" : String(message || "");
+    status.hidden = !status.textContent;
+  }
+
+  if (state === "error") {
+    setAiWorkspaceError(message);
+  }
+
+  syncAiWorkspaceComposerState();
+}
+
+function insertAiWorkspaceTranscript(transcript) {
+  const input = document.getElementById("aiWorkspaceInput");
+  if (!input) return;
+
+  const text = String(transcript || "").trim();
+  const maximumLength = Number(input.maxLength) > 0 ? Number(input.maxLength) : 1000;
+  const wasTruncated = text.length > maximumLength;
+  input.value = text.slice(0, maximumLength);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+
+  if (wasTruncated) {
+    setAiWorkspaceError(
+      `The transcript exceeded ${maximumLength.toLocaleString()} characters. The first ${maximumLength.toLocaleString()} characters were inserted for review.`
+    );
+  } else {
+    setAiWorkspaceError("");
+  }
+
+  input.focus();
+}
+
+async function requestAiWorkspaceTranscription({ endpoint, formData, signal }) {
+  try {
+    return await fetchJson(endpoint, {
+      method: "POST",
+      body: formData,
+      signal
+    });
+  } catch (error) {
+    const safeStatuses = new Set([400, 403, 413, 415, 422, 429, 503]);
+    const safeMessage = safeStatuses.has(Number(error?.status))
+      ? String(error?.message || "").trim()
+      : "";
+    const voiceError = new Error(
+      safeMessage || "Voice transcription is temporarily unavailable. Please try again."
+    );
+    voiceError.userSafe = true;
+    throw voiceError;
+  }
+}
+
+function getAiWorkspaceVoiceController() {
+  if (aiWorkspaceVoiceController) return aiWorkspaceVoiceController;
+
+  const voice = globalThis.PartyShopVoiceTranscription;
+  if (!voice?.createController) return null;
+
+  aiWorkspaceVoiceController = voice.createController({
+    endpoint: API.aiWorkspaceTranscribe,
+    maxDurationMs: AI_WORKSPACE_VOICE_MAX_MS,
+    maxBytes: AI_WORKSPACE_VOICE_MAX_BYTES,
+    request: requestAiWorkspaceTranscription,
+    onStateChange: setAiWorkspaceVoiceUi,
+    onTranscript: insertAiWorkspaceTranscript
+  });
+
+  return aiWorkspaceVoiceController;
+}
+
+function cancelAiWorkspaceVoiceInput() {
+  if (aiWorkspaceVoiceController) {
+    aiWorkspaceVoiceController.cancel();
+  } else {
+    setAiWorkspaceVoiceUi({ state: "idle" });
+  }
+}
+
+function toggleAiWorkspaceVoiceInput() {
+  if (aiWorkspacePending) return;
+
+  const controller = getAiWorkspaceVoiceController();
+  if (!controller) {
+    setAiWorkspaceVoiceUi({
+      state: "error",
+      message: "Voice input is not supported in this browser."
+    });
+    return;
+  }
+
+  if (!controller.isBusy()) setAiWorkspaceError("");
+  controller.toggle();
 }
 
 function renderAiWorkspaceCard(block, host) {
@@ -164,15 +316,24 @@ function renderAiWorkspaceChart(block, host) {
 function renderAiWorkspaceNavigation(block, host) {
   const page = AI_WORKSPACE_NAVIGATION[String(block.destination || "")];
   if (!page || page !== String(block.page || "")) return;
+  const bookingId = Number(block.evidence?.bookingId || 0);
+  const bookingCode = String(block.evidence?.bookingCode || "").toUpperCase();
+  const hasBookingReference = page === "bookings" && Number.isInteger(bookingId) && bookingId > 0 && /^BK-[A-Z0-9-]{1,36}$/.test(bookingCode);
   const button = workspaceElement("button", "btn-secondary small ai-workspace-nav", String(block.label || "Open management page").slice(0, 60));
   button.type = "button";
   button.prepend(workspaceElement("span", "material-symbols-rounded", "open_in_new"));
-  button.addEventListener("click", () => showPage(page));
+  button.addEventListener("click", () => {
+    if (hasBookingReference && typeof handleAiRiskNavigation === "function") {
+      handleAiRiskNavigation({ targetPage: "bookings", evidence: { bookingId, bookingCode } });
+      return;
+    }
+    showPage(page);
+  });
   host.append(button);
 }
 
 function renderAiWorkspaceBlocks(blocks, host) {
-  (Array.isArray(blocks) ? blocks : []).slice(0, 6).forEach(block => {
+  (Array.isArray(blocks) ? blocks : []).slice(0, 9).forEach(block => {
     if (!block || typeof block !== "object") return;
     if (block.type === "card") renderAiWorkspaceCard(block, host);
     if (block.type === "table") renderAiWorkspaceTable(block, host);
@@ -181,17 +342,93 @@ function renderAiWorkspaceBlocks(blocks, host) {
   });
 }
 
-function appendAiWorkspaceMessage(role, content, blocks = []) {
+function renderAiWorkspaceMetadata(metadata, host) {
+  if (!metadata || typeof metadata !== "object") return;
+  const sources = (Array.isArray(metadata.sources) ? metadata.sources : [])
+    .filter(source => AI_WORKSPACE_PROVENANCE_SOURCES.has(source))
+    .slice(0, 8);
+  if (!sources.length) return;
+  const sourceText = sources.length > 1
+    ? `${sources.slice(0, -1).join(", ")} and ${sources.at(-1)}`
+    : sources[0];
+  const freshness = String(metadata.freshness || "");
+  const asOf = formatDateTime(metadata.data_as_of, "");
+  const snapshotAsOf = formatDateTime(metadata.snapshot_data_as_of, "");
+  const label = freshness === "snapshot" ? "Saved insight" : "Verified data";
+  const timing = freshness === "snapshot"
+    ? (asOf ? `Generated ${asOf}` : "")
+    : (asOf ? `As of ${asOf}` : "");
+  const mixedSnapshot = freshness === "mixed" && snapshotAsOf
+    ? `Saved insight generated ${snapshotAsOf}`
+    : "";
+  const text = [label, `Based on ${sourceText}`, timing, mixedSnapshot].filter(Boolean).join(" · ");
+  host.append(workspaceElement("small", "ai-workspace-result-meta", text));
+}
+
+function renderAiWorkspaceAnswer(content, host) {
+  const wrapper = workspaceElement("div", "ai-workspace-answer");
+  const lines = String(content || "").slice(0, 4000).split(/\r?\n/);
+  let list = null;
+  let nestedList = null;
+  let parentItem = null;
+
+  const resetList = () => {
+    list = null;
+    nestedList = null;
+    parentItem = null;
+  };
+
+  lines.forEach(line => {
+    const bullet = line.match(/^(\s*)[-*]\s+(.+)$/);
+    if (bullet) {
+      const nested = bullet[1].length >= 2 && parentItem;
+      if (!list) {
+        list = workspaceElement("ul", "ai-workspace-answer-list");
+        wrapper.append(list);
+      }
+      if (nested) {
+        if (!nestedList) {
+          nestedList = workspaceElement("ul", "ai-workspace-answer-list is-nested");
+          parentItem.append(nestedList);
+        }
+        nestedList.append(workspaceElement("li", "", bullet[2]));
+        return;
+      }
+      parentItem = workspaceElement("li", "", bullet[2]);
+      list.append(parentItem);
+      nestedList = null;
+      return;
+    }
+
+    if (!line.trim()) {
+      resetList();
+      return;
+    }
+
+    resetList();
+    wrapper.append(workspaceElement("p", "", line));
+  });
+
+  host.append(wrapper);
+}
+
+function appendAiWorkspaceMessage(role, content, blocks = [], metadata = null, answerKind = "") {
   const conversation = document.getElementById("aiWorkspaceConversation");
   if (!conversation) return;
   document.getElementById("aiWorkspaceEmpty")?.remove();
   const message = workspaceElement("article", `ai-workspace-message is-${role}`);
   const badge = workspaceElement("span", "ai-workspace-message-icon material-symbols-rounded", role === "user" ? "person" : "smart_toy");
   const body = workspaceElement("div", "ai-workspace-message-body");
-  body.append(
-    workspaceElement("strong", "", role === "user" ? "You" : "AI Workspace"),
-    workspaceElement("p", "", String(content || "").slice(0, 4000))
-  );
+  body.append(workspaceElement("strong", "", role === "user" ? "You" : "AI Agent"));
+  if (role === "assistant" && answerKind === "ai_explanation") {
+    body.append(workspaceElement("small", "ai-workspace-answer-kind", "AI explanation"));
+  }
+  if (role === "assistant") {
+    renderAiWorkspaceAnswer(content, body);
+  } else {
+    body.append(workspaceElement("p", "", String(content || "").slice(0, 4000)));
+  }
+  if (role === "assistant") renderAiWorkspaceMetadata(metadata, body);
   renderAiWorkspaceBlocks(blocks, body);
   message.append(badge, body);
   conversation.append(message);
@@ -223,7 +460,7 @@ function renderAiWorkspace() {
 
 async function sendAiWorkspaceQuestion(question) {
   const message = String(question || "").trim().slice(0, 1000);
-  if (!message || aiWorkspacePending) return;
+  if (!message || aiWorkspacePending || aiWorkspaceVoiceIsBusy()) return;
   setAiWorkspaceError("");
   appendAiWorkspaceMessage("user", message);
   appState.data.workspaceMessages.push({ role: "user", content: message });
@@ -241,13 +478,15 @@ async function sendAiWorkspaceQuestion(question) {
       body: JSON.stringify({ message })
     });
     loading.remove();
-    const answer = String(response?.answer || "AI Workspace couldn't complete that request right now.").slice(0, 4000);
+    const answer = String(response?.answer || "AI Agent couldn't complete that request right now.").slice(0, 4000);
     const blocks = Array.isArray(response?.blocks) ? response.blocks : [];
-    appendAiWorkspaceMessage("assistant", answer, blocks);
-    appState.data.workspaceMessages.push({ role: "assistant", content: answer, blocks });
+    const metadata = response?.metadata && typeof response.metadata === "object" ? response.metadata : null;
+    const answerKind = response?.answer_kind === "ai_explanation" ? "ai_explanation" : "verified_notice";
+    appendAiWorkspaceMessage("assistant", answer, blocks, metadata, answerKind);
+    appState.data.workspaceMessages.push({ role: "assistant", content: answer, blocks, metadata, answerKind });
   } catch (error) {
     loading.remove();
-    setAiWorkspaceError(error.message || "AI Workspace couldn't complete that request right now.");
+    setAiWorkspaceError(error.message || "AI Agent couldn't complete that request right now.");
   } finally {
     setAiWorkspaceLoading(false);
     document.getElementById("aiWorkspaceInput")?.focus();
@@ -255,6 +494,7 @@ async function sendAiWorkspaceQuestion(question) {
 }
 
 async function clearAiWorkspace() {
+  cancelAiWorkspaceVoiceInput();
   if (aiWorkspacePending) return;
   setAiWorkspaceError("");
   try {
@@ -266,9 +506,9 @@ async function clearAiWorkspace() {
       conversation.replaceChildren();
       conversation.append(createAiWorkspaceEmptyState("Conversation cleared", "Ask another verified operational question when you're ready."));
     }
-    showToast("AI Workspace conversation cleared.", "success");
+    showToast("AI Agent conversation cleared.", "success");
   } catch (error) {
-    setAiWorkspaceError(error.message || "Unable to clear the Workspace conversation.");
+    setAiWorkspaceError(error.message || "Unable to clear the AI Agent conversation.");
   }
 }
 
@@ -284,8 +524,10 @@ function setupAiWorkspace() {
     }
   });
   document.getElementById("aiWorkspaceClear")?.addEventListener("click", clearAiWorkspace);
+  document.getElementById("aiWorkspaceMicrophone")?.addEventListener("click", toggleAiWorkspaceVoiceInput);
   document.getElementById("aiWorkspaceConversation")?.addEventListener("click", event => {
     const button = event.target.closest("[data-workspace-question]");
     if (button) sendAiWorkspaceQuestion(button.dataset.workspaceQuestion);
   });
+  window.addEventListener("pagehide", cancelAiWorkspaceVoiceInput);
 }

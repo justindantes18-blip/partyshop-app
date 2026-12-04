@@ -78,6 +78,12 @@ async function loadTrustedPackageComponents(
          ps.requires_coverage_type_selection,
          ps.requires_duration_selection,
          ps.requires_deliverable_selection,
+         ps.deliverables_required,
+         ps.dishes_required,
+         ps.dish_rule_mode,
+         ps.min_allowed_hours,
+         ps.max_allowed_hours,
+         ps.default_included_hours,
          s.service_name,
          s.category,
          s.status

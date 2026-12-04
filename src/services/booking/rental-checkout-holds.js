@@ -1,3 +1,4 @@
+const { verifiedPaymentFacts } = require("../checkout/provider-payment-facts");
 const {
   dbQuery,
   transactionQuery
@@ -24,14 +25,104 @@ const {
   releaseBookingEventDatesInTransaction
 } = require("./event-date-reservations");
 
+const {
+  releaseServiceTeamReservationsInTransaction
+} = require("./service-team-reservations");
+
+const {
+  PROVIDER_AMBIGUOUS_STATUS,
+  PROVIDER_MANUAL_REVIEW_STATUS,
+  recoverAmbiguousPayMongoCheckoutAttempt
+} = require("../checkout/paymongo-creation-recovery");
+
+const {
+  CHECKOUT_ATTEMPT_STATUS,
+  ACTIVE_CAPACITY_PROTECTION_STATUSES
+} = require("../checkout/checkout-attempt-status");
+
 const EXPIRED_RENTAL_CHECKOUT_MESSAGE =
   "Your checkout reservation expired. Please review availability and continue again.";
 
 const ACTIVE_ATTEMPT_STATUSES = [
-  "prepared",
-  "processing",
-  "awaiting_payment"
+  CHECKOUT_ATTEMPT_STATUS.PREPARED,
+  CHECKOUT_ATTEMPT_STATUS.PROCESSING,
+  CHECKOUT_ATTEMPT_STATUS.AWAITING_PAYMENT
 ];
+
+const STALE_CANDIDATE_STATUSES = ACTIVE_CAPACITY_PROTECTION_STATUSES
+  .filter(status => ![
+    CHECKOUT_ATTEMPT_STATUS.PAID,
+    CHECKOUT_ATTEMPT_STATUS.PROVIDER_MANUAL_REVIEW
+  ].includes(status));
+
+const STALE_CLEANUP_BATCH_SIZE = 50;
+
+let paidCheckoutReconcilers = null;
+
+function configurePaidCheckoutReconciliation({
+  finalizeBookingPayment,
+  finalizeCombinedCheckoutPayment
+} = {}) {
+  paidCheckoutReconcilers = {
+    finalizeBookingPayment:
+      typeof finalizeBookingPayment === "function" ? finalizeBookingPayment : null,
+    finalizeCombinedCheckoutPayment:
+      typeof finalizeCombinedCheckoutPayment === "function"
+        ? finalizeCombinedCheckoutPayment
+        : null
+  };
+}
+
+function paidCheckoutSessionFacts(session) {
+  const attributes = session?.attributes || {};
+  const payments = Array.isArray(attributes.payments) ? attributes.payments : [];
+  const payment = payments.find(item =>
+    String(item?.attributes?.status || "").toLowerCase() === "paid"
+  ) || payments[0] || null;
+  const paymentAttributes = payment?.attributes || {};
+  const amount = Number(paymentAttributes.amount || 0) / 100;
+  return {
+    checkoutSessionId: String(session?.id || "").trim() || null,
+    paymongoPaymentId: String(payment?.id || "").trim() || null,
+    paidAmount: Number.isFinite(amount) ? amount : 0,
+    ...verifiedPaymentFacts(payment),
+    metadata: paymentAttributes.metadata || attributes.metadata || {}
+  };
+}
+
+async function reconcilePaidCheckoutCandidate(candidate, session) {
+  const facts = paidCheckoutSessionFacts(session);
+  if (!facts.checkoutSessionId || !facts.paymongoPaymentId || facts.paidAmount <= 0) {
+    throw new Error("Paid PayMongo checkout evidence is incomplete for reconciliation.");
+  }
+
+  if (Number(candidate.checkout_group_id || 0) > 0) {
+    if (!paidCheckoutReconcilers?.finalizeCombinedCheckoutPayment) {
+      throw new Error("Combined checkout payment reconciliation is unavailable.");
+    }
+    return paidCheckoutReconcilers.finalizeCombinedCheckoutPayment({
+      checkoutGroupId: Number(candidate.checkout_group_id),
+      checkoutSessionId: facts.checkoutSessionId,
+      paymongoPaymentId: facts.paymongoPaymentId,
+      paidAmount: facts.paidAmount,
+      paymentMethod: facts.paymentMethod,
+      paidAt: facts.paidAt
+    });
+  }
+
+  if (!paidCheckoutReconcilers?.finalizeBookingPayment) {
+    throw new Error("Booking payment reconciliation is unavailable.");
+  }
+  return paidCheckoutReconcilers.finalizeBookingPayment({
+    bookingId: Number(candidate.booking_id),
+    checkoutSessionId: facts.checkoutSessionId,
+    paymongoPaymentId: facts.paymongoPaymentId,
+    paidAmount: facts.paidAmount,
+    paymentMethod: facts.paymentMethod,
+    paidAt: facts.paidAt,
+    paymentType: facts.metadata?.payment_type || "downpayment"
+  });
+}
 
 function checkoutSessionDisposition(session) {
   const attributes = session?.attributes || {};
@@ -49,7 +140,9 @@ function checkoutSessionDisposition(session) {
   if (hasPaidPayment || paymentIntentSucceeded) return "paid";
 
   const status = String(attributes.status || "").toLowerCase();
-  if (status === "expired") return "expired";
+  if (["expired", "cancelled", "canceled", "failed"].includes(status)) {
+    return "expired";
+  }
   if (status === "active") return "active";
   return "unknown";
 }
@@ -59,11 +152,16 @@ function createRentalCheckoutHoldService({
   withTransaction = withDbTransaction,
   queryInTransaction = transactionQuery,
   releaseEventDates = releaseBookingEventDatesInTransaction,
+  releaseServiceTeams = releaseServiceTeamReservationsInTransaction,
+  releaseProducts = (connection, attemptId) => require('../inventory/product-stock-holds')
+    .releaseAttemptProductHold(connection, attemptId, 'expired', 'Provider session confirmed unpayable or never created'),
   retrieveSession = retrievePayMongoCheckoutSession,
   expireSession = expirePayMongoCheckoutSession,
+  reconcilePaid = reconcilePaidCheckoutCandidate,
+  recoverAmbiguous = recoverAmbiguousPayMongoCheckoutAttempt,
   logError = logServerError,
-  logPaid = candidate => console.warn(
-    "Stale rental checkout hold has a completed PayMongo payment; preserving it for webhook finalization.",
+  logPaid = candidate => console.info(
+    "Stale checkout payment was reconciled from trusted PayMongo state.",
     {
       checkout_attempt_id: Number(candidate.attempt_id),
       booking_id: Number(candidate.booking_id)
@@ -123,7 +221,7 @@ function createRentalCheckoutHoldService({
 
     const ids = [...new Set((inventoryIds || []).map(Number).filter(id => id > 0))];
     if (ids.length) {
-      filters.push("bi.inventory_id IN (?)");
+      filters.push("EXISTS (SELECT 1 FROM booking_items filtered_bi WHERE filtered_bi.booking_id = b.id AND filtered_bi.inventory_id IN (?))");
       params.push(ids);
     }
     if (startDate && endDate) {
@@ -147,17 +245,24 @@ function createRentalCheckoutHoldService({
          ) AS paymongo_checkout_id
        FROM checkout_attempts ca
        INNER JOIN bookings b ON b.id = ca.booking_id
-       INNER JOIN booking_items bi ON bi.booking_id = b.id
-       INNER JOIN inventory i ON i.id = bi.inventory_id
        LEFT JOIN checkout_groups cg ON cg.id = ca.checkout_group_id
        WHERE LOWER(COALESCE(b.status, '')) = 'awaiting_payment'
          AND LOWER(COALESCE(ca.status, '')) IN (?)
          AND ca.updated_at <= DATE_SUB(NOW(), INTERVAL ${RENTAL_CHECKOUT_HOLD_MINUTES} MINUTE)
-         AND LOWER(COALESCE(i.item_type, '')) IN ('for_rent', 'event_addon')
          ${filters.length ? `AND ${filters.join(" AND ")}` : ""}
-       ORDER BY ca.updated_at ASC
-       LIMIT 50`,
-      [ACTIVE_ATTEMPT_STATUSES, ...params]
+       ORDER BY ca.updated_at ASC, ca.id ASC
+       LIMIT ${STALE_CLEANUP_BATCH_SIZE}`,
+      [STALE_CANDIDATE_STATUSES, ...params]
+    );
+  }
+
+  async function deferFailedAutomaticCandidate(candidate) {
+    return query(
+      `UPDATE checkout_attempts
+       SET updated_at = NOW()
+       WHERE id = ?
+         AND LOWER(COALESCE(status, '')) IN (?)`,
+      [Number(candidate.attempt_id), STALE_CANDIDATE_STATUSES]
     );
   }
 
@@ -203,7 +308,9 @@ function createRentalCheckoutHoldService({
          SET status = 'failed',
              paymongo_checkout_id = NULL,
              checkout_url = NULL,
-             response_json = NULL,
+             response_json = JSON_OBJECT(
+               'payment_acknowledgment', JSON_EXTRACT(CASE WHEN JSON_VALID(response_json) THEN response_json ELSE '{}' END, '$.payment_acknowledgment'),
+               'balance_payment_acknowledgment', JSON_EXTRACT(CASE WHEN JSON_VALID(response_json) THEN response_json ELSE '{}' END, '$.balance_payment_acknowledgment')),
              last_error = ?,
              updated_at = NOW()
          WHERE id = ?
@@ -242,6 +349,8 @@ function createRentalCheckoutHoldService({
       await releaseEventDates(connection, {
         bookingId: Number(candidate.booking_id)
       });
+      await releaseServiceTeams(connection, Number(candidate.booking_id));
+      await releaseProducts(connection, Number(candidate.attempt_id));
 
       return true;
     });
@@ -254,17 +363,38 @@ function createRentalCheckoutHoldService({
       released: 0,
       held: 0,
       paid: 0,
+      recovered: 0,
+      manualReview: 0,
       releasedAttemptIds: []
     };
 
     for (const candidate of candidates) {
       const sessionId = String(candidate.paymongo_checkout_id || "").trim();
       try {
+        const attemptStatus = String(candidate.attempt_status || "").toLowerCase();
+        if (attemptStatus === PROVIDER_MANUAL_REVIEW_STATUS) {
+          result.held += 1;
+          result.manualReview += 1;
+          continue;
+        }
+        if (attemptStatus === PROVIDER_AMBIGUOUS_STATUS) {
+          const recovery = await recoverAmbiguous(Number(candidate.attempt_id));
+          if (recovery?.outcome === "recovered") {
+            result.recovered += 1;
+          } else if (recovery?.outcome === "definitive_failure") {
+            result.released += 1;
+            result.releasedAttemptIds.push(Number(candidate.attempt_id));
+          } else {
+            result.held += 1;
+            if (recovery?.outcome === "manual_review") result.manualReview += 1;
+          }
+          continue;
+        }
         if (sessionId) {
           const providerResult = await confirmSessionNoLongerPayable(sessionId);
           if (providerResult.outcome === "paid") {
+            await reconcilePaid(candidate, providerResult.session);
             result.paid += 1;
-            result.held += 1;
             logPaid(candidate);
             continue;
           }
@@ -277,6 +407,13 @@ function createRentalCheckoutHoldService({
       } catch (error) {
         result.held += 1;
         logError("expire stale rental checkout hold", error);
+        try {
+          // Keep capacity fail-closed, but move a transiently failing automatic
+          // candidate behind other stale work so a bounded batch stays fair.
+          await deferFailedAutomaticCandidate(candidate);
+        } catch (deferError) {
+          logError("defer failed stale checkout cleanup candidate", deferError);
+        }
       }
     }
 
@@ -343,8 +480,13 @@ const {
 
 module.exports = {
   ACTIVE_ATTEMPT_STATUSES,
+  STALE_CANDIDATE_STATUSES,
+  STALE_CLEANUP_BATCH_SIZE,
   EXPIRED_RENTAL_CHECKOUT_MESSAGE,
   checkoutSessionDisposition,
+  paidCheckoutSessionFacts,
+  configurePaidCheckoutReconciliation,
+  reconcilePaidCheckoutCandidate,
   createRentalCheckoutHoldService,
   expireStaleRentalCheckoutHolds,
   consumeExpiredRentalCheckoutNotice

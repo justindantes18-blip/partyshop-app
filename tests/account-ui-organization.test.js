@@ -26,10 +26,10 @@ test("1. Customer account menu exposes only implemented account actions", () => 
   const menu = customerHtml.match(/<div class="profile-dropdown[\s\S]*?<\/div>\s*<\/div>\s*<\/div>\s*<\/header>/)?.[0] || "";
   assert.match(menu, /data-csp-arg-0="profile"[\s\S]*My Profile/);
   assert.match(menu, /data-csp-arg-0="account-settings"[\s\S]*Account Settings/);
-  assert.match(menu, /toggleCustomerAccountTheme[\s\S]*Appearance \/ Dark Mode/);
+  assert.match(menu, /<input[^>]*role="switch"[^>]*aria-label="Dark Mode"[^>]*data-csp-change="setCustomerDarkModeFromToggle"/);
   assert.match(menu, /confirmLogout[\s\S]*Log Out/);
   assert.doesNotMatch(menu, /Billing|Switch Account|data-csp-arg-0="settings"/);
-  assert.match(customerActions, /toggleCustomerAccountTheme:/);
+  assert.match(customerActions, /setCustomerDarkModeFromToggle:/);
 });
 
 test("2. Customer Profile and Account Settings have one separated renderer each", () => {
@@ -80,7 +80,7 @@ test("5. Back-office account menu and pages support all management roles without
   assert.match(adminHtml, /admin-profile-menu-summary/);
   assert.match(adminHtml, /data-page-target="account-profile"[\s\S]*My Profile/);
   assert.match(adminHtml, /data-page-target="account-settings"[\s\S]*Account Settings/);
-  assert.match(adminHtml, /id="adminAccountThemeToggle"[\s\S]*Appearance \/ Dark Mode/);
+  assert.match(adminHtml, /<input[^>]*id="adminAccountThemeToggle"[^>]*role="switch"[^>]*aria-label="Dark Mode"/);
   assert.match(adminHtml, /id="logoutBtn"[\s\S]*Logout/);
   assert.match(adminHtml, /id="page-account-profile"/);
   assert.match(adminHtml, /id="page-account-settings"/);
@@ -88,7 +88,7 @@ test("5. Back-office account menu and pages support all management roles without
   assert.doesNotMatch(adminHtml, /name="role"/);
 
   assert.match(adminSession, /phone:[\s\S]*address:[\s\S]*profile_image:/);
-  assert.match(adminAccount, /fetch\("\/api\/profile\/me"/);
+  assert.match(adminAccount, /apiFetch\("\/api\/profile\/me"/);
   assert.match(adminAccount, /fetchJson\("\/api\/change-password"/);
   assert.doesNotMatch(adminAccount, /customer_id|user_id\s*:|role\s*:/);
   assert.match(adminAccount, /appState\.adminUser/);
@@ -136,6 +136,8 @@ function createAdminAccountRuntime({ fetchImpl, fetchJsonImpl } = {}) {
       replaceChildren() { this.children = []; this.textContent = ""; },
       appendChild(child) { this.children.push(child); },
       setAttribute(name, value) { this[name] = String(value); },
+      getAttribute(name) { return this[name] ?? null; },
+      removeAttribute(name) { delete this[name]; },
       querySelector(selector) {
         if (selector === '.material-symbols-rounded') return this.icon || null;
         if (selector === 'button[type="submit"]') return this.submitButton || null;
@@ -182,6 +184,7 @@ function createAdminAccountRuntime({ fetchImpl, fetchJsonImpl } = {}) {
     resetAdminLoginForm() {},
     showAdminLoginScreen() {},
     fetch: fetchImpl || (async () => { throw new Error("Unexpected fetch"); }),
+    apiFetch: fetchImpl || (async () => { throw new Error("Unexpected apiFetch"); }),
     fetchJson: fetchJsonImpl || (async () => { throw new Error("Unexpected fetchJson"); })
   });
   vm.runInContext(adminAccount, context, { filename: "public/js/admin/features/ops-account.js" });

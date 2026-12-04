@@ -61,7 +61,8 @@ test("combined checkout remains represented by one master Booking while linked o
 
 test("print receipts are A4, branded, itemized, escaped, and CSP-safe", () => {
   assert.match(printCss, /@page \{ size: A4/);
-  assert.match(ledgerUi, /admin-receipt-brand">Yus Party Shop/);
+  assert.match(ledgerUi, /admin-receipt-brand">YUS Party Favors/);
+  assert.match(ledgerUi, /admin-receipt-logo" src="\/images\/yus-logo\.png"/);
   assert.match(ledgerUi, /function receiptDetailGrid[\s\S]*?esc\(value/);
   assert.match(ledgerUi, /salesOrderItemsHtml[\s\S]*?bookingReceiptItemsHtml/);
   assert.doesNotMatch(ledgerUi, /<script|<style|\son(?:click|load)\s*=/i);

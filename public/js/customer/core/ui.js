@@ -1,7 +1,7 @@
 let confirmCallback = null;
 let confirmActionPending = false;
 
-// -- CONFIRM MODAL -------------------------------------------
+
 function showConfirm(opts){
   if (confirmActionPending) return;
   const modal = document.getElementById('confirm-modal');
@@ -18,7 +18,10 @@ function showConfirm(opts){
   document.getElementById('confirm-title').textContent = opts.title || 'Confirm Action';
   document.getElementById('confirm-msg').textContent = opts.msg || 'Are you sure?';
 
-  confirmButton.textContent = opts.btnLabel || 'Confirm';
+  confirmButton.dataset.confirmLabel =
+  opts.btnLabel || "Confirm";
+
+  confirmButton.textContent = confirmButton.dataset.confirmLabel;
   confirmButton.className = 'btn ' + (opts.btnClass || 'btn-danger');
   confirmButton.disabled = false;
   cancelButton.disabled = false;
@@ -54,8 +57,16 @@ async function executeConfirmAction(){
     confirmActionPending = false;
     confirmButton.disabled = false;
     cancelButton.disabled = false;
-    confirmButton.textContent = 'Confirm';
-    if (errorBox) { errorBox.textContent = 'The action could not be completed. Please try again.'; errorBox.hidden = false; }
-    showToast('error', 'The action could not be completed.');
+    confirmButton.textContent =
+      confirmButton.dataset.confirmLabel ||
+      "Confirm";
+
+    if (errorBox) {
+      errorBox.textContent =
+        error?.message ||
+        "The action could not be completed. Please try again.";
+
+      errorBox.hidden = false;
+    }
   }
 }

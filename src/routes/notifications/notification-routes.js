@@ -10,6 +10,18 @@ const {
   requireAuth
 } = require("../../middleware/auth");
 
+const {
+  REALTIME_EVENTS
+} = require("../../services/realtime/realtime-events");
+
+const {
+  realtimeService
+} = require("../../services/realtime/realtime-service");
+
+const {
+  ADMINISTRATIVE_NOTIFICATION_TYPE
+} = require("../../services/notifications/notifications");
+
 function getNotificationScope(req) {
   const user = req.authUser;
 
@@ -23,19 +35,97 @@ function getNotificationScope(req) {
     BACKOFFICE_ROLES.has(role)
   ) {
     return {
-      userRole: "admin",
-      userId: null
+      kind: "backoffice",
+      role,
+      userId: Number(user.id)
     };
   }
 
   if (role === "customer") {
     return {
-      userRole: "customer",
+      kind: "customer",
+      role,
       userId: Number(user.id)
     };
   }
 
   return null;
+}
+
+function notificationVisibilityClause(
+  scope,
+  params,
+  { includeCustomRequests = false } = {}
+) {
+  if (scope?.kind === "customer") {
+    params.push("customer", scope.userId);
+
+    return (
+      "user_role = ? " +
+      "AND user_id = ?" +
+      (includeCustomRequests
+        ? ""
+        : " AND COALESCE(type, '') <> 'custom_request'")
+    );
+  }
+
+  if (scope?.kind !== "backoffice") {
+    return "1 = 0";
+  }
+
+  let clause =
+    "user_role IN ('admin', 'backoffice')";
+
+  if (scope.role !== "admin") {
+    clause +=
+      " AND COALESCE(type, '') <> ?";
+
+    params.push(
+      ADMINISTRATIVE_NOTIFICATION_TYPE
+    );
+  }
+
+  if (!includeCustomRequests) {
+    clause +=
+      " AND COALESCE(type, '') <> 'custom_request'";
+  }
+
+  return clause;
+}
+
+function publishNotificationUpdated(
+  scope,
+  notificationId = null,
+  notificationType = ""
+) {
+  if (!scope) return 0;
+  const payload = notificationId
+    ? { notificationId: Number(notificationId) }
+    : {};
+
+  if (scope.kind === "customer") {
+    return realtimeService.publishToCustomer(
+      scope.userId,
+      REALTIME_EVENTS.NOTIFICATION_UPDATED,
+      payload
+    );
+  }
+
+  if (
+    notificationType ===
+      ADMINISTRATIVE_NOTIFICATION_TYPE &&
+    scope.role === "admin"
+  ) {
+    return realtimeService.publishToAdmin(
+      REALTIME_EVENTS.NOTIFICATION_UPDATED,
+      payload
+    );
+  }
+
+  return realtimeService.publishToBackoffice(
+    REALTIME_EVENTS.NOTIFICATION_UPDATED,
+    payload
+  );
 }
 
 const notificationReadRoutes =
@@ -57,6 +147,7 @@ notificationReadRoutes.get(
         });
     }
 
+    const params = [];
     let sql = `
       SELECT
         id,
@@ -68,32 +159,18 @@ notificationReadRoutes.get(
         ref_id,
         is_read,
 
-        DATE_FORMAT(
-          created_at,
-          '%Y-%m-%d %H:%i:%s'
-        ) AS created_at
+       DATE_FORMAT(
+      created_at,
+      '%Y-%m-%dT%H:%i:%s.000Z'
+    ) AS created_at
 
       FROM notifications
 
-      WHERE user_role = ?
+      WHERE ${notificationVisibilityClause(
+        scope,
+        params
+      )}
     `;
-
-    const params = [
-      scope.userRole
-    ];
-
-    if (
-      scope.userRole ===
-      "customer"
-    ) {
-      sql += " AND user_id = ?";
-
-      params.push(
-        scope.userId
-      );
-    }
-
-    sql += " AND COALESCE(type, '') <> 'custom_request'";
 
     sql +=
       " ORDER BY id DESC LIMIT 20";
@@ -147,35 +224,41 @@ notificationReadRoutes.post(
         });
     }
 
-    let sql = `
-      UPDATE notifications
-
-      SET is_read = 1
-
-      WHERE id = ?
-        AND user_role = ?
-    `;
-
-    const params = [
-      notificationId,
-      scope.userRole
-    ];
-
-    if (
-      scope.userRole ===
-      "customer"
-    ) {
-      sql += " AND user_id = ?";
-
-      params.push(
-        scope.userId
+    const selectParams = [notificationId];
+    const visibility =
+      notificationVisibilityClause(
+        scope,
+        selectParams
       );
-    }
 
     db.query(
-      sql,
-      params,
-      (error, result) => {
+      `SELECT id, type
+       FROM notifications
+       WHERE id = ?
+         AND ${visibility}
+       LIMIT 1`,
+      selectParams,
+      (selectError, rows) => {
+        if (selectError) {
+          return res.status(500).json({
+            message:
+              "Unable to update notification."
+          });
+        }
+
+        if (!rows.length) {
+          return res.status(404).json({
+            message:
+              "Notification not found."
+          });
+        }
+
+        db.query(
+          `UPDATE notifications
+           SET is_read = 1
+           WHERE id = ?`,
+          [notificationId],
+          (error, result) => {
         if (error) {
           return res
             .status(500)
@@ -196,9 +279,19 @@ notificationReadRoutes.post(
             });
         }
 
+        publishNotificationUpdated(
+          scope,
+          notificationId,
+          String(rows[0].type || "")
+            .trim()
+            .toLowerCase()
+        );
+
         return res.json({
           success: true
         });
+          }
+        );
       }
     );
   }
@@ -220,30 +313,17 @@ notificationReadRoutes.post(
         });
     }
 
+    const params = [];
     let sql = `
       UPDATE notifications
 
       SET is_read = 1
 
-      WHERE user_role = ?
+      WHERE ${notificationVisibilityClause(
+        scope,
+        params
+      )}
     `;
-
-    const params = [
-      scope.userRole
-    ];
-
-    if (
-      scope.userRole ===
-      "customer"
-    ) {
-      sql += " AND user_id = ?";
-
-      params.push(
-        scope.userId
-      );
-    }
-
-    sql += " AND COALESCE(type, '') <> 'custom_request'";
 
     db.query(
       sql,
@@ -256,6 +336,10 @@ notificationReadRoutes.post(
               message:
                 "Unable to update notifications."
             });
+        }
+
+        if (Number(result.affectedRows || 0) > 0) {
+          publishNotificationUpdated(scope);
         }
 
         return res.json({
@@ -303,33 +387,39 @@ notificationDeleteRoutes.delete(
         });
     }
 
-    let sql = `
-      DELETE FROM notifications
-
-      WHERE id = ?
-        AND user_role = ?
-    `;
-
-    const params = [
-      notificationId,
-      scope.userRole
-    ];
-
-    if (
-      scope.userRole ===
-      "customer"
-    ) {
-      sql += " AND user_id = ?";
-
-      params.push(
-        scope.userId
+    const selectParams = [notificationId];
+    const visibility =
+      notificationVisibilityClause(
+        scope,
+        selectParams
       );
-    }
 
     db.query(
-      sql,
-      params,
-      (error, result) => {
+      `SELECT id, type
+       FROM notifications
+       WHERE id = ?
+         AND ${visibility}
+       LIMIT 1`,
+      selectParams,
+      (selectError, rows) => {
+        if (selectError) {
+          return res.status(500).json({
+            message:
+              "Unable to delete notification."
+          });
+        }
+
+        if (!rows.length) {
+          return res.status(404).json({
+            message:
+              "Notification not found."
+          });
+        }
+
+        db.query(
+          "DELETE FROM notifications WHERE id = ?",
+          [notificationId],
+          (error, result) => {
         if (error) {
           return res
             .status(500)
@@ -350,15 +440,28 @@ notificationDeleteRoutes.delete(
             });
         }
 
+        publishNotificationUpdated(
+          scope,
+          notificationId,
+          String(rows[0].type || "")
+            .trim()
+            .toLowerCase()
+        );
+
         return res.json({
           success: true
         });
+          }
+        );
       }
     );
   }
 );
 
 module.exports = {
+  getNotificationScope,
+  notificationVisibilityClause,
+  publishNotificationUpdated,
   notificationReadRoutes,
   notificationDeleteRoutes
 };

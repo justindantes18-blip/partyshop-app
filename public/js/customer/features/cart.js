@@ -11,7 +11,7 @@ async function addRentalFromCatalog(rentalId) {
   if (!item || !isCustomerVisibleRental(item)) return showToast("error", "This rental is currently unavailable.");
   if (requestGuestCatalogueLogin({ section: "rentals", itemId: rentalId, action: "add this rental item" })) return;
   const variants = getProductDetailVariants(item);
-  if (variants.length) return openProductDetailModal(rentalId);
+  if (variants.length || Number(item.is_customizable || 0) === 1) return openProductDetailModal(rentalId);
   const stock = getRentalInventoryQuantity(item);
   if (stock <= 0) return showToast("error", "This rental is currently unavailable.");
   await addToCart({ id: `inv-${Number(item.id)}`, inventory_id: Number(item.id), variant_id: null, name: item.item_name || item.name || "Rental Item", base_name: item.item_name || item.name || "Rental Item", price: Number(item.price || 0), qty: 1, stock_limit: stock, type: "inventory", image: item.image || "", price_unit: item.price_unit || "per rental", item_type: "for_rent", selected_color: "", selected_size: "", description: item.description || "", category: item.category || "" });
@@ -151,6 +151,57 @@ function getCartBadgeCount(cart = DB.cart()) {
   return getCartDisplayItems(cart).reduce((sum, item) => sum + Number(item.qty || 0), 0);
 }
 
+function applyCustomizationDraftToCartLine(line = {}, catalogItem = {}) {
+  if (Number(catalogItem.is_customizable || 0) !== 1) {
+    delete line.customization_request;
+    customizationReferenceFiles.delete(String(line.id || ""));
+    if (productDetailState.cartItem?.id) {
+      customizationReferenceFiles.delete(String(productDetailState.cartItem.id));
+    }
+    return { ok: true, line };
+  }
+
+  const input = document.getElementById("custom-item-image");
+  const newFile = input?.files?.[0] || null;
+  const fileError = hostReferenceFileError(newFile);
+  if (fileError) {
+    showServiceConfigurationError(fileError, input?.closest(".custom-item-request-box"));
+    return { ok: false, line };
+  }
+
+  const lineKey = String(line.id || getCustomizationDraftLineKey(catalogItem));
+  const previousLineKey = String(productDetailState.cartItem?.id || "");
+  const previous = productDetailState.cartItem?.customization_request || {};
+  const message = String(document.getElementById("custom-item-message")?.value || "").trim().slice(0, 1000);
+  if (newFile) customizationReferenceFiles.set(lineKey, newFile);
+  else if (previousLineKey && previousLineKey !== lineKey && customizationReferenceFiles.has(previousLineKey)) {
+    customizationReferenceFiles.set(lineKey, customizationReferenceFiles.get(previousLineKey));
+    customizationReferenceFiles.delete(previousLineKey);
+  }
+  else if (productDetailState.customizationReferenceCleared) customizationReferenceFiles.delete(lineKey);
+  const liveFile = customizationReferenceFiles.get(lineKey);
+  const referenceName = liveFile?.name || (!productDetailState.customizationReferenceCleared ? previous.reference_name : "") || "";
+
+  if (!message && !referenceName) {
+    delete line.customization_request;
+    customizationReferenceFiles.delete(lineKey);
+    return { ok: true, line };
+  }
+
+  line.customization_request = {
+    message,
+    reference_name: referenceName,
+    has_reference: Boolean(referenceName)
+  };
+  return { ok: true, line };
+}
+
+function renderCustomizationDraftSummary(item = {}) {
+  const draft = item.customization_request;
+  if (!draft || (!String(draft.message || "").trim() && !draft.reference_name)) return "";
+  return `<div class="customization-draft-summary"><strong>Customization Request</strong>${draft.message ? `<span>${escHtml(draft.message)}</span>` : ""}${draft.reference_name ? `<small><span class="material-symbols-rounded">image</span>${escHtml(draft.reference_name)}</small>` : ""}<em>Sent to staff after confirmation</em></div>`;
+}
+
 async function addConfiguredStandaloneService(service, structured, additionalCharge = 0, compatibility = {}) {
   const referenceFile = compatibility.referenceFile || null;
   if (referenceFile) hostReferenceFiles.set(Number(service.id), referenceFile);
@@ -165,6 +216,7 @@ async function addConfiguredStandaloneService(service, structured, additionalCha
     type: "service",
     item_type: "event_service",
     service_id: Number(service.id),
+    is_customizable: Number(service.is_customizable || 0),
     category: structured.category,
     host_selection: structured,
     selected_catering_dishes: compatibility.selected_catering_dishes || [],
@@ -173,11 +225,14 @@ async function addConfiguredStandaloneService(service, structured, additionalCha
     price_unit: service.price_unit || "per service",
     description: service.description || ""
   };
+  const customization = applyCustomizationDraftToCartLine(configuredLine, service);
+  if (!customization.ok) return;
   if (productDetailState.selectionTarget === "checkout-addon") {
     const key = `service:${Number(service.id)}`;
     const selected = getSelectedCheckoutAddons().filter(item => getCheckoutAddonKey(item) !== key);
     selected.push({ ...configuredLine, inventory_id: Number(service.id) });
     markCheckoutAttemptForReview();
+    if (typeof markPendingCheckoutSelectionModified === "function") markPendingCheckoutSelectionModified();
     setSelectedCheckoutAddons(selected);
     closeProductDetailModal();
     await renderCustomerCheckout();
@@ -245,8 +300,7 @@ async function addSelectedProductToCart() {
     const groups = {};
     document.querySelectorAll("[data-host-group-id][data-host-option-id]:checked").forEach(input => { const groupId = Number(input.dataset.hostGroupId); groups[groupId] = groups[groupId] || []; if (!groups[groupId].includes(Number(input.dataset.hostOptionId))) groups[groupId].push(Number(input.dataset.hostOptionId)); });
     const duration = Number(document.querySelector("[data-host-duration]")?.value || 0);
-    const minHours = Number(item.min_coverage_hours ?? 1);
-    const maxHours = Number(item.max_coverage_hours ?? minHours);
+    const canonicalDuration = CustomerUiUtils.getCanonicalDuration({ minimum: item.min_coverage_hours, maximum: item.max_coverage_hours });
     const activeGroups = isClown ? [] : (item.option_groups || []).filter(group => normalize(group.status) === "active" && !["special program requests", "supported event types"].includes(normalize(group.group_name))).map(group => ({ ...group, options: (group.options || []).filter(option => normalize(option.status) === "active" && String(option.option_name || "").trim()) })).filter(group => group.options.length);
     const invalidRequiredGroup = activeGroups.find(group => {
       const selectedCount = (groups[group.id] || []).filter(optionId => group.options.some(option => Number(option.id) === Number(optionId))).length;
@@ -262,7 +316,7 @@ async function addSelectedProductToCart() {
     const languageSelection = languages ? (groups[languages.id] || []).filter(optionId => languages.options.some(option => Number(option.id) === Number(optionId))) : [];
     const invalidLanguage = !isClown && (!languages || languageSelection.length !== 1);
     const referenceFile = document.querySelector("[data-host-reference]")?.files?.[0] || null;
-    const invalidDuration = !Number.isFinite(duration) || duration <= 0 || (!isClown && !Number.isInteger(duration)) || duration < minHours || duration > maxHours;
+    const invalidDuration = !Number.isFinite(canonicalDuration) || canonicalDuration <= 0 || duration !== canonicalDuration;
     if (invalidDuration || invalidRequired || invalidHostingStyle || invalidLanguage) {
       const message = invalidHostingStyle
         ? "Choose one Hosting Style."
@@ -297,10 +351,12 @@ async function addSelectedProductToCart() {
 
   if (isServiceCatalogItem(item)) {
     const category = normalizeServiceCategoryName(item.category || item.item_name || "Others");
-    const configuredDuration = Number(item.min_coverage_hours || 0);
+    const configuredDuration = Number(CustomerUiUtils.getCanonicalDuration({ minimum: item.min_coverage_hours, maximum: item.max_coverage_hours }) || 0);
     const hasDurationConfiguration = category !== "Catering" && configuredDuration > 0;
     const structured = { service_id: Number(item.id), service_name: item.service_name || item.item_name, category, ...(hasDurationConfiguration ? { duration_hours: configuredDuration } : {}), groups: [], service_details: hasDurationConfiguration ? { duration: configuredDuration } : {}, customer_notes: "", reference_images: [], additional_charge: 0 };
-    await addToCart({ id: `service-${item.id}`, name: item.item_name, base_name: item.item_name, price: Number(item.price || 0), qty: 1, stock_limit: 1, type: "service", item_type: "event_service", service_id: Number(item.id), category, host_selection: structured, image: item.image || "", price_unit: item.price_unit || "per service", description: item.description || "" });
+    const serviceLine = { id: `service-${item.id}`, name: item.item_name, base_name: item.item_name, price: Number(item.price || 0), qty: 1, stock_limit: 1, type: "service", item_type: "event_service", service_id: Number(item.id), is_customizable: Number(item.is_customizable || 0), category, host_selection: structured, image: item.image || "", price_unit: item.price_unit || "per service", description: item.description || "" };
+    if (!applyCustomizationDraftToCartLine(serviceLine, item).ok) return;
+    await addToCart(serviceLine);
     closeProductDetailModal();
     openCartPanel();
     return;
@@ -333,9 +389,10 @@ async function addSelectedProductToCart() {
   const price = getProductDetailPrice(item, variant);
   const image = getProductDetailImage(item, variant);
 
-  await addToCart({
+  const inventoryLine = {
     id: variant ? `inv-${item.id}-var-${variant.id}` : `inv-${item.id}`,
     inventory_id: item.id,
+    is_customizable: Number(item.is_customizable || 0),
     variant_id: variant?.id || null,
     name: variantLabel
       ? `${item.item_name} (${variantLabel})`
@@ -352,7 +409,9 @@ async function addSelectedProductToCart() {
     selected_size: size,
     description: item.description || "",
     category: item.category || ""
-  });
+  };
+  if (!applyCustomizationDraftToCartLine(inventoryLine, item).ok) return;
+  await addToCart(inventoryLine);
 
   closeProductDetailModal();
   openCartPanel();
@@ -551,13 +610,27 @@ async function addToCart(item) {
   if (isService) item = normalizeCustomerCartLine(item);
 
   const cart = DB.cart();
-  const existing = isService
+  let existing = isService
     ? cart.find(c => String(c.item_type || "").toLowerCase() === "event_service" && Number(c.service_id || 0) === Number(item.service_id || 0))
     : cart.find(c => c.id == item.id);
+  if (!existing && productDetailState.cartItem) {
+    const editedLine = cart.find(c => String(c.id || "") === String(productDetailState.cartItem.id || ""));
+    const sameCatalogTarget = editedLine && (
+      isService
+        ? Number(editedLine.service_id || 0) === Number(item.service_id || 0)
+        : Number(editedLine.inventory_id || 0) === Number(item.inventory_id || 0)
+    );
+    if (sameCatalogTarget) existing = editedLine;
+  }
 
   const requestedQty = Math.max(1, parseInt(item.qty || 1, 10));
   const currentQty = existing ? Number(existing.qty || 0) : 0;
-  const nextQty = isService ? 1 : currentQty + requestedQty;
+  const editingExistingLine = Boolean(
+    existing &&
+    productDetailState.cartItem &&
+    String(productDetailState.cartItem.id || "") === String(existing.id || "")
+  );
+  const nextQty = isService ? 1 : editingExistingLine ? requestedQty : currentQty + requestedQty;
 
   const limit = isService ? 1 : getCartItemLimit(item);
 
@@ -588,6 +661,8 @@ async function addToCart(item) {
     existing.selected_catering_dishes = Array.isArray(item.selected_catering_dishes) ? item.selected_catering_dishes : existing.selected_catering_dishes || [];
     existing.service_options = item.service_options && typeof item.service_options === "object" ? item.service_options : existing.service_options || {};
     existing.service_id = item.service_id || existing.service_id || null;
+    existing.is_customizable = Number(item.is_customizable ?? existing.is_customizable ?? 0);
+    existing.customization_request = item.customization_request || null;
     if (isService) {
       existing.type = "service";
       existing.item_type = "event_service";
@@ -606,6 +681,7 @@ async function addToCart(item) {
   }
 
   markCheckoutAttemptForReview();
+  if (typeof markPendingCheckoutSelectionModified === "function") markPendingCheckoutSelectionModified();
   DB.set("cart", cart);
   clearDirectCheckoutSelection();
   setCheckoutSelectionSource("cart");
@@ -639,6 +715,7 @@ async function changeQty(id, delta) {
   }
 
   markCheckoutAttemptForReview();
+  if (typeof markPendingCheckoutSelectionModified === "function") markPendingCheckoutSelectionModified();
   DB.set("cart", cart);
   clearDirectCheckoutSelection();
   setCheckoutSelectionSource("cart");
@@ -670,6 +747,7 @@ async function setCartQty(id, value) {
   item.qty = qty;
 
   markCheckoutAttemptForReview();
+  if (typeof markPendingCheckoutSelectionModified === "function") markPendingCheckoutSelectionModified();
   DB.set("cart", cart);
   clearDirectCheckoutSelection();
   setCheckoutSelectionSource("cart");
@@ -687,8 +765,10 @@ function removeFromCart(id) {
     btnClass: 'btn-danger',
     onConfirm: async () => {
       markCheckoutAttemptForReview();
+      if (typeof markPendingCheckoutSelectionModified === "function") markPendingCheckoutSelectionModified();
       DB.set('cart', DB.cart().filter(c => c.id != id));
       if (selectedItem?.service_id) hostReferenceFiles.delete(Number(selectedItem.service_id));
+      customizationReferenceFiles.delete(String(selectedItem?.id || id));
       clearDirectCheckoutSelection();
       setCheckoutSelectionSource("cart");
       await updateCartUI();
@@ -707,10 +787,12 @@ function clearCustomerCart() {
     btnClass: 'btn-danger',
     onConfirm: async () => {
       markCheckoutAttemptForReview();
+      if (typeof markPendingCheckoutSelectionModified === "function") markPendingCheckoutSelectionModified();
       DB.set('cart', []);
       clearDirectCheckoutSelection();
       setCheckoutSelectionSource("cart");
       hostReferenceFiles.clear();
+      customizationReferenceFiles.clear();
       setSelectedCheckoutAddons([]);
       await updateCartUI();
       if (document.getElementById("cco-items")) renderCustomerCheckout();
@@ -857,6 +939,7 @@ async function updateCartUI({ stockAlreadyRefreshed = false } = {}) {
           ${isEventService && c.category ? `<div class="cart-item-meta">${escHtml(normalizeServiceCategoryName(c.category))}</div>` : ""}
           <div class="cart-item-meta">${isEventService ? "Configured for this booking" : stockText ? escHtml(stockText) : escHtml(c.price_unit || "")}</div>
           ${isEventService ? renderStructuredCartSummary(c) : ""}
+          ${renderCustomizationDraftSummary(c)}
           ${c.service_review_required ? `<div class="cart-service-review" role="status"><span class="material-symbols-rounded" aria-hidden="true">rate_review</span><span><strong>Needs review.</strong> ${escHtml(c.service_review_message || "Reconfigure this service before checkout.")}</span></div>` : ""}
           ${atMax ? `<div class="cart-item-stock-limit">Maximum stock reached</div>` : ``}
         </div>

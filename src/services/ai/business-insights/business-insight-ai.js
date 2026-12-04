@@ -136,30 +136,126 @@ function createBusinessInsightAi({
             }
           : null
       );
-      (Array.isArray(forecast?.points) ? forecast.points : []).forEach(
+      (Array.isArray(forecast?.points)
+          ? forecast.points.slice(0, 4)
+          : []
+      ).forEach(
         (point, index) =>
           addEvidence(
-            `forecast.${kind}.${point.monthKey || point.month_key || index + 1}`,
+            `forecast.${kind}.${
+              point.monthKey ||
+              point.month_key ||
+              index + 1
+            }`,
             `${kind} forecast point`,
             point
           )
       );
     });
 
-    const collectionSpecs = [
-      ["monthlyRevenue", "monthly-revenue", "month_key", configuredHistoryMonths, true],
-      ["bookingTrends", "booking-trend", "month_key", configuredHistoryMonths, true],
-      ["topPackages", "package", "package_id", 10, false],
-      ["topShopProducts", "product", "inventory_id", 10, false],
-      ["serviceDemand", "service-historical", "service_name", 12, false],
-      ["serviceCategoryDemand", "service-category-historical", "category", 12, false],
-      ["eventTypeTrends", "event-type-historical", "event_type", 12, false],
-      ["preferredEventDays", "weekday-historical", "weekday_name", 7, false],
-      ["lowStockItems", "inventory-risk", "id", 15, false],
-      ["paymentSignals", "payment-signal", "key", 12, false],
-      ["customerSignals", "customer-signal", "key", 12, false],
-      ["seasonalContext", "seasonal-context", "occasion_name", 12, false]
-    ];
+const aiHistoryMonths =
+  Math.min(
+    configuredHistoryMonths,
+    6
+  );
+
+const collectionSpecs = [
+  [
+    "monthlyRevenue",
+    "monthly-revenue",
+    "month_key",
+    aiHistoryMonths,
+    true
+  ],
+
+  [
+    "bookingTrends",
+    "booking-trend",
+    "month_key",
+    aiHistoryMonths,
+    true
+  ],
+
+  [
+    "topPackages",
+    "package",
+    "package_id",
+    5,
+    false
+  ],
+
+  [
+    "topShopProducts",
+    "product",
+    "inventory_id",
+    5,
+    false
+  ],
+
+  [
+    "serviceDemand",
+    "service-historical",
+    "service_name",
+    5,
+    false
+  ],
+
+  [
+    "serviceCategoryDemand",
+    "service-category-historical",
+    "category",
+    5,
+    false
+  ],
+
+  [
+    "eventTypeTrends",
+    "event-type-historical",
+    "event_type",
+    5,
+    false
+  ],
+
+  [
+    "preferredEventDays",
+    "weekday-historical",
+    "weekday_name",
+    3,
+    false
+  ],
+
+  [
+    "lowStockItems",
+    "inventory-risk",
+    "id",
+    5,
+    false
+  ],
+
+  [
+    "paymentSignals",
+    "payment-signal",
+    "key",
+    5,
+    false
+  ],
+
+  [
+    "customerSignals",
+    "customer-signal",
+    "key",
+    5,
+    false
+  ],
+
+  [
+    "seasonalContext",
+    "seasonal-context",
+    "occasion_name",
+    5,
+    false
+  ]
+];
 
     collectionSpecs.forEach(([property, prefix, idKey, limit, fromEnd]) => {
       const source = Array.isArray(insightData[property])
@@ -197,7 +293,7 @@ function createBusinessInsightAi({
     );
 
     sanitizeBusinessInsightRisksForAi(insightData.risks)
-      .slice(0, 15)
+      .slice(0, 5)
       .forEach((risk, index) =>
         addEvidence(
           `verified-review-signal.${index + 1}`,
@@ -489,17 +585,38 @@ ${JSON.stringify({
 </VERIFIED_DATA>`;
 
     let usageLogId = null;
-    const raw = await callOpenAI(prompt, {
-      model: options.model || businessInsightsModel,
-      feature: AI_FEATURE_KEYS.AI_BUSINESS_INSIGHTS,
-      actor: options.actor,
-      onUsageRecorded: usageRecord => {
-        usageLogId = Number(usageRecord?.usageLogId || 0) || null;
+const raw = await callOpenAI(
+  prompt,
+  {
+    model:
+      options.model ||
+      businessInsightsModel,
+
+    feature:
+      AI_FEATURE_KEYS
+        .AI_BUSINESS_INSIGHTS,
+
+    actor:
+      options.actor,
+
+    onUsageRecorded:
+      usageRecord => {
+        usageLogId =
+          Number(
+            usageRecord?.usageLogId || 0
+          ) || null;
       },
-      temperature: 0.2,
-      timeoutMs: 30000,
-      promptCacheKey: "partyshop-business-insights-v5-grounded"
-    });
+
+    temperature: 0.2,
+
+    max_output_tokens: 1400,
+
+    timeoutMs: 75000,
+
+    promptCacheKey:
+      "partyshop-business-insights-v6-compact"
+  }
+);
 
     if (!raw) return null;
 

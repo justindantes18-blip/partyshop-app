@@ -9,8 +9,10 @@ const {
 } = require("../../database/transaction");
 
 const {
-  localDateString,
-  normalizeDateOnly
+  businessDateString,
+  businessLocalDateTime,
+  normalizeDateOnly,
+  normalizeTimeOnly
 } = require("../../utils/shared/date-time");
 
 const ACTIVE_BOOKING_STATUSES = new Set([
@@ -290,9 +292,7 @@ function calculateRentalRequirement(item = {}) {
   const complete =
     returnStatus === "returned" &&
     target > 0 &&
-    accounted >= target &&
-    damaged === 0 &&
-    lost === 0;
+    accounted >= target;
 
   return {
     id: positiveInteger(item.id),
@@ -309,23 +309,58 @@ function calculateRentalRequirement(item = {}) {
 }
 
 function calculateEventTiming(booking = {}, now = new Date()) {
+  const currentTime = now instanceof Date
+    ? now
+    : new Date(now);
   const endDate = normalizeDateOnly(
     booking.event_end_date || booking.event_date
   );
-  const today = localDateString(now);
-  const complete = Boolean(endDate && endDate < today);
+  const endTime = normalizeTimeOnly(booking.event_end_time);
+  const today = businessDateString(currentTime);
+  const preciseEnd = endDate && endTime
+    ? businessLocalDateTime(endDate, endTime)
+    : null;
+
+  // Legacy date-only rows keep the prior fail-closed behavior: the event is
+  // complete only after its end date has fully passed in the business timezone.
+  const complete = preciseEnd
+    ? currentTime.getTime() >= preciseEnd.getTime()
+    : Boolean(endDate && endDate < today);
 
   return {
     required: true,
     complete,
     event_date: normalizeDateOnly(booking.event_date),
     event_end_date: endDate,
+    event_end_time: endTime,
     label: complete
       ? "Event occurred"
       : endDate
         ? "Event has not occurred yet"
         : "Event schedule is unavailable"
   };
+}
+
+function assertPostEventFulfillmentAvailable(
+  booking = {},
+  {
+    now = new Date(),
+    createError = (message) => {
+      const error = new Error(message);
+      error.statusCode = 409;
+      return error;
+    }
+  } = {}
+) {
+  const eventTiming = calculateEventTiming(booking, now);
+
+  if (!eventTiming.complete) {
+    throw createError(
+      "The event has not ended yet. Post-event fulfillment is not available."
+    );
+  }
+
+  return eventTiming;
 }
 
 function calculateBookingFulfillment({
@@ -354,6 +389,15 @@ function calculateBookingFulfillment({
   const rentals = (Array.isArray(rentalItems) ? rentalItems : [])
     .map(calculateRentalRequirement)
     .filter((item) => item.quantity > 0);
+
+  const bookingStatus = normalizeStatus(booking.status);
+  const deliveryStatus = normalizeStatus(booking.release_status);
+  const deliveryComplete = deliveryStatus === "delivered";
+  const delivery = {
+    required: true,
+    complete: deliveryComplete,
+    status: deliveryStatus || "pending_release"
+  };
 
   const totalCents = Math.max(
     0,
@@ -397,17 +441,27 @@ function calculateBookingFulfillment({
   const serviceCompleted = serviceRequirements.filter((item) => item.complete).length;
   const rentalCompleted = rentals.filter((item) => item.complete).length;
   const totalCount =
+    1 +
     serviceRequirements.length +
     rentals.length +
     (paymentRequired ? 1 : 0) +
     1;
   const completedCount =
+    (deliveryComplete ? 1 : 0) +
     serviceCompleted +
     rentalCompleted +
     (paymentRequired && paymentComplete ? 1 : 0) +
     (eventTiming.complete ? 1 : 0);
 
   const blockers = [];
+
+  if (!deliveryComplete) {
+    blockers.push({
+      type: "delivery",
+      key: "delivery",
+      message: "Delivery has not been confirmed."
+    });
+  }
 
   serviceRequirements
     .filter((service) => !service.complete)
@@ -423,8 +477,8 @@ function calculateBookingFulfillment({
     .filter((item) => !item.complete)
     .forEach((item) => {
       const prefix = item.qty_released > 0
-        ? `${item.quantity} ${item.item_name} were released but have not been fully returned.`
-        : `${item.quantity} ${item.item_name} have not completed the rental return lifecycle.`;
+        ? `${item.quantity} ${item.item_name} were delivered but have not been fully returned.`
+        : `${item.quantity} ${item.item_name} have not completed the delivery and return lifecycle.`;
 
       blockers.push({
         type: "rental",
@@ -451,7 +505,6 @@ function calculateBookingFulfillment({
     });
   }
 
-  const bookingStatus = normalizeStatus(booking.status);
   const ready =
     completedCount === totalCount &&
     ACTIVE_BOOKING_STATUSES.has(bookingStatus);
@@ -466,6 +519,7 @@ function calculateBookingFulfillment({
     completed_count: completedCount,
     total_count: totalCount,
     ready_to_complete: ready,
+    delivery,
     services: {
       completed_count: serviceCompleted,
       total_count: serviceRequirements.length,
@@ -488,6 +542,7 @@ async function loadBookingRow(connection, bookingId, lock = false) {
     `SELECT
        id,
        booking_code,
+       customer_id,
        package_id,
        package_name,
        customer_selections,
@@ -499,8 +554,10 @@ async function loadBookingRow(connection, bookingId, lock = false) {
        balance,
        payment_status,
        status,
+       release_status,
        DATE_FORMAT(event_date, '%Y-%m-%d') AS event_date,
-       DATE_FORMAT(COALESCE(event_end_date, event_date), '%Y-%m-%d') AS event_end_date
+       DATE_FORMAT(COALESCE(event_end_date, event_date), '%Y-%m-%d') AS event_end_date,
+       TIME_FORMAT(event_end_time, '%H:%i') AS event_end_time
      FROM bookings
      WHERE id = ?
      LIMIT 1${lock ? " FOR UPDATE" : ""}`,
@@ -614,6 +671,11 @@ function serializeCustomerBookingFulfillment(fulfillment = {}) {
     completed_count: Number(fulfillment.completed_count || 0),
     total_count: Number(fulfillment.total_count || 0),
     ready_to_complete: Boolean(fulfillment.ready_to_complete),
+    delivery: {
+      required: true,
+      complete: Boolean(fulfillment.delivery?.complete),
+      status: String(fulfillment.delivery?.status || "pending_release")
+    },
     services: {
       completed_count: Number(fulfillment.services?.completed_count || 0),
       total_count: Number(fulfillment.services?.total_count || 0),
@@ -866,9 +928,11 @@ async function completeBooking({ bookingId }) {
 }
 
 module.exports = {
+  assertPostEventFulfillmentAvailable,
   buildBookedServiceFulfillmentSources,
   bookedServiceSourcesFromBooking,
   calculateBookingFulfillment,
+  calculateEventTiming,
   calculateRentalRequirement,
   completeBooking,
   getBookingFulfillment,

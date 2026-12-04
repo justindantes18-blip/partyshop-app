@@ -13,7 +13,7 @@ const {
 
 const {
   normalizeDateOnly,
-  localDateString
+  businessDateString
 } = require("../../utils/shared/date-time");
 
 const {
@@ -23,6 +23,10 @@ const {
 const {
   getBookingFulfillment
 } = require("../../services/booking/booking-fulfillment");
+
+const {
+  getTrustedRentalRecoverySchedule
+} = require("../../services/booking/booking-return-policy");
 
 function computeBookingReturnStatusLabel(
   booking = {}
@@ -39,13 +43,12 @@ function computeBookingReturnStatusLabel(
     return "returned";
   }
 
-  const returnDate =
-    normalizeDateOnly(
-      booking.rental_return_date
-    );
+  const returnDate = normalizeDateOnly(
+    getTrustedRentalRecoverySchedule(booking).date
+  );
 
-  const today =
-    localDateString(new Date());
+const today =
+  businessDateString(new Date());
 
   if (!returnDate) {
     return "pending_return";
@@ -76,6 +79,7 @@ bookingVerificationRoutes.get(
         `SELECT
            id,
            booking_code,
+           customer_id,
            customer_name,
            event_type,
 
@@ -97,6 +101,13 @@ bookingVerificationRoutes.get(
              '%Y-%m-%d'
            ) AS event_end_date,
 
+           TIME_FORMAT(
+             event_end_time,
+             '%H:%i'
+           ) AS event_end_time,
+
+           rental_return_method,
+
            DATE_FORMAT(
              rental_return_date,
              '%Y-%m-%d'
@@ -106,6 +117,21 @@ bookingVerificationRoutes.get(
              rental_return_time,
              '%H:%i'
            ) AS rental_return_time,
+
+           DATE_FORMAT(
+             rental_pickup_date,
+             '%Y-%m-%d'
+           ) AS rental_pickup_date,
+
+           TIME_FORMAT(
+             rental_pickup_window_start,
+             '%H:%i'
+           ) AS rental_pickup_window_start,
+
+           TIME_FORMAT(
+             rental_pickup_window_end,
+             '%H:%i'
+           ) AS rental_pickup_window_end,
 
            package_name,
            release_status,
@@ -130,7 +156,8 @@ bookingVerificationRoutes.get(
            amount_paid,
            balance,
            payment_status,
-           status
+           status,
+           checkout_group_id
 
          FROM bookings
 
@@ -198,6 +225,67 @@ bookingVerificationRoutes.get(
           booking.id
         );
 
+      let linkedSalesOrder = null;
+
+      if (Number(booking.checkout_group_id || 0) > 0) {
+        const linkedOrders = await dbQuery(
+          `SELECT
+             so.id,
+             so.order_code,
+             so.payment_status,
+             so.status,
+             so.fulfillment_method
+           FROM checkout_groups cg
+           INNER JOIN sales_orders so
+             ON so.id = cg.sales_order_id
+            AND so.checkout_group_id = cg.id
+           WHERE cg.id = ?
+             AND cg.booking_id = ?
+             AND so.customer_id = ?
+           LIMIT 1`,
+          [
+            Number(booking.checkout_group_id),
+            Number(booking.id),
+            Number(booking.customer_id)
+          ]
+        );
+
+        if (linkedOrders.length) {
+          const linkedOrder = linkedOrders[0];
+          const shopItems = await dbQuery(
+            `SELECT
+               id,
+               item_name,
+               selected_color,
+               selected_size,
+               qty,
+               image
+             FROM sales_order_items
+             WHERE order_id = ?
+             ORDER BY id ASC`,
+            [linkedOrder.id]
+          );
+
+          linkedSalesOrder = {
+            order_code:
+              linkedOrder.order_code || "",
+            payment_status:
+              linkedOrder.payment_status || "",
+            status:
+              linkedOrder.status || "",
+            fulfillment_method:
+              linkedOrder.fulfillment_method || "",
+            items: (shopItems || []).map((item) => ({
+              item_name: item.item_name || "",
+              selected_color: item.selected_color || "",
+              selected_size: item.selected_size || "",
+              qty: Number(item.qty || 0),
+              image: item.image || ""
+            }))
+          };
+        }
+      }
+
       return res.json({
         booking: {
           booking_code:
@@ -218,11 +306,26 @@ bookingVerificationRoutes.get(
           event_end_date:
             booking.event_end_date || "",
 
+          event_end_time:
+            booking.event_end_time || "",
+
+          rental_return_method:
+            booking.rental_return_method || "",
+
           rental_return_date:
             booking.rental_return_date || "",
 
           rental_return_time:
             booking.rental_return_time || "",
+
+          rental_pickup_date:
+            booking.rental_pickup_date || "",
+
+          rental_pickup_window_start:
+            booking.rental_pickup_window_start || "",
+
+          rental_pickup_window_end:
+            booking.rental_pickup_window_end || "",
 
           package_name:
             booking.package_name || "",
@@ -332,7 +435,10 @@ bookingVerificationRoutes.get(
           })
         ),
 
-        fulfillment
+        fulfillment,
+
+        linked_sales_order:
+          linkedSalesOrder
       });
     } catch (error) {
       logServerError(

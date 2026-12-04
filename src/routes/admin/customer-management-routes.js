@@ -14,6 +14,12 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  BUSINESS_SQL_CURRENT_DATE
+} = require(
+  "../../utils/shared/date-time"
+);
+
 const customerManagementRoutes = express.Router();
 
 customerManagementRoutes.get(
@@ -50,7 +56,7 @@ customerManagementRoutes.get(
            MIN(event_date) AS first_booking_date,
            MAX(event_date) AS last_booking_date,
            MIN(CASE
-             WHEN event_date >= CURDATE()
+             WHEN event_date >= ${BUSINESS_SQL_CURRENT_DATE}
                AND LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'canceled', 'awaiting_payment', 'completed')
              THEN event_date
              ELSE NULL
@@ -159,7 +165,7 @@ customerManagementRoutes.get(
           so.status,
           DATE_FORMAT(
             so.created_at,
-            '%Y-%m-%d %h:%i %p'
+            '%Y-%m-%dT%H:%i:%s.000Z'
           ) AS created_at,
           COALESCE(item_summary.item_count, 0) AS item_count,
           COALESCE(item_summary.items_text, '') AS summary

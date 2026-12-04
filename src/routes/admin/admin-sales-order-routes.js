@@ -1,15 +1,34 @@
 const express = require("express");
 
 const {
-  requireBackOffice
+  requireBackOffice,
+  getBackOfficeActor
 } = require("../../middleware/auth");
 
 const {
-  dbQuery
+  recordAdminActivity
+} = require("../../services/admin/admin-activity");
+
+const {
+  dbQuery,
+  transactionQuery
 } = require("../../database/query");
 
 const {
+  withDbTransaction
+} = require("../../database/transaction");
+
+const {
+  REALTIME_EVENTS
+} = require("../../services/realtime/realtime-events");
+
+const {
+  queueSalesOrderRealtimeEventAfterCommit
+} = require("../../services/realtime/sales-order-realtime");
+
+const {
   cleanAdminFilter,
+  resolveAdminDateRangeFilter,
   addAdminDateFilter
 } = require("../../utils/shared/admin-transaction-filters");
 
@@ -21,11 +40,14 @@ const {
   withOperationalSourceCategory
 } = require("../../services/finance/operational-source-classification");
 
+const {
+  declineCustomizationRequestsForCancelledTransactionInTransaction
+} = require("../../services/custom-requests/customization-request-activation");
+
 const adminSalesOrderRoutes = express.Router();
 
 adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, res) => {
     try {
-    const dateRange = cleanAdminFilter(req.query.date_range);
     const paymentType = cleanAdminFilter(req.query.payment_type);
     const source = cleanAdminFilter(req.query.source);
     const status = cleanAdminFilter(req.query.status);
@@ -34,7 +56,12 @@ adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, 
     const whereParts = [`so.status <> 'awaiting_payment'`];
     const params = [];
 
-    addAdminDateFilter(whereParts, params, `COALESCE(so.paid_at, so.created_at)`, dateRange);
+    const dateFilter = resolveAdminDateRangeFilter(req.query);
+    if (!dateFilter.valid) {
+      return res.status(400).json({ message: dateFilter.error || "Invalid sales order date filter." });
+    }
+
+    addAdminDateFilter(whereParts, params, `COALESCE(so.paid_at, so.created_at)`, req.query);
 
     if (paymentType && !["sales_order", "combined_checkout"].includes(paymentType)) {
       whereParts.push(`1 = 0`);
@@ -89,9 +116,19 @@ adminSalesOrderRoutes.get("/admin-sales-orders", requireBackOffice, async (req, 
         so.amount_paid,
         so.payment_status,
         so.status,
-        DATE_FORMAT(COALESCE(so.paid_at, so.created_at), '%Y-%m-%d') AS date,
-        DATE_FORMAT(so.created_at, '%Y-%m-%d %h:%i %p') AS created_at,
-        DATE_FORMAT(so.paid_at, '%Y-%m-%d %h:%i %p') AS paid_at,
+        DATE_FORMAT(
+        CONVERT_TZ(
+          COALESCE(
+            so.paid_at,
+            so.created_at
+          ),
+          '+00:00',
+          '+08:00'
+        ),
+        '%Y-%m-%d'
+      ) AS date,
+        DATE_FORMAT(so.created_at, '%Y-%m-%dT%H:%i:%s.000Z') AS created_at,
+        DATE_FORMAT(so.paid_at, '%Y-%m-%dT%H:%i:%s.000Z') AS paid_at,
         so.receipt_code,
         COALESCE(
           (
@@ -217,8 +254,8 @@ adminSalesOrderRoutes.get("/admin-sales-orders/:id", requireBackOffice, async (r
         so.amount_paid,
         so.payment_status,
         so.status,
-        DATE_FORMAT(so.created_at, '%Y-%m-%d %h:%i %p') AS created_at,
-        DATE_FORMAT(so.paid_at, '%Y-%m-%d %h:%i %p') AS paid_at,
+        DATE_FORMAT(so.created_at, '%Y-%m-%dT%H:%i:%s.000Z') AS created_at,
+        DATE_FORMAT(so.paid_at, '%Y-%m-%dT%H:%i:%s.000Z') AS paid_at,
         COALESCE(
           (
             SELECT COALESCE(NULLIF(TRIM(t.payment_method), ''), NULLIF(TRIM(t.method), ''))
@@ -274,6 +311,7 @@ adminSalesOrderRoutes.get("/admin-sales-orders/:id", requireBackOffice, async (r
     res.json({
       order: withOperationalSourceCategory({
         ...orders[0],
+        refund_summary: await require('../../services/finance/refund-receipts').loadConfirmedRefundSummary({ salesOrderId: id }),
         record_type: "sales_order",
         is_combined_checkout: Boolean(Number(orders[0].checkout_group_id || 0) && Number(orders[0].linked_booking_id || 0)),
         total_amount: Number(orders[0].total_amount || 0)
@@ -295,17 +333,21 @@ adminSalesOrderRoutes.get("/admin-sales-orders/:id", requireBackOffice, async (r
 
 adminSalesOrderRoutes.put("/admin-sales-orders/:id/status", requireBackOffice, async (req, res) => {
 
-  const { id } = req.params;
-  const { payment_status, status } = req.body;
+  const id = Number(req.params.id || 0);
+  const { status } = req.body;
 
-  const allowedPaymentStatuses = ["unpaid", "partial", "paid", "refunded"];
-  const allowedOrderStatuses = ["pending", "preparing", "ready", "completed", "cancelled"];
+const allowedOrderStatuses = ["pending", "preparing", "ready", "completed", "cancelled"];
 
-  const nextPaymentStatus = String(payment_status || "").toLowerCase();
   const nextStatus = String(status || "").toLowerCase();
 
-  if (!allowedPaymentStatuses.includes(nextPaymentStatus)) {
-    return res.status(400).json({ message: "Invalid payment status." });
+  if (!id) {
+    return res.status(400).json({ message: "Invalid Sales Order id." });
+  }
+
+  if (Object.prototype.hasOwnProperty.call(req.body || {}, "payment_status")) {
+    return res.status(409).json({
+      message: "Payment status can only be changed by a trusted payment or refund workflow."
+    });
   }
 
   if (!allowedOrderStatuses.includes(nextStatus)) {
@@ -313,20 +355,89 @@ adminSalesOrderRoutes.put("/admin-sales-orders/:id/status", requireBackOffice, a
   }
 
   try {
-    await dbQuery(
-      `
-      UPDATE sales_orders
-      SET payment_status = ?, status = ?
-      WHERE id = ?
-      `,
-      [nextPaymentStatus, nextStatus, id]
-    );
+    const result = await withDbTransaction(async connection => {
+      const orderRows = await transactionQuery(
+        connection,
+        `SELECT id, customer_id, status, payment_status, order_code
+         FROM sales_orders
+         WHERE id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [id]
+      );
 
-    res.json({ message: "Sales order status updated successfully." });
+      if (!orderRows.length) {
+        throw Object.assign(new Error("Sales Order not found."), { statusCode: 404 });
+      }
+
+      const order = orderRows[0];
+      const currentStatus = String(order.status || "").toLowerCase();
+      if (currentStatus === nextStatus) {
+        return { order, unchanged: true };
+      }
+
+      await transactionQuery(
+        connection,
+        `UPDATE sales_orders
+         SET status = ?
+         WHERE id = ?`,
+        [nextStatus, id]
+      );
+
+      if (nextStatus === "cancelled") {
+        await declineCustomizationRequestsForCancelledTransactionInTransaction(
+          connection,
+          { salesOrderId: id }
+        );
+      }
+
+      const actor = typeof getBackOfficeActor === "function"
+        ? getBackOfficeActor(req)
+        : {
+            id: Number(req.authUser?.id || req.session?.user?.id) || null,
+            name: String(
+              req.authUser?.full_name ||
+              req.session?.user?.full_name ||
+              "Back-office user"
+            ),
+            role: String(req.authUser?.role || req.session?.user?.role || "staff")
+          };
+      await recordAdminActivity({
+        admin_id: actor.id,
+        admin_name: `${actor.name} (${actor.role})`,
+        action_type: "sales_order_status_updated",
+        module: "sales_orders",
+        target_id: order.id,
+        target_name:
+          order.order_code ||
+          `Sales Order #${order.id}`,
+        details:
+          `Sales Order status changed from ${currentStatus || "unknown"} to ${nextStatus}. Payment status was not changed.`
+      }, connection);
+
+      queueSalesOrderRealtimeEventAfterCommit(connection, {
+        eventName: REALTIME_EVENTS.SALES_ORDER_UPDATED,
+        salesOrderId: order.id,
+        customerId: order.customer_id
+      });
+
+      return { order, unchanged: false };
+    });
+
+    res.json({
+      message: result.unchanged
+        ? "Sales Order status is already up to date."
+        : "Sales Order status updated successfully.",
+      status: nextStatus,
+      payment_status: result.order.payment_status,
+      unchanged: result.unchanged
+    });
   } catch (error) {
     logServerError("update sales order status", error);
-    res.status(500).json({
-      message: "Failed to update sales order status."
+    res.status(Number(error?.statusCode) || 500).json({
+      message: Number(error?.statusCode) === 404
+        ? error.message
+        : "Failed to update Sales Order status."
     });
   }
 });

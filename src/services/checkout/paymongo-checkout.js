@@ -4,6 +4,23 @@ const PAYMONGO_API_BASE_URL =
   "https://api.paymongo.com/v1";
 
 const PAYMONGO_REQUEST_TIMEOUT_MS = 20000;
+const PAYMONGO_IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function classifyPayMongoCreationFailure(
+  error,
+  { requestStarted = false, sessionCreated = false } = {}
+) {
+  if (sessionCreated) return "session_created";
+  if (!requestStarted) return "definitive";
+
+  const status = Number(error?.response?.status || 0);
+  // PayMongo can return 409 while the first request for an idempotency key is
+  // still being processed. That response does not prove non-creation.
+  if ([408, 409, 425, 429].includes(status)) return "ambiguous";
+  return status >= 400 && status < 500
+    ? "definitive"
+    : "ambiguous";
+}
 
 function getPayMongoAuthHeader() {
   const secretKey =
@@ -22,8 +39,16 @@ async function createPayMongoCheckoutSession({
   description,
   successUrl,
   cancelUrl,
-  metadata
+  metadata,
+  idempotencyKey
 }) {
+  const trustedIdempotencyKey = String(idempotencyKey || "").trim();
+  if (!trustedIdempotencyKey) {
+    throw Object.assign(
+      new Error("A stable PayMongo idempotency key is required."),
+      { code: "PAYMONGO_IDEMPOTENCY_KEY_REQUIRED" }
+    );
+  }
   const response = await axios.post(
     `${PAYMONGO_API_BASE_URL}/checkout_sessions`,
     {
@@ -73,7 +98,10 @@ async function createPayMongoCheckoutSession({
           "application/json",
 
         authorization:
-          getPayMongoAuthHeader()
+          getPayMongoAuthHeader(),
+
+        "Idempotency-Key":
+          trustedIdempotencyKey
       }
     }
   );
@@ -173,6 +201,8 @@ async function expirePayMongoCheckoutSession(
 }
 
 module.exports = {
+  PAYMONGO_IDEMPOTENCY_WINDOW_MS,
+  classifyPayMongoCreationFailure,
   createPayMongoCheckoutSession,
   retrievePayMongoCheckoutSession,
   expirePayMongoCheckoutSession

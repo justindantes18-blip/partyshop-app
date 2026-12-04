@@ -60,6 +60,7 @@ test("trusted loader returns standalone Booking items and services without modif
   const calls = [];
   const query = async (sql, params) => {
     calls.push({ sql, params });
+    if (sql.includes("FROM transactions t")) return [];
     if (sql.includes("FROM booking_items")) {
       return [{ id: 1, item_name: "Backdrop Set", qty: 1, unit_price: 1500, subtotal: 1500 }];
     }
@@ -78,7 +79,7 @@ test("trusted loader returns standalone Booking items and services without modif
   assert.equal(receipt.services[0].service_name, "Styling");
   assert.deepEqual(receipt.shop_items, []);
   assert.equal(receipt.combined_receipt, null);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   assert.doesNotMatch(calls.map(call => call.sql).join("\n"), /\b(?:INSERT|UPDATE|DELETE)\b/i);
 });
 
@@ -86,6 +87,7 @@ test("trusted loader binds combined Shop Items and fulfillment to the persisted 
   const calls = [];
   const query = async (sql, params) => {
     calls.push({ sql, params });
+    if (sql.includes("FROM transactions t")) return [];
     if (sql.includes("FROM booking_items")) return [];
     if (sql.includes("FROM sales_orders")) {
       return [{

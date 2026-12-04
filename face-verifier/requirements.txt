@@ -1,0 +1,7 @@
+# Match the locally verified inference stack; use the headless wheel on Ubuntu.
+Flask==3.1.3
+Werkzeug==3.1.8
+numpy==2.4.6
+opencv-python-headless==5.0.0.93
+# Production WSGI server (Ubuntu only; the local Windows CLI stays usable).
+gunicorn==26.2.0; sys_platform != "win32"

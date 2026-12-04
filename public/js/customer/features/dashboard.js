@@ -16,24 +16,31 @@ function getCustomerPendingBalanceBooking(bookings = []) {
     .filter(b => {
       const status = String(b.status || '').toLowerCase();
       const paymentStatus = String(b.payment_status || '').toLowerCase();
-      const balance = Number(b.balance || 0);
+      const balance = typeof getCustomerBookingOutstandingBalance === "function"
+        ? getCustomerBookingOutstandingBalance(b)
+        : Number(b.balance || 0);
 
       return (
         status !== 'cancelled' &&
         status !== 'completed' &&
-        (balance > 0 || paymentStatus === 'partial' || paymentStatus === 'unpaid') &&
+        paymentStatus !== 'paid' &&
+        balance > 0 &&
         b.date
       );
     })
     .map(b => ({
       ...b,
-      _date: CustomerUiUtils.parseLocalDate(String(b.date).slice(0, 10))
+      balance: typeof getCustomerBookingOutstandingBalance === "function"
+        ? getCustomerBookingOutstandingBalance(b)
+        : Math.max(Number(b.balance || 0), 0),
+      _date: CustomerUiUtils.parseLocalDate(String(b.date).slice(0, 10)),
+      _scheduleKey: `${String(b.date).slice(0, 10)}T${/^\d{2}:\d{2}/.test(String(b.event_start_time || "")) ? String(b.event_start_time).slice(0, 5) : "00:00"}`
     }))
     .filter(b => !Number.isNaN(b._date.getTime()));
 
   const upcoming = candidates
     .filter(b => b._date >= todayOnly)
-    .sort((a, b) => a._date - b._date);
+    .sort((a, b) => a._scheduleKey.localeCompare(b._scheduleKey));
 
   if (upcoming.length) return upcoming[0];
 
@@ -42,6 +49,18 @@ function getCustomerPendingBalanceBooking(bookings = []) {
     .sort((a, b) => b._date - a._date);
 
   return past[0] || null;
+}
+
+function customerCalendarScheduleTimeLabel(schedule = {}) {
+  const start = schedule.event_start_time
+    ? formatCustomerBookingTime(schedule.event_start_time)
+    : "";
+  const end = schedule.event_end_time
+    ? formatCustomerBookingTime(schedule.event_end_time)
+    : "";
+  if (start && end) return `${start} - ${end}`;
+  if (start) return start;
+  return "Time not recorded";
 }
 
 function getCustomerTrendCount(bookings = []) {
@@ -113,7 +132,7 @@ function custDashboard() {
               <span class="material-symbols-rounded">shopping_bag</span>
               Shop Items
             </button>
-            <button type="button" class="customer-quick-pill customer-quick-pill--featured" data-csp-click="custNav" data-csp-arg-0="budget" data-csp-arg-0-kind="string">
+            <button type="button" class="customer-quick-pill customer-quick-pill--featured" data-tour="ai-helper" data-csp-click="custNav" data-csp-arg-0="budget" data-csp-arg-0-kind="string">
               <span class="material-symbols-rounded">auto_awesome</span>
               AI Helper
             </button>
@@ -122,18 +141,31 @@ function custDashboard() {
       </section>
 
       <div class="cust-dash-grid customer-home-grid">
-        <section class="cust-dash-card cust-cal-card customer-calendar-card">
+        <section class="cust-dash-card cust-cal-card customer-calendar-card" data-tour="service-calendar">
             <div class="cust-cal-header">
               <div>
-                <h3 class="cust-card-title">Event Availability Calendar</h3>
-                <p class="cust-card-sub">Check booked and available dates before planning your event.</p>
-              </div>
-              <div class="customer-calendar-legend">
-                <span><i class="legend-dot legend-dot--available"></i>Available</span>
-                <span><i class="legend-dot legend-dot--booked"></i>Booked</span>
-                <span><i class="legend-dot legend-dot--own"></i>Your Booking</span>
-                <span><i class="legend-dot legend-dot--past"></i>Past Date</span>
-              </div>
+          <h3 class="cust-card-title">Service Schedule Calendar</h3>
+          <p class="cust-card-sub">
+            View Service-based event times for awareness. Detailed availability is checked from your own selections.
+          </p>
+          </div>
+
+          <div class="customer-calendar-legend">
+            <span>
+              <i class="legend-dot legend-dot--own-event"></i>
+              Bookings scheduled
+            </span>
+
+            <span>
+              <i class="legend-dot legend-dot--event-open"></i>
+              Scheduling Open
+            </span>
+
+            <span>
+              <i class="legend-dot legend-dot--past"></i>
+              Past Date
+            </span>
+          </div>
             </div>
 
             <div class="cal-nav">
@@ -255,36 +287,55 @@ async function requestCustomerBookingsForCurrentSession() {
   }
 }
 
-async function requestCustomerUnavailableEventDates() {
+function customerServiceScheduleMonthRange(value = new Date()) {
+  const date = value instanceof Date && !Number.isNaN(value.getTime()) ? value : new Date();
+  const year = date.getFullYear();
+  const month = date.getMonth();
+  const startDate = `${year}-${String(month + 1).padStart(2, "0")}-01`;
+  const lastDay = new Date(year, month + 1, 0).getDate();
+  const endDate = `${year}-${String(month + 1).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+  return { startDate, endDate, key: `${startDate}:${endDate}` };
+}
+
+async function requestCustomerServiceSchedule(value = customerBookingState.calendarDate) {
+  const customer = getLoggedInCustomer();
+  if (!customer?.id || !customerProtectedRequestsEnabled || customerUnauthorizedHandled) return [];
+  const range = customerServiceScheduleMonthRange(value);
   try {
-    const response = await fetch("/api/unavailable-event-dates", {
-      credentials: "same-origin"
-    });
-    const data = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-      console.error("Unable to load unavailable event dates.");
-      return new Set();
-    }
-
-    return new Set(
-      (Array.isArray(data.unavailable_dates) ? data.unavailable_dates : [])
-        .map(value => String(value || ""))
-        .filter(value => CustomerUiUtils.parseLocalDateParts(value))
+    const response = await fetch(
+      `/api/customer-service-schedule?start_date=${encodeURIComponent(range.startDate)}&end_date=${encodeURIComponent(range.endDate)}`,
+      { credentials: "same-origin" }
     );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      handleCustomerUnauthorizedResponse(response);
+      customerBookingState.closureAvailabilityKnown = false;
+      return [];
+    }
+    customerBookingState.serviceScheduleRange = range.key;
+    customerBookingState.closures = data.closures || [];
+    customerBookingState.closureAvailabilityKnown = true;
+    globalThis.BusinessAvailability?.accept(data);
+    return Array.isArray(data.scheduled_events) ? data.scheduled_events : [];
   } catch (error) {
-    console.error("Unable to load unavailable event dates:", error);
-    return new Set();
+    customerBookingState.closureAvailabilityKnown = false;
+    console.error("Customer Service schedule calendar load failed:", error);
+    return [];
   }
 }
 
 async function loadCustomerDashboard() {
   const loadVersion = ++customerDashboardLoadVersion;
+  const invalidationVersion = customerDashboardRealtimeInvalidationVersion;
   const customerId = Number(getLoggedInCustomer()?.id || 0);
   if (!customerId) return;
 
-  const bookingResponse = await requestCustomerBookingsForCurrentSession();
+  const [bookingResponse, serviceSchedule] = await Promise.all([
+    requestCustomerBookingsForCurrentSession(),
+    requestCustomerServiceSchedule(customerBookingState.calendarDate)
+  ]);
   const isCurrentLoad = loadVersion === customerDashboardLoadVersion
+    && invalidationVersion === customerDashboardRealtimeInvalidationVersion
     && customerId === Number(getLoggedInCustomer()?.id || 0)
     && !customerUnauthorizedHandled;
   if (!isCurrentLoad || bookingResponse.stale) return;
@@ -292,19 +343,68 @@ async function loadCustomerDashboard() {
   const synced = await syncCustomerBookingsFromServer(bookingResponse);
   const myBookings = (Array.isArray(synced) && synced.length ? synced : getCustomerBookings()).map(normalizeCustomerBooking);
   customerBookingState.bookings = myBookings;
-
-  const unavailableDates = await requestCustomerUnavailableEventDates();
-  if (loadVersion !== customerDashboardLoadVersion || customerId !== Number(getLoggedInCustomer()?.id || 0)) return;
-  customerBookingState.unavailableDates = unavailableDates;
+  customerBookingState.serviceSchedule = serviceSchedule;
 
   const nextBooking = getNextCustomerBooking(myBookings);
-  if (customerBookingState.selectedDate) {
-    customerBookingState.calendarDate = CustomerUiUtils.parseLocalDate(customerBookingState.selectedDate);
-  }
-
   renderCustomerNextEvent();
   renderCustomerDashboardRecent();
   renderCustomerCalendar();
+  globalThis.CustomerRealtimeInvalidation?.clear("dashboard");
+}
+
+const CUSTOMER_DASHBOARD_REALTIME_EVENTS = new Set([
+  "business_closures.changed",
+  "booking.created",
+  "booking.updated",
+  "booking.status_changed",
+  "booking.cancellation_requested",
+  "booking.cancellation_updated",
+  "payment.updated"
+]);
+
+let customerDashboardRealtimeInvalidationVersion = 0;
+
+const scheduleCustomerDashboardRealtimeRefresh =
+  globalThis.PartyShopRealtime?.createDebouncedTask(
+    async () => {
+      if (
+        !getLoggedInCustomer() ||
+        customerUnauthorizedHandled ||
+        !globalThis.CustomerRealtimeInvalidation?.isPageActive("dashboard")
+      ) {
+        return;
+      }
+      await loadCustomerDashboard();
+    },
+    280
+  ) || (() => {});
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  document.addEventListener("partyshop:realtime", event => {
+    const type = String(event.detail?.type || "");
+    if (!CUSTOMER_DASHBOARD_REALTIME_EVENTS.has(type)) return;
+    customerDashboardRealtimeInvalidationVersion += 1;
+    globalThis.CustomerRealtimeInvalidation?.mark("dashboard");
+    if (globalThis.CustomerRealtimeInvalidation?.isPageActive("dashboard")) {
+      scheduleCustomerDashboardRealtimeRefresh();
+    }
+  });
+
+  document.addEventListener("partyshop:availability-invalidated", () => {
+    customerDashboardRealtimeInvalidationVersion += 1;
+    globalThis.CustomerRealtimeInvalidation?.mark("dashboard");
+    if (globalThis.CustomerRealtimeInvalidation?.isPageActive("dashboard")) scheduleCustomerDashboardRealtimeRefresh();
+  });
+  document.addEventListener("partyshop:realtime-resync", () => {
+    customerDashboardRealtimeInvalidationVersion += 1;
+    globalThis.CustomerRealtimeInvalidation?.mark("dashboard");
+    if (globalThis.CustomerRealtimeInvalidation?.isPageActive("dashboard")) {
+      scheduleCustomerDashboardRealtimeRefresh();
+    }
+  });
 }
 
 
@@ -495,12 +595,6 @@ function renderCustomerDashboardRecent() {
   `).join('');
 }
 
-function bookingTouchesDate(booking, fullDateStr) {
-  const start = dateOnly(booking.event_date || booking.date);
-  const end = dateOnly(booking.event_end_date || booking.event_date || booking.date) || start;
-  return dateListInclusive(start, end).includes(fullDateStr);
-}
-
 function getCustomerDashboardTodayDateValue() {
   if (typeof getTodayLocalDateString === "function") {
     return getTodayLocalDateString();
@@ -514,203 +608,337 @@ function getCustomerDashboardTodayDateValue() {
 }
 
 function renderCustomerCalendar() {
-  const titleEl = document.getElementById('customer-calendar-title');
-  const gridEl = document.getElementById('customer-calendar-grid');
-  if (!titleEl || !gridEl) return;
+  const titleEl =
+    document.getElementById(
+      "customer-calendar-title"
+    );
 
-  const current = customerBookingState.calendarDate || new Date();
-  const year = current.getFullYear();
-  const month = current.getMonth();
+  const gridEl =
+    document.getElementById(
+      "customer-calendar-grid"
+    );
 
-  titleEl.textContent = current.toLocaleDateString('en-PH', {
-    month: 'long',
-    year: 'numeric'
-  });
-
-  const firstDay = new Date(year, month, 1).getDay();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const todayStr = getCustomerDashboardTodayDateValue();
-  const ownBookingsByDate = {};
-  const unavailableDates = customerBookingState.unavailableDates instanceof Set
-    ? customerBookingState.unavailableDates
-    : new Set(customerBookingState.unavailableDates || []);
-
-  (customerBookingState.bookings || []).forEach(booking => {
-    const status = String(booking.status || '').toLowerCase();
-    if (status === 'cancelled' || status === 'canceled' || status === 'awaiting_payment') return;
-
-    const start = dateOnly(booking.event_date || booking.date);
-    const end = dateOnly(booking.event_end_date || booking.event_date || booking.date) || start;
-    const dates = dateListInclusive(start, end);
-
-    dates.forEach(dateStr => {
-      if (!ownBookingsByDate[dateStr]) ownBookingsByDate[dateStr] = [];
-      ownBookingsByDate[dateStr].push(booking);
-    });
-  });
-
-  let html = '';
-
-  for (let i = 0; i < firstDay; i++) {
-    html += '<div class="cal-day empty"></div>';
+  if (!titleEl || !gridEl) {
+    return;
   }
 
-  for (let day = 1; day <= daysInMonth; day++) {
-    const fullDateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    const ownBookings = ownBookingsByDate[fullDateStr] || [];
-    const hasOwnBooking = ownBookings.length > 0;
-    const hasBookings = hasOwnBooking || unavailableDates.has(fullDateStr);
-    const isToday = fullDateStr === todayStr;
-    const isPast = fullDateStr < todayStr;
-    const isSelected = customerBookingState.selectedDate === fullDateStr;
+  const current =
+    customerBookingState.calendarDate ||
+    new Date();
 
-    let cls = 'cal-day';
-    if (!hasBookings && !isPast) cls += ' available';
-    if (hasBookings) cls += ' has-booking';
-    if (hasOwnBooking) cls += ' has-own-booking';
-    if (isPast) cls += ' past-date';
-    if (isToday) cls += ' today';
-    if (isSelected) cls += ' selected';
+  const year =
+    current.getFullYear();
 
-    const statusLabel = isPast ? 'Past' : hasOwnBooking ? 'Your Booking' : hasBookings ? 'Booked' : 'Available';
-    const accessibleDayLabel = `${current.toLocaleDateString('en-PH', { month: 'long' })} ${day}, ${year}: ${statusLabel}${isToday ? ', Today' : ''}`;
-    const visibleLabels = `<span class="customer-cal-booking-label" title="${escHtml(statusLabel)}">${escHtml(statusLabel)}</span>`;
+  const month =
+    current.getMonth();
+
+  titleEl.textContent =
+    current.toLocaleDateString(
+      "en-PH",
+      {
+        month: "long",
+        year: "numeric"
+      }
+    );
+
+  const firstDay =
+    new Date(
+      year,
+      month,
+      1
+    ).getDay();
+
+  const daysInMonth =
+    new Date(
+      year,
+      month + 1,
+      0
+    ).getDate();
+
+    const todayStr =
+      getCustomerDashboardTodayDateValue();
+
+    let html = "";
+
+  for (
+    let i = 0;
+    i < firstDay;
+    i++
+  ) {
+    html +=
+      '<div class="cal-day empty"></div>';
+  }
+
+  for (
+    let day = 1;
+    day <= daysInMonth;
+    day++
+  ) {
+    const fullDateStr =
+      `${year}-${String(
+        month + 1
+      ).padStart(
+        2,
+        "0"
+      )}-${String(day).padStart(
+        2,
+        "0"
+      )}`;
+
+    const state =
+      getCustomerCalendarDateState(
+        fullDateStr
+      );
+
+    const isToday =
+      fullDateStr === todayStr;
+
+    const isPast =
+      fullDateStr < todayStr;
+
+    const isSelected =
+      customerBookingState
+        .selectedDate ===
+      fullDateStr;
+
+
+    let cls = `cal-day ${customerCalendarSemanticClass(state, { isPast })}`;
+
+    if (isToday) {
+      cls += " today";
+    }
+
+    if (isSelected) {
+      cls += " selected";
+    }
+
+    const labels =
+      getCustomerCalendarDateLabels(
+        state,
+        {
+          isPast
+        }
+      );
+
+    const statusParts =
+      labels.map(
+        label =>
+          label.text
+      );
+    const statusLabel =
+      statusParts.join(", ");
+
+    const accessibleDayLabel =
+      `${current.toLocaleDateString(
+        "en-PH",
+        {
+          month: "long"
+        }
+      )} ${day}, ${year}: ${statusLabel}${
+        isToday
+          ? ", Today"
+          : ""
+      }`;
+
+    const visibleLabels =
+      labels
+        .map(
+          label => `
+            <span
+              class="customer-cal-booking-label customer-cal-booking-label--${label.type}"
+              title="${escHtml(
+                label.text
+              )}"
+            >
+              ${escHtml(
+                label.text
+              )}
+            </span>
+          `
+        )
+        .join("");
 
     html += `
-      <button type="button" class="${cls} js-customer-calendar-day" data-date="${fullDateStr}" aria-label="${escHtml(accessibleDayLabel)}" aria-pressed="${isSelected ? 'true' : 'false'}">
-        <span class="customer-cal-date">${day}</span>
-        <span class="customer-cal-labels">${visibleLabels}</span>
+      <button
+        type="button"
+        class="${cls} js-customer-calendar-day"
+        data-date="${fullDateStr}"
+        aria-label="${escHtml(
+          accessibleDayLabel
+        )}"
+        aria-pressed="${
+          isSelected
+            ? "true"
+            : "false"
+        }"
+      >
+        <span class="customer-cal-date">
+          ${day}
+        </span>
+
+        <span class="customer-cal-labels">
+          ${visibleLabels}
+        </span>
       </button>
     `;
   }
 
-  gridEl.innerHTML = html;
-  renderCustomerCalendarDetails(customerBookingState.selectedDate || '');
+  gridEl.innerHTML =
+    html;
+
+  renderCustomerCalendarDetails(
+    customerBookingState
+      .selectedDate || ""
+  );
+}
+
+function serviceScheduleTouchesDate(schedule = {}, fullDateStr) {
+  const start = dateOnly(schedule.event_date);
+  const end = dateOnly(schedule.event_end_date || schedule.event_date) || start;
+  return Boolean(start && start <= fullDateStr && end >= fullDateStr);
+}
+
+function customerCalendarSemanticClass(state = {}, { isPast = false } = {}) {
+  if (state.isClosed) return "shop-closed";
+  if (state.availabilityKnown === false) return "availability-unknown";
+  if (state.hasScheduledEvents) return "has-service-booking";
+  return isPast ? "past-date" : "available";
+}
+
+function getCustomerCalendarDateState(fullDateStr) {
+  const scheduledEvents = (customerBookingState.serviceSchedule || [])
+    .filter(schedule => serviceScheduleTouchesDate(schedule, fullDateStr))
+    .sort((left, right) =>
+      String(left.event_start_time || "").localeCompare(String(right.event_start_time || ""))
+    );
+  return {
+    scheduledEvents,
+    availabilityKnown: customerBookingState.closureAvailabilityKnown !== false,
+    hasOwnEvent: scheduledEvents.some(schedule => Boolean(schedule.is_own)),
+    hasScheduledEvents: scheduledEvents.length > 0,
+    isClosed: (customerBookingState.closures || []).some(row => row.start_date <= fullDateStr && row.end_date >= fullDateStr),
+    eventOpen: !(customerBookingState.closures || []).some(row => row.start_date <= fullDateStr && row.end_date >= fullDateStr)
+  };
+}
+
+function getCustomerCalendarDateLabels(state, { isPast = false } = {}) {
+  const labels = [];
+  if (state.availabilityKnown === false) labels.push({ text: "Availability unavailable", type: "unavailable" });
+  if (state.isClosed) labels.push({ text: "Shop Closed", type: "shop-closed" });
+  if (state.hasScheduledEvents) {
+    labels.push({ text: "Bookings scheduled", type: "own-event" });
+  }
+  if (state.hasOwnEvent) {
+    labels.push({ text: "Your Booking", type: "your-booking" });
+  }
+  if (isPast) {
+    labels.push({ text: "Past", type: "past" });
+  } else if (!state.hasScheduledEvents && !state.isClosed && state.availabilityKnown !== false) {
+    labels.push({ text: "Scheduling Open", type: "event-open" });
+  }
+  return labels;
 }
 
 function renderCustomerCalendarDetails(fullDateStr) {
-  const labelEl = document.getElementById('customer-calendar-selected-label');
-  const contentEl = document.getElementById('customer-calendar-details-content');
+  const labelEl = document.getElementById("customer-calendar-selected-label");
+  const contentEl = document.getElementById("customer-calendar-details-content");
   if (!labelEl || !contentEl) return;
 
   if (!fullDateStr) {
-    labelEl.textContent = 'Select a date';
+    labelEl.textContent = "Select a date";
     contentEl.innerHTML = `
       <div class="customer-calendar-empty">
         <div class="empty-icon"><span class="material-symbols-rounded">calendar_month</span></div>
         <h3>No date selected</h3>
-        <p class="customer-section-copy">Click a date on the calendar to view availability.</p>
-      </div>
-    `;
+        <p class="customer-section-copy">Click a date to view Service-based event schedules.</p>
+      </div>`;
     return;
   }
 
-  const ownBookings = (customerBookingState.bookings || []).filter(booking => {
-    const status = String(booking.status || '').toLowerCase();
-    return status !== 'cancelled'
-      && status !== 'canceled'
-      && status !== 'awaiting_payment'
-      && bookingTouchesDate(booking, fullDateStr);
+  const dateLabel = formatCustomerDate(fullDateStr, {
+    month: "long",
+    day: "numeric",
+    year: "numeric"
   });
-  const unavailableDates = customerBookingState.unavailableDates instanceof Set
-    ? customerBookingState.unavailableDates
-    : new Set(customerBookingState.unavailableDates || []);
-  const isUnavailable = unavailableDates.has(fullDateStr);
-  const dateLabel = formatCustomerDate(fullDateStr, { month: 'long', day: 'numeric', year: 'numeric' });
-  const todayStr = getCustomerDashboardTodayDateValue();
+  const state = getCustomerCalendarDateState(fullDateStr);
+  const isPast = fullDateStr < getCustomerDashboardTodayDateValue();
 
-  if (fullDateStr < todayStr) {
-    labelEl.textContent = `${dateLabel} - Past`;
+  if (state.availabilityKnown === false && !state.hasScheduledEvents) {
+    labelEl.textContent = `${dateLabel} - Availability unavailable`;
+    contentEl.innerHTML = '<div class="customer-calendar-empty"><h3>Availability is temporarily unavailable</h3><p>Please refresh the calendar before choosing a schedule.</p></div>';
+    return;
+  }
+  if (state.isClosed && !state.hasScheduledEvents) {
+    labelEl.textContent = `${dateLabel} - Shop Closed`;
+    contentEl.innerHTML = `<div class="customer-calendar-empty shop-closed"><span class="material-symbols-rounded" aria-hidden="true">event_busy</span><h3>Shop Closed</h3><p>Please choose another date for a new event booking.</p></div>`;
+    return;
+  }
+  if (!state.hasScheduledEvents) {
+    labelEl.textContent = `${dateLabel} - ${isPast ? "Past" : "Scheduling Open"}`;
     contentEl.innerHTML = `
       <div class="customer-calendar-empty">
-        <div class="empty-icon"><span class="material-symbols-rounded">event_busy</span></div>
-        <h3>Past dates cannot be booked.</h3>
-      </div>
-    `;
+        <div class="empty-icon"><span class="material-symbols-rounded">${isPast ? "history" : "event_available"}</span></div>
+        <h3>${isPast ? "No Service Booking is shown for this date." : "Scheduling Open - no Service Booking is currently shown."}</h3>
+        <p class="customer-section-copy">${isPast
+          ? "This calendar is informational and does not show rental bookings or Shop Item orders."
+          : "Availability still depends on the services and event times you select during checkout."}</p>
+      </div>`;
     return;
   }
 
-  if (!ownBookings.length && !isUnavailable) {
-    labelEl.textContent = `${dateLabel} - Available`;
-    contentEl.innerHTML = `
-      <div class="customer-calendar-empty">
-        <div class="empty-icon"><span class="material-symbols-rounded">event_available</span></div>
-        <h3>This date is available.</h3>
-        <p class="customer-section-copy">There are no active bookings scheduled on this date.</p>
-        <div class="customer-calendar-action-row">
-          <button type="button" class="btn btn-outline btn-sm" data-csp-click="custNav" data-csp-arg-0="packages" data-csp-arg-0-kind="string">Browse Packages</button>
-          <button type="button" class="btn btn-outline btn-sm" data-csp-click="custNav" data-csp-arg-0="rentals" data-csp-arg-0-kind="string">Browse Rentals</button>
-          <button type="button" class="btn btn-primary btn-sm" data-csp-click="custNav" data-csp-arg-0="services" data-csp-arg-0-kind="string">Book a Service</button>
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  if (!ownBookings.length) {
-    labelEl.textContent = `${dateLabel} - Booked`;
-    contentEl.innerHTML = `
-      <div class="customer-calendar-empty">
-        <div class="empty-icon"><span class="material-symbols-rounded">event_busy</span></div>
-        <h3>This date is booked/unavailable.</h3>
-        <p class="customer-section-copy">Private customer details are hidden. Please choose another date.</p>
-      </div>
-    `;
-    return;
-  }
-
-  labelEl.textContent = `${dateLabel} - Your Booking`;
-
+  labelEl.textContent = `${dateLabel} - ${state.isClosed ? "Shop Closed - " : ""}Scheduled Events`;
   contentEl.innerHTML = `
-    <div class="customer-calendar-detail-list">
-      ${ownBookings.map(booking => `
-        <article class="customer-calendar-detail-card customer-calendar-own-booking-card">
-          <header class="customer-calendar-own-booking-head">
-            <div class="customer-calendar-own-identity">
-              <div class="customer-calendar-own-kicker"><span class="material-symbols-rounded">verified</span>Your Booking</div>
-              <div class="customer-calendar-booking-date">${escHtml(dateLabel)}</div>
-              <span class="customer-calendar-booking-code">${escHtml(booking.booking_code || booking.id)}</span>
-              <h3 class="customer-calendar-booking-event">${escHtml(booking.event || booking.event_type || booking.pkg || 'Booking')}</h3>
-            </div>
-          </header>
-          <div class="customer-calendar-booking-meta-grid">
-            <div class="customer-calendar-booking-meta-item">
-              <span class="customer-calendar-booking-meta-label"><span class="material-symbols-rounded">category</span>Package / Service</span>
-              <strong>${escHtml(booking.pkg || booking.package_name || booking.service_name || 'Booking')}</strong>
-            </div>
-            <div class="customer-calendar-booking-meta-item">
-              <span class="customer-calendar-booking-meta-label"><span class="material-symbols-rounded">location_on</span>Venue</span>
-              <strong>${escHtml(booking.venue_address || 'Venue not provided')}</strong>
-            </div>
-            <div class="customer-calendar-booking-meta-item">
-              <span class="customer-calendar-booking-meta-label"><span class="material-symbols-rounded">payments</span>Payment</span>
-              <span class="badge customer-calendar-status-badge badge-${escHtml(booking.payment_status || 'unpaid')}">${escHtml(booking.payment_status || 'unpaid')}</span>
-            </div>
-            <div class="customer-calendar-booking-meta-item">
-              <span class="customer-calendar-booking-meta-label"><span class="material-symbols-rounded">task_alt</span>Booking Status</span>
-              <span class="badge customer-calendar-status-badge badge-${escHtml(booking.status || 'pending')}">${escHtml(booking.status || 'pending')}</span>
-            </div>
-          </div>
-          <div class="customer-calendar-action-row customer-calendar-own-actions">
-            <button type="button" class="btn btn-primary btn-sm js-customer-nav-bookings" data-filter="all"><span class="material-symbols-rounded">event_note</span>View Booking</button>
-            ${Number(booking.balance || 0) > 0 ? `<button type="button" class="btn btn-primary btn-sm js-customer-pay-balance" data-booking-id="${escHtml(String(booking.booking_id || booking.id))}">Pay Balance</button>` : ""}
-            ${booking.booking_qr_token ? `<button type="button" class="btn btn-outline btn-sm js-customer-booking-receipt" data-booking-id="${escHtml(String(booking.booking_id || booking.id))}"><span class="material-symbols-rounded">receipt_long</span>View Receipt</button>` : ""}
-          </div>
-        </article>
-      `).join('')}
+    <div class="customer-calendar-date-notice customer-calendar-date-notice--event">
+      <span class="material-symbols-rounded" aria-hidden="true">info</span>
+      <div>
+        <strong>Service schedules are shown for awareness only.</strong>
+        <p>Other bookings do not necessarily make this time unavailable. Availability depends on the services you select.</p>
+      </div>
     </div>
-  `;
+    <div class="customer-calendar-detail-list">
+      ${state.scheduledEvents.map(schedule => {
+        const timeLabel = customerCalendarScheduleTimeLabel(schedule);
+        return `
+          <article class="customer-calendar-detail-card customer-calendar-own-booking-card customer-calendar-own-booking-card--event">
+            <header class="customer-calendar-own-booking-head">
+              <div class="customer-calendar-own-identity">
+                <div class="customer-calendar-own-kicker customer-calendar-own-kicker--event">
+                  <span class="material-symbols-rounded">schedule</span>
+                  ${escHtml(timeLabel)}
+                </div>
+                <h3 class="customer-calendar-booking-event">${schedule.is_own ? "Your Booking" : "Service Booking"}</h3>
+              </div>
+            </header>
+            ${schedule.is_own ? `
+              <div class="customer-calendar-action-row customer-calendar-own-actions">
+                <button type="button" class="btn btn-primary btn-sm js-customer-nav-bookings" data-filter="all">
+                  <span class="material-symbols-rounded">event_note</span>
+                  View Booking
+                </button>
+              </div>` : ""}
+          </article>`;
+      }).join("")}
+    </div>`;
 }
 
-function changeCustomerCalendarMonth(step) {
+async function changeCustomerCalendarMonth(step) {
   customerBookingState.calendarDate.setMonth(customerBookingState.calendarDate.getMonth() + step);
+  customerBookingState.serviceSchedule = [];
+  renderCustomerCalendar();
+  const requestedRange = customerServiceScheduleMonthRange(customerBookingState.calendarDate).key;
+  const rows = await requestCustomerServiceSchedule(customerBookingState.calendarDate);
+  if (customerServiceScheduleMonthRange(customerBookingState.calendarDate).key !== requestedRange) return;
+  customerBookingState.serviceSchedule = rows;
   renderCustomerCalendar();
 }
 
-function goCustomerCalendarToday() {
+async function goCustomerCalendarToday() {
   const todayStr = getCustomerDashboardTodayDateValue();
   customerBookingState.calendarDate = CustomerUiUtils.parseLocalDate(todayStr);
   customerBookingState.selectedDate = todayStr;
+  customerBookingState.serviceSchedule = [];
+  renderCustomerCalendar();
+  customerBookingState.serviceSchedule = await requestCustomerServiceSchedule(customerBookingState.calendarDate);
   renderCustomerCalendar();
 }
 

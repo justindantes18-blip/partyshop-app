@@ -49,7 +49,7 @@ async function loadAiBuilderConfigurationManifest(snapshot, planType) {
   const serviceMap = new Map(services.map(service => [Number(service.id), service]));
   const inventoryIds = [...new Set([...selection.rentals, ...selection.shopItems].map(item => Number(item.id)))];
   const inventoryRows = inventoryIds.length ? await dbQuery("SELECT * FROM inventory WHERE id IN (?)", [inventoryIds]) : [];
-  const variantRows = inventoryIds.length ? await dbQuery("SELECT id, inventory_id, TRIM(CONCAT_WS(' / ', NULLIF(color, ''), NULLIF(size, ''))) AS variant_name, quantity, status, price_adjustment FROM inventory_variants WHERE inventory_id IN (?) AND status = 'available' ORDER BY inventory_id, id", [inventoryIds]) : [];
+  const variantRows = inventoryIds.length ? await dbQuery("SELECT id, inventory_id, TRIM(CONCAT_WS(' / ', NULLIF(color, ''), NULLIF(size, ''))) AS variant_name, quantity, status, price_adjustment FROM inventory_variants WHERE inventory_id IN (?) AND LOWER(status) IN ('available','active','low') ORDER BY inventory_id, id", [inventoryIds]) : [];
   const setComponentRows = inventoryIds.length ? await dbQuery("SELECT isc.set_inventory_id, isc.component_inventory_id, isc.quantity_per_set, i.item_name, i.status FROM inventory_set_components isc JOIN inventory i ON i.id = isc.component_inventory_id WHERE isc.set_inventory_id IN (?) ORDER BY isc.set_inventory_id, isc.component_inventory_id", [inventoryIds]) : [];
   const inventoryMap = new Map(inventoryRows.map(row => [Number(row.id), row]));
   const inventoryConfiguration = id => {
@@ -124,12 +124,52 @@ async function loadAiBuilderConfigurationManifest(snapshot, planType) {
       const service = packageServiceMap.get(Number(relation.service_id));
       if (!service) { if (included) throw Object.assign(new Error("A Package Service is no longer available."), { statusCode: 409 }); continue; }
       const allowedStyleIds = new Set(relation.allowed_serving_style_ids || []); const allowedDishIds = new Set(relation.allowed_dish_ids || []);
-      components.push({ key: `${included ? "package_service" : "package_service_addon"}:${selection.baseId}:${relation.service_id}`, kind: included ? "package_service" : "package_service_addon", id: Number(relation.service_id), package_id: Number(selection.baseId), name: service.service_name || relation.service_name, quantity: Math.max(1, Number(relation.qty || 1)), included, optional: !included, composition_editable: false, unit_price: included ? 0 : Number(relation.service_price || 0), configuration_required: Boolean(relation.requires_reference_image || relation.requires_catering_dish_selection || relation.requires_serving_style_selection || relation.requires_coverage_type_selection || relation.requires_duration_selection || relation.requires_deliverable_selection), configuration: { category: normalizeServiceCategory(service.category), customization_available: normalizeDatabaseFlag(service.is_customizable) === 1, min_pax: service.min_pax == null ? null : Number(service.min_pax), max_pax: service.max_pax == null ? null : Number(service.max_pax), serving_styles: (relation.serving_styles || []).filter(row => !allowedStyleIds.size || allowedStyleIds.has(Number(row.id))), dish_category_rules: relation.effective_dish_category_rules || [], dishes: (relation.dishes || []).filter(row => allowedDishIds.has(Number(row.id))).map(row => ({ ...row, addon_price: Number(row.additional_price || 0) })), coverage_types: relation.allowed_coverage_types || [], deliverables: relation.allowed_deliverables || [], option_groups: relation.option_groups || [], requires_reference_image: Boolean(relation.requires_reference_image), requires_serving_style_selection: Boolean(relation.requires_serving_style_selection), requires_catering_dish_selection: Boolean(relation.requires_catering_dish_selection), requires_coverage_type_selection: Boolean(relation.requires_coverage_type_selection), requires_deliverable_selection: Boolean(relation.requires_deliverable_selection), deliverables_required: Number(relation.deliverables_required || 0), requires_duration_selection: Boolean(relation.requires_duration_selection), min_duration: Number(relation.min_allowed_hours ?? relation.default_included_hours ?? 1), max_duration: relation.max_allowed_hours == null ? null : Number(relation.max_allowed_hours), catering_pax: normalizeServiceCategory(service.category) === "Catering" ? snapshot.request.cateringPax : null } });
+      components.push({ key: `${included ? "package_service" : "package_service_addon"}:${selection.baseId}:${relation.service_id}`, kind: included ? "package_service" : "package_service_addon", id: Number(relation.service_id), package_id: Number(selection.baseId), name: service.service_name || relation.service_name, quantity: Math.max(1, Number(relation.qty || 1)), included, optional: !included, composition_editable: false, unit_price: included ? 0 : Number(relation.service_price || 0), configuration_required: Boolean(relation.requires_reference_image || relation.requires_catering_dish_selection || relation.requires_serving_style_selection || relation.requires_coverage_type_selection || relation.requires_duration_selection || relation.requires_deliverable_selection), configuration: { category: normalizeServiceCategory(service.category), customization_available: normalizeDatabaseFlag(service.is_customizable) === 1, min_pax: service.min_pax == null ? null : Number(service.min_pax), max_pax: service.max_pax == null ? null : Number(service.max_pax), serving_styles: (relation.serving_styles || []).filter(row => !allowedStyleIds.size || allowedStyleIds.has(Number(row.id))), dish_category_rules: relation.effective_dish_category_rules || [], dishes: (relation.dishes || []).filter(row => allowedDishIds.has(Number(row.id))).map(row => ({ ...row, addon_price: Number(row.additional_price || 0) })), coverage_types: relation.allowed_coverage_types || [], deliverables: relation.allowed_deliverables || [], option_groups: relation.option_groups || [], requires_reference_image: Boolean(relation.requires_reference_image), requires_serving_style_selection: Boolean(relation.requires_serving_style_selection), requires_catering_dish_selection: Boolean(relation.requires_catering_dish_selection), requires_coverage_type_selection: Boolean(relation.requires_coverage_type_selection), requires_deliverable_selection: Boolean(relation.requires_deliverable_selection), deliverables_required: Number(relation.deliverables_required || 0), requires_duration_selection: Boolean(relation.requires_duration_selection), min_duration: Number(relation.min_allowed_hours ?? relation.default_included_hours ?? 1), max_duration: relation.max_allowed_hours == null ? (service.max_coverage_hours == null ? null : Number(service.max_coverage_hours)) : Number(relation.max_allowed_hours), catering_pax: normalizeServiceCategory(service.category) === "Catering" ? snapshot.request.cateringPax : null } });
     }
     const packageManifestItems = packageComponents.inventoryItems;
     const packageInventoryIds = packageManifestItems.map(item => Number(item.inventory_id)).filter(Boolean);
-    const packageVariants = packageInventoryIds.length ? await dbQuery("SELECT id, inventory_id, TRIM(CONCAT_WS(' / ', NULLIF(color, ''), NULLIF(size, ''))) AS variant_name, quantity, status, price_adjustment FROM inventory_variants WHERE inventory_id IN (?) AND status = 'available' ORDER BY inventory_id, id", [packageInventoryIds]) : [];
-    for (const item of packageManifestItems) { const variants = packageVariants.filter(row => Number(row.inventory_id) === Number(item.inventory_id)); const included = normalizeDatabaseFlag(item.is_included) === 1 && normalizeDatabaseFlag(item.is_priced_addon) !== 1; components.push({ key: `${included ? "package_item" : "package_item_addon"}:${selection.baseId}:${item.inventory_id}`, kind: included ? "package_item" : "package_item_addon", id: Number(item.inventory_id), package_id: Number(selection.baseId), name: item.item_name, quantity: Math.max(1, Number(item.qty_needed || 1)), included, optional: !included, composition_editable: false, unit_price: included ? 0 : Number(item.price || 0), configuration_required: Boolean(item.requires_variant_selection || item.requires_reference_image), configuration: { item_type: item.item_type, status: item.status, available_quantity: Number(item.available_quantity || 0), variants, requires_variant_selection: Boolean(item.requires_variant_selection), requires_reference_image: Boolean(item.requires_reference_image), customization_available: normalizeDatabaseFlag(item.is_customizable) === 1, price_unit: item.price_unit || "per item", pieces_per_pack: item.pieces_per_pack == null ? null : Number(item.pieces_per_pack), capacity_per_set: item.capacity_per_set == null ? null : Number(item.capacity_per_set), billing_quantity: Math.max(1, Number(item.qty_needed || 1)), quantity_fixed: included } }); }
+    const packageVariants = packageInventoryIds.length ? await dbQuery("SELECT id, inventory_id, TRIM(CONCAT_WS(' / ', NULLIF(color, ''), NULLIF(size, ''))) AS variant_name, quantity, status, price_adjustment FROM inventory_variants WHERE inventory_id IN (?) AND LOWER(status) IN ('available','active','low') ORDER BY inventory_id, id", [packageInventoryIds]) : [];
+    for (const item of packageManifestItems) {
+      const variants = packageVariants.filter(row =>
+        Number(row.inventory_id) === Number(item.inventory_id)
+      );
+      const included = normalizeDatabaseFlag(item.is_included) === 1 &&
+        normalizeDatabaseFlag(item.is_priced_addon) !== 1;
+      components.push({
+        key: `${included ? "package_item" : "package_item_addon"}:${selection.baseId}:${item.inventory_id}`,
+        kind: included ? "package_item" : "package_item_addon",
+        id: Number(item.inventory_id),
+        package_id: Number(selection.baseId),
+        package_item_id: Number(item.package_item_id),
+        name: item.item_name,
+        quantity: Math.max(1, Number(item.qty_needed || 1)),
+        included,
+        optional: !included,
+        composition_editable: false,
+        unit_price: included ? 0 : Number(item.price || 0),
+        configuration_required: Boolean(
+          item.requires_variant_selection || item.requires_reference_image
+        ),
+        configuration: {
+          item_type: item.item_type,
+          status: item.status,
+          available_quantity: Number(item.available_quantity || 0),
+          variants,
+          requires_variant_selection: Boolean(item.requires_variant_selection),
+          requires_reference_image: Boolean(item.requires_reference_image),
+          customization_available: normalizeDatabaseFlag(item.is_customizable) === 1,
+          price_unit: item.price_unit || "per item",
+          pieces_per_pack: item.pieces_per_pack == null
+            ? null
+            : Number(item.pieces_per_pack),
+          capacity_per_set: item.capacity_per_set == null
+            ? null
+            : Number(item.capacity_per_set),
+          billing_quantity: Math.max(1, Number(item.qty_needed || 1)),
+          quantity_fixed: true
+        }
+      });
+    }
   }
   for (const item of [...plan.rentals.map(row => ({ ...row, kind: "rental" })), ...plan.shop_items.map(row => ({ ...row, kind: "shop_item" }))]) {
     const configuration = { ...inventoryConfiguration(item.id), requested_quantity: Number(item.requested_quantity || item.quantity), billing_quantity: Number(item.billing_quantity || item.quantity), coverage_quantity: Number(item.coverage_quantity || item.quantity), billing_unit_label: item.billing_unit_label || "items", capacity_based: Boolean(item.capacity_based), quantity_fixed: true };
@@ -188,7 +228,7 @@ function validateTrustedAiConfiguration({ manifest, storedComponents = {}, previ
     const dishIds = Array.isArray(saved.dishIds) ? saved.dishIds.map(Number) : []; if (new Set(dishIds).size !== dishIds.length || dishIds.some(id => !(config.dishes || []).some(row => Number(row.id) === id))) throw Object.assign(new Error(`${component.name} menu changed. Review the configuration again.`), { statusCode: 409 });
     const optionIds = Array.isArray(saved.optionIds) ? saved.optionIds.map(Number) : []; const optionGroups = config.option_groups || []; const options = optionGroups.flatMap(group => group.options || []); if (new Set(optionIds).size !== optionIds.length || optionIds.some(id => !options.some(row => Number(row.id) === id))) throw Object.assign(new Error(`${component.name} options changed. Review the configuration again.`), { statusCode: 409 });
     const deliverableIds = Array.isArray(saved.deliverableIds) ? saved.deliverableIds.map(Number) : []; if (new Set(deliverableIds).size !== deliverableIds.length || deliverableIds.some(id => !(config.deliverables || []).some(row => Number(row.id) === id))) throw Object.assign(new Error(`${component.name} deliverables changed. Review the configuration again.`), { statusCode: 409 });
-    const coverageId = Number(saved.coverageTypeId || 0) || null; const duration = saved.durationHours == null ? null : Number(saved.durationHours);
+    const coverageId = Number(saved.coverageTypeId || 0) || null; const duration = config.requires_duration_selection ? Number(config.max_duration ?? config.min_duration) : null;
     if (coverageId && !(config.coverage_types || []).some(row => Number(row.id ?? row.coverage_type_id) === coverageId)) throw Object.assign(new Error(`${component.name} coverage changed. Review the configuration again.`), { statusCode: 409 });
     if (duration != null && (!Number.isFinite(duration) || duration < Number(config.min_duration || 1) || config.max_duration != null && duration > Number(config.max_duration))) throw Object.assign(new Error(`${component.name} duration limits changed. Review the configuration again.`), { statusCode: 409 });
     let complete = !component.configuration_required;

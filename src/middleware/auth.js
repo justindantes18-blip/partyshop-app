@@ -92,7 +92,10 @@ function destroyCurrentSession(req, res) {
   });
 }
 
-async function loadCurrentSessionUser(req) {
+async function loadCurrentSessionUser(
+  req,
+  { persistSession = true } = {}
+) {
   const userId = Number(
     req.session?.user?.id || 0
   );
@@ -168,9 +171,47 @@ async function loadCurrentSessionUser(req) {
 
   req.session.user = currentUser;
 
-  await saveCurrentSession(req);
+  if (persistSession) {
+    await saveCurrentSession(req);
+  }
 
   return currentUser;
+}
+
+function reloadCurrentSession(req) {
+  return new Promise((resolve, reject) => {
+    if (!req.session || typeof req.session.reload !== "function") {
+      reject(Object.assign(
+        new Error("Session is unavailable."),
+        { code: "SESSION_UNAVAILABLE" }
+      ));
+      return;
+    }
+
+    req.session.reload(error => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+async function revalidateRealtimeSession(req) {
+  await reloadCurrentSession(req);
+
+  const expiresAt = req.session?.cookie?.expires
+    ? new Date(req.session.cookie.expires).getTime()
+    : null;
+
+  if (expiresAt && expiresAt <= Date.now()) {
+    return null;
+  }
+
+  return loadCurrentSessionUser(req, {
+    persistSession: false
+  });
 }
 
 async function handleSessionValidationFailure(
@@ -285,6 +326,46 @@ async function requireBackOffice(
       return res.status(403).json({
         message:
           "Back-office access required."
+      });
+    }
+
+    req.authUser = user;
+    next();
+  } catch (error) {
+    return handleSessionValidationFailure(
+      req,
+      res,
+      error
+    );
+  }
+}
+
+async function requireAdmin(
+  req,
+  res,
+  next
+) {
+  if (!req.session?.user?.id) {
+    return res.status(401).json({
+      message: "Authentication required."
+    });
+  }
+
+  try {
+    const user =
+      await loadCurrentSessionUser(req);
+
+    if (!user) {
+      return res.status(401).json({
+        message:
+          "Authentication required."
+      });
+    }
+
+    if (user.role !== "admin") {
+      return res.status(403).json({
+        message:
+          "Administrator access required."
       });
     }
 
@@ -564,9 +645,12 @@ module.exports = {
   saveCurrentSession,
   destroyCurrentSession,
   loadCurrentSessionUser,
+  reloadCurrentSession,
+  revalidateRealtimeSession,
   handleSessionValidationFailure,
   requireAuth,
   requireBackOffice,
+  requireAdmin,
   requireCustomer,
   loadOptionalSessionUser,
   getBackOfficeActor,

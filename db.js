@@ -25,12 +25,6 @@ const pool = mysql.createPool({
   connectTimeout: 10000
 });
 
-/*
- * Set every newly created pooled connection
- * to UTC. This prevents NOW(), CURDATE(), and
- * timestamp handling from depending on the
- * server computer's timezone.
- */
 pool.on(
   "connection",
   connection => {
@@ -54,37 +48,15 @@ pool.on(
  * Verify that the database is reachable when
  * the application starts.
  */
-pool.getConnection(
+pool.ready = new Promise((resolve, reject) => pool.getConnection(
   (error, connection) => {
     if (error) {
       console.error(
         "Database connection failed:",
-        error.message
+        error.code || "UNKNOWN_ERROR"
       );
 
-      console.error(
-        "Trying to connect to:",
-        {
-          host:
-            process.env.DB_HOST ||
-            "127.0.0.1",
-
-          port:
-            Number(
-              process.env.DB_PORT ||
-              3306
-            ),
-
-          user:
-            process.env.DB_USER ||
-            "root",
-
-          database:
-            process.env.DB_NAME ||
-            "partyshop_db"
-        }
-      );
-
+      reject(error);
       return;
     }
 
@@ -101,6 +73,11 @@ pool.getConnection(
             AS session_now
       `,
       (timezoneError, rows) => {
+        if (!timezoneError && rows?.[0]?.session_time_zone !== "+00:00") {
+          timezoneError = Object.assign(new Error("Database UTC initialization failed."), {
+            code: "DB_TIMEZONE_MISMATCH"
+          });
+        }
         if (timezoneError) {
           console.error(
             "Database timezone check failed:",
@@ -108,6 +85,9 @@ pool.getConnection(
             timezoneError.name ||
             "UNKNOWN_ERROR"
           );
+          connection.destroy();
+          reject(timezoneError);
+          return;
         } else {
           console.log(
             "Database connected:",
@@ -117,23 +97,23 @@ pool.getConnection(
                   ?.session_time_zone ||
                 "unknown",
 
-              utcMode:
-                String(
-                  rows?.[0]?.utc_now ||
-                  ""
-                ) ===
-                String(
-                  rows?.[0]?.session_now ||
-                  ""
-                )
+          utcMode:
+            rows?.[0]?.utc_now instanceof Date &&
+            rows?.[0]?.session_now instanceof Date &&
+            rows[0].utc_now.getTime() ===
+            rows[0].session_now.getTime()
             }
           );
         }
 
         connection.release();
+        resolve();
       }
     );
   }
-);
+));
+// Imports outside the server may only use the pool. The server awaits the
+// original promise before listening; attach a handler immediately as well.
+pool.ready.catch(() => {});
 
 module.exports = pool;

@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 .env
 .env.*
 !.env.example
@@ -12,3 +12,16 @@ uploads/*
 !uploads/.gitkeep
 
 desktop.ini
+
+# Local verifier dependencies and sensitive manual fixtures are never deployed.
+face-verifier/venv/
+face-verifier/.venv/
+**/__pycache__/
+*.pyc
+face-verifier/test-images/
+# Existing ad-hoc bundles can contain secrets and private data.
+/*.zip
+scripts/backups/
+
+# Private refund-chat attachments (never commit or web-serve)
+private-uploads/

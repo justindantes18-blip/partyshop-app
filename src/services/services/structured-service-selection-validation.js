@@ -1,5 +1,6 @@
 const path = require("path");
 const { evaluateServiceEventCompatibility } = require("./service-event-compatibility");
+const { resolveCanonicalServiceDuration } = require("./canonical-service-duration");
 
 function createStructuredServiceSelectionValidator({
   dbQuery,
@@ -14,7 +15,7 @@ function createStructuredServiceSelectionValidator({
   isLightOperatorService,
   normalizeCheckoutEventTypeKey
 }) {
-    async function validateStructuredServiceSelections(selections, uploadedReferences = [], eventType = "", packageId = null, guestCount = null, packageComponents = null, trustedCateringPax = null) {
+    async function validateStructuredServiceSelections(selections, uploadedReferences = [], eventType = "", packageId = null, guestCount = null, packageComponents = null, trustedCateringPax = null, { previewMode = false } = {}) {
   const services = Array.isArray(selections) ? selections : [];
   const submittedServiceIds = services.map(service => Number(service?.service_id || 0));
   if (submittedServiceIds.some(serviceId => !Number.isInteger(serviceId) || serviceId <= 0)) {
@@ -26,7 +27,7 @@ function createStructuredServiceSelectionValidator({
   if (Number(packageId) > 0) {
     const packageRows = (packageComponents || await loadTrustedPackageComponents(packageId)).services;
     const requiredIds = packageRows
-      .filter(row => normalizeDatabaseFlag(row.is_included) === 1 && (isHostService(row) || isPhotographyService(row) || isKidsEntertainmentService(row) || isSoundOperatorService(row) || isLightOperatorService(row)))
+      .filter(row => normalizeDatabaseFlag(row.is_included) === 1)
       .map(row => Number(row.service_id));
     const submittedIds = new Set(services.map(row => Number(row.service_id)).filter(Boolean));
     if (requiredIds.some(serviceId => !submittedIds.has(serviceId))) throw Object.assign(new Error("Complete the required package service configuration before continuing."), { statusCode: 400 });
@@ -72,23 +73,87 @@ function createStructuredServiceSelectionValidator({
     const optionRows = !supportsOptionGroups ? [] : await dbQuery("SELECT * FROM service_options WHERE service_id = ? AND status = 'active' ORDER BY group_id, sort_order, id", [service.id]);
     const supportedEventTypes = eventTypesByService.get(Number(service.id)) || [];
     const eventCompatibility = evaluateServiceEventCompatibility({ ...service, event_types: supportedEventTypes }, eventType);
-    if (!eventCompatibility.supported) throw Object.assign(new Error(eventCompatibility.message), { statusCode: 400 });
+    if ((!previewMode || String(eventType || "").trim()) && !eventCompatibility.supported) {
+      throw Object.assign(new Error(eventCompatibility.message), { statusCode: 400 });
+    }
+    const consistencyConfiguration = {
+      service_facts: {
+        service_name: service.service_name,
+        category: service.category,
+        price_unit: service.price_unit,
+        min_pax: service.min_pax,
+        max_pax: service.max_pax,
+        min_coverage_hours: service.min_coverage_hours,
+        max_coverage_hours: service.max_coverage_hours,
+        overtime_rate: service.overtime_rate,
+        personnel_count: service.personnel_count,
+        max_audience: service.max_audience,
+        requires_reference_image: service.requires_reference_image,
+        customer_options_schema: service.customer_options_schema
+      },
+      event_compatibility: {
+        service_id: Number(service.id),
+        applies_to_all_events: normalizeDatabaseFlag(service.applies_to_all_events),
+        event_types: [...new Set(supportedEventTypes.map(value => String(value || "").trim()).filter(Boolean))].sort()
+      },
+      option_groups: [],
+      option_groups_applicable: supportsOptionGroups,
+      options: [],
+      catering: null,
+      photography: null
+    };
     let addons = 0;
     let cateringSelection = null;
     if (isCatering) {
+      const selectedCateringPax = Number(
+        trustedCateringPax ??
+        (packageService ? guestCount : submitted.catering_pax ?? submitted.guest_count)
+      );
       await resolveTrustedBookingGuestCount({
-        submittedGuestCount: trustedCateringPax ?? guestCount,
+        submittedGuestCount: selectedCateringPax,
         structuredServices: [{
           category: canonicalCategory,
           min_pax: service.min_pax,
-          max_pax: service.max_pax
+          max_pax: service.max_pax,
+          catering_pax: selectedCateringPax
         }]
       });
-      const [styleRows, ruleRows, dishRows] = await Promise.all([
-        dbQuery("SELECT id, style_name FROM service_serving_styles WHERE service_id = ? AND status = 'active' ORDER BY sort_order, id", [service.id]),
-        dbQuery("SELECT id, category_name, min_choices, max_choices, is_required FROM service_dish_category_rules WHERE service_id = ? AND status = 'active' ORDER BY sort_order, id", [service.id]),
-        dbQuery("SELECT id, dish_name, dish_category FROM service_dishes WHERE service_id = ? AND status = 'available' ORDER BY sort_order, id", [service.id])
+      const [allStyleRows, serviceRuleRows, dishRows, packageStyleRows, packageRuleRows] = await Promise.all([
+        dbQuery("SELECT id, service_id, style_name, status FROM service_serving_styles WHERE service_id = ? AND status = 'active' ORDER BY sort_order, id", [service.id]),
+        dbQuery("SELECT id, service_id, category_name, min_choices, max_choices, is_required, status FROM service_dish_category_rules WHERE service_id = ? AND status = 'active' ORDER BY sort_order, id", [service.id]),
+        dbQuery("SELECT id, service_id, dish_name, dish_category, status FROM service_dishes WHERE service_id = ? AND status = 'available' ORDER BY sort_order, id", [service.id]),
+        packageService
+          ? dbQuery("SELECT package_id, service_id, serving_style_id FROM package_service_serving_styles WHERE package_id = ? AND service_id = ? ORDER BY serving_style_id", [Number(packageId), service.id])
+          : Promise.resolve([]),
+        packageService && String(packageService.dish_rule_mode || "inherit").toLowerCase() === "override"
+          ? dbQuery("SELECT id, package_service_id, category_name, min_choices, max_choices, is_required, status FROM package_service_dish_category_rules WHERE package_service_id = ? AND status = 'active' ORDER BY sort_order, id", [Number(packageService.id)])
+          : Promise.resolve([])
       ]);
+      const allowedStyleIds = new Set(packageStyleRows.map(row => Number(row.serving_style_id)));
+      if (
+        packageService &&
+        normalizeDatabaseFlag(packageService.requires_serving_style_selection) === 1 &&
+        !packageStyleRows.length
+      ) {
+        throw Object.assign(
+          new Error("The Package Catering serving styles are unavailable. Please ask staff to review this Package."),
+          { statusCode: 409, code: "PACKAGE_CATERING_STYLES_UNAVAILABLE" }
+        );
+      }
+      const styleRows = packageService && packageStyleRows.length
+        ? allStyleRows.filter(row => allowedStyleIds.has(Number(row.id)))
+        : allStyleRows;
+      if (
+        packageService &&
+        String(packageService.dish_rule_mode || "inherit").toLowerCase() === "override" &&
+        !packageRuleRows.length
+      ) {
+        throw Object.assign(
+          new Error("The Package Catering menu rules are unavailable. Please ask staff to review this Package."),
+          { statusCode: 409, code: "PACKAGE_CATERING_RULES_UNAVAILABLE" }
+        );
+      }
+      const ruleRows = packageRuleRows.length ? packageRuleRows : serviceRuleRows;
       const submittedStyleId = Number(submitted.serving_style_id || 0);
       const trustedStyle = styleRows.find(row => Number(row.id) === submittedStyleId) || null;
       if (styleRows.length && !trustedStyle) throw Object.assign(new Error(submittedStyleId ? "The selected serving style is no longer available." : "Choose one Catering serving style."), { statusCode: 400 });
@@ -103,6 +168,7 @@ function createStructuredServiceSelectionValidator({
       }
       const trustedDishGroups = [];
       const trustedDishIds = new Set();
+      const selectedPackageDishRows = [];
       for (const rule of ruleRows) {
         const categoryName = String(rule.category_name || "Other").trim();
         const categoryKey = categoryName.toLowerCase();
@@ -115,6 +181,7 @@ function createStructuredServiceSelectionValidator({
           const packageDishRows = await dbQuery("SELECT dish_id, is_available, additional_price FROM package_service_dishes WHERE package_service_id = ? AND dish_id IN (?)", [Number(packageService.id), ids]);
           if (packageDishRows.length !== ids.length || packageDishRows.some(row => normalizeDatabaseFlag(row.is_available) !== 1)) throw Object.assign(new Error("One selected Catering dish is unavailable for this Package."), { statusCode: 400 });
           addons += packageDishRows.reduce((sum, row) => sum + Math.max(0, Number(row.additional_price || 0)), 0);
+          selectedPackageDishRows.push(...packageDishRows.map(row => ({ ...row, package_service_id: Number(packageService.id) })));
         }
         const minimum = Math.max(0, Number(rule.min_choices || 0));
         const maximum = Math.max(minimum, Number(rule.max_choices ?? minimum));
@@ -135,10 +202,30 @@ function createStructuredServiceSelectionValidator({
       }
       if (submittedGroupsByCategory.size) throw Object.assign(new Error("One or more Catering menu groups are unavailable."), { statusCode: 400 });
       cateringSelection = {
-        catering_pax: Number(trustedCateringPax ?? guestCount ?? 0) || null,
+        catering_pax: selectedCateringPax || null,
         serving_style_id: trustedStyle ? Number(trustedStyle.id) : null,
         serving_style_name: trustedStyle?.style_name || "",
         dish_groups: trustedDishGroups
+      };
+      consistencyConfiguration.catering = {
+        serving_style: trustedStyle ? {
+          id: Number(trustedStyle.id),
+          service_id: Number(service.id),
+          style_name: trustedStyle.style_name,
+          status: trustedStyle.status
+        } : null,
+        package_serving_style: trustedStyle && packageService ? {
+          package_id: Number(packageId),
+          service_id: Number(service.id),
+          serving_style_id: Number(trustedStyle.id)
+        } : null,
+        service_rules: packageRuleRows.length ? [] : ruleRows,
+        package_rules: packageRuleRows,
+        dishes: trustedDishGroups.flatMap(group => group.dishes).map(dish => {
+          const row = dishRows.find(candidate => Number(candidate.id) === Number(dish.dish_id));
+          return row || dish;
+        }),
+        package_dishes: selectedPackageDishRows
       };
     }
     const hostingStylesGroup = groupRows.find(group => String(group.group_name || "").trim().toLowerCase() === "hosting styles");
@@ -170,6 +257,40 @@ function createStructuredServiceSelectionValidator({
       if (selected.length !== ids.length) throw Object.assign(new Error("One or more service options are invalid."), { statusCode: 400 });
       trustedGroups.push({ group_id: group.id, group_name: group.group_name, selection_mode: group.selection_mode, selected_options: selected.map(option => { const price = option.is_optional_addon && !option.is_included ? Number(option.addon_price || 0) : 0; addons += price; return { option_id: option.id, option_name: option.option_name, is_included: Boolean(option.is_included), is_optional_addon: Boolean(option.is_optional_addon), price }; }) });
     }
+    const consistencyGroupIds = new Set(submittedGroups.keys());
+    const isSemanticallyRequiredGroup = group => isHost && [
+      "hosting styles",
+      "languages"
+    ].includes(String(group.group_name || "").trim().toLowerCase());
+    consistencyConfiguration.option_groups = groupRows
+      .filter(group => (
+        normalizeDatabaseFlag(group.is_required) === 1 ||
+        consistencyGroupIds.has(Number(group.id)) ||
+        isSemanticallyRequiredGroup(group)
+      ))
+      .map(group => ({
+      id: Number(group.id),
+      service_id: Number(service.id),
+      group_name: group.group_name,
+      selection_mode: group.selection_mode,
+      is_required: normalizeDatabaseFlag(group.is_required),
+      min_selections: group.min_selections,
+      max_selections: group.max_selections,
+      status: group.status
+      }));
+    consistencyConfiguration.options = [...submittedOptionIds].map(optionId => {
+      const option = optionRows.find(row => Number(row.id) === Number(optionId));
+      return option ? {
+        id: Number(option.id),
+        service_id: Number(service.id),
+        group_id: Number(option.group_id),
+        option_name: option.option_name,
+        is_included: normalizeDatabaseFlag(option.is_included),
+        is_optional_addon: normalizeDatabaseFlag(option.is_optional_addon),
+        addon_price: Number(option.addon_price || 0),
+        status: option.status
+      } : null;
+    }).filter(Boolean);
     let operatorDetails = {};
     if (isOperator) {
       try {
@@ -177,16 +298,17 @@ function createStructuredServiceSelectionValidator({
         operatorDetails = storedSchema[isSoundOperator ? "sound_operator" : "light_operator"] || {};
       } catch { operatorDetails = {}; }
     }
-    const configuredDuration = isOperator ? Number(operatorDetails.duration || service.min_coverage_hours || 1) : null;
-    const duration = Number(submitted.duration_hours);
-    const minDuration = packageService?.min_allowed_hours ?? service.min_coverage_hours;
-    const maxDuration = packageService?.max_allowed_hours ?? service.max_coverage_hours;
+    const configuredDuration = isOperator ? Number(operatorDetails.duration || 0) || null : null;
     const hasConfiguredDuration = Number(service.min_coverage_hours || 0) > 0 || Number(service.max_coverage_hours || 0) > 0;
-    const durationRequired = !isCatering && (packageService
+    const durationApplicable = !isCatering && (packageService
       ? Boolean(packageService.requires_duration_selection) || isHost || isClown || isOperator
       : isHost || isPhotography || isClown || isOperator || hasConfiguredDuration);
-    const invalidDuration = durationRequired && (!Number.isFinite(duration) || duration <= 0 || ((isHost || isPhotography) && !Number.isInteger(duration)) || (isOperator && duration !== configuredDuration) || (!isOperator && minDuration != null && duration < Number(minDuration)) || (!isOperator && maxDuration != null && duration > Number(maxDuration)));
-    if (invalidDuration) throw Object.assign(new Error(isHost ? "Requested hosting duration is outside the service limits." : isPhotography ? "Requested coverage duration is outside the service limits." : isClown ? "Requested performance duration is invalid." : isOperator ? "The configured operator service duration is invalid." : "The selected service duration is invalid."), { statusCode: 400 });
+    const canonicalDuration = durationApplicable
+      ? resolveCanonicalServiceDuration({ service, packageService, configuredDuration, isCatering })
+      : null;
+    if (durationApplicable && canonicalDuration == null) {
+      throw Object.assign(new Error("The configured Service duration is invalid."), { statusCode: 409 });
+    }
     let photographySelection = null;
     if (isPhotography) {
       const selectedCoverageId = Number(submitted.coverage_type_id || 0);
@@ -196,8 +318,8 @@ function createStructuredServiceSelectionValidator({
       const selectedDeliverableIds = [...new Set(submittedOptionalIds)];
       if (selectedDeliverableIds.length !== submittedOptionalIds.length) throw Object.assign(new Error("Duplicate Photography & Video deliverable selection."), { statusCode: 400 });
       if (packageService) {
-        const allowedCoverage = await dbQuery("SELECT psc.coverage_type_id, ct.coverage_name, ct.coverage_code FROM package_service_coverage_types psc INNER JOIN service_coverage_types ct ON ct.id = psc.coverage_type_id WHERE psc.package_id = ? AND psc.service_id = ? AND ct.status = 'active'", [Number(packageId), service.id]);
-        const allowedDeliverables = await dbQuery("SELECT psd.deliverable_id, psd.is_included, psd.is_optional_addon, psd.addon_price_override, d.deliverable_name, d.default_quantity, d.unit FROM package_service_deliverables psd INNER JOIN service_deliverables d ON d.id = psd.deliverable_id WHERE psd.package_id = ? AND psd.service_id = ? AND d.status = 'active'", [Number(packageId), service.id]);
+        const allowedCoverage = await dbQuery("SELECT psc.coverage_type_id, psc.package_id, psc.service_id, ct.coverage_name, ct.coverage_code, ct.status FROM package_service_coverage_types psc INNER JOIN service_coverage_types ct ON ct.id = psc.coverage_type_id WHERE psc.package_id = ? AND psc.service_id = ? AND ct.status = 'active'", [Number(packageId), service.id]);
+        const allowedDeliverables = await dbQuery("SELECT psd.deliverable_id, psd.package_id, psd.service_id, psd.is_included, psd.is_optional_addon, psd.addon_price_override, d.deliverable_name, d.default_quantity, d.unit, d.status FROM package_service_deliverables psd INNER JOIN service_deliverables d ON d.id = psd.deliverable_id WHERE psd.package_id = ? AND psd.service_id = ? AND d.status = 'active'", [Number(packageId), service.id]);
         const coverage = allowedCoverage.find(row => Number(row.coverage_type_id) === selectedCoverageId) || null;
         const deliverableById = new Map(allowedDeliverables.map(row => [Number(row.deliverable_id), row]));
         if (packageService.requires_coverage_type_selection && !coverage) throw Object.assign(new Error("Choose an available Photography & Video coverage type."), { statusCode: 400 });
@@ -206,10 +328,18 @@ function createStructuredServiceSelectionValidator({
         if (packageService.requires_deliverable_selection && selectedIncludedCount !== Number(packageService.deliverables_required || 0)) throw Object.assign(new Error(`Choose exactly ${Number(packageService.deliverables_required || 0)} included Photography & Video deliverable(s). Optional add-ons may be selected separately.`), { statusCode: 400 });
         selectedDeliverableIds.forEach(id => { const row = deliverableById.get(id); if (row?.is_optional_addon) addons += Math.max(0, Number(row.addon_price_override || 0)); });
         photographySelection = { coverage_type_id: coverage ? Number(coverage.coverage_type_id) : null, coverage_name: coverage?.coverage_name || "", coverage_code: coverage?.coverage_code || "", included_deliverables: allowedDeliverables.filter(row => row.is_included).map(row => ({ deliverable_id: Number(row.deliverable_id), deliverable_name: row.deliverable_name, quantity: Number(row.default_quantity || 0) || null, unit: row.unit || "" })), optional_deliverables: selectedDeliverableIds.filter(id => deliverableById.get(id)?.is_optional_addon).map(id => ({ deliverable_id: id, deliverable_name: deliverableById.get(id).deliverable_name, price: Math.max(0, Number(deliverableById.get(id).addon_price_override || 0)) })), deliverable_ids: selectedDeliverableIds };
+        consistencyConfiguration.photography = {
+          package_id: Number(packageId),
+          service_id: Number(service.id),
+          coverage: coverage ? { ...coverage, package_id: Number(packageId), service_id: Number(service.id) } : null,
+          deliverables: allowedDeliverables
+            .filter(row => normalizeDatabaseFlag(row.is_included) === 1 || selectedDeliverableIds.includes(Number(row.deliverable_id)))
+            .map(row => ({ ...row, package_id: Number(packageId), service_id: Number(service.id) }))
+        };
       } else {
         const [coverageRows, deliverableRows] = await Promise.all([
-          dbQuery("SELECT id, coverage_name, coverage_code FROM service_coverage_types WHERE service_id = ? AND status = 'active' ORDER BY sort_order, id", [service.id]),
-          dbQuery("SELECT id, deliverable_name, default_quantity, unit, is_included, is_optional_addon, addon_price FROM service_deliverables WHERE service_id = ? AND status = 'active' ORDER BY sort_order, id", [service.id])
+          dbQuery("SELECT id, service_id, coverage_name, coverage_code, status FROM service_coverage_types WHERE service_id = ? AND status = 'active' ORDER BY sort_order, id", [service.id]),
+          dbQuery("SELECT id, service_id, deliverable_name, default_quantity, unit, is_included, is_optional_addon, addon_price, status FROM service_deliverables WHERE service_id = ? AND status = 'active' ORDER BY sort_order, id", [service.id])
         ]);
         const coverage = coverageRows.find(row => Number(row.id) === selectedCoverageId) || null;
         if (coverageRows.length && !coverage) throw Object.assign(new Error("Choose one Photography & Video coverage type."), { statusCode: 400 });
@@ -217,6 +347,14 @@ function createStructuredServiceSelectionValidator({
         if (selectedDeliverableIds.some(id => !optionalById.has(id))) throw Object.assign(new Error("One or more Photography & Video deliverables are invalid."), { statusCode: 400 });
         selectedDeliverableIds.forEach(id => { addons += Math.max(0, Number(optionalById.get(id)?.addon_price || 0)); });
         photographySelection = { coverage_type_id: coverage ? Number(coverage.id) : null, coverage_name: coverage?.coverage_name || "", coverage_code: coverage?.coverage_code || "", included_deliverables: deliverableRows.filter(row => row.is_included).map(row => ({ deliverable_id: Number(row.id), deliverable_name: row.deliverable_name, quantity: Number(row.default_quantity || 0) || null, unit: row.unit || "" })), optional_deliverables: selectedDeliverableIds.map(id => ({ deliverable_id: id, deliverable_name: optionalById.get(id).deliverable_name, price: Math.max(0, Number(optionalById.get(id).addon_price || 0)) })), deliverable_ids: selectedDeliverableIds };
+        consistencyConfiguration.photography = {
+          package_id: null,
+          service_id: Number(service.id),
+          coverage: coverage || null,
+          deliverables: deliverableRows.filter(row =>
+            normalizeDatabaseFlag(row.is_included) === 1 || selectedDeliverableIds.includes(Number(row.id))
+          )
+        };
       }
     }
     const serviceTotal = (packageService && normalizeDatabaseFlag(packageService.is_included) === 1 ? 0 : Number(service.price || 0)) + addons;
@@ -230,7 +368,10 @@ function createStructuredServiceSelectionValidator({
         const referenceName = String(image?.name || path.basename(referencePath)).trim().replace(/[^a-zA-Z0-9 ._-]/g, "_").slice(0, 255);
         return { path: referencePath, name: referenceName };
       })
-      .filter(image => image.path.startsWith("/uploads/") && image.name);
+      .filter(image => (
+        image.path.startsWith("/uploads/") ||
+        (previewMode && image.path.startsWith("preview-evidence://"))
+      ) && image.name);
     const requiresReference = normalizeDatabaseFlag(service.requires_reference_image) === 1
       || normalizeDatabaseFlag(packageService?.requires_reference_image) === 1;
     if (requiresReference && !validatedReferences.length) {
@@ -254,7 +395,6 @@ function createStructuredServiceSelectionValidator({
       trustedServiceDetails = {
         operators_included: Number(operatorDetails.operators_included || service.personnel_count || 1),
         service_scope: resolveChoice("service_scope", "custom_scope"),
-        setup_time: String(operatorDetails.setup_time || "").trim(),
         capabilities,
         equipment_details: (isSoundOperator ? capabilities.sound_system_included : capabilities.lighting_equipment_included) ? String(operatorDetails.equipment_details || "").trim() : "",
         wired_microphones: isSoundOperator && capabilities.microphones_included ? Number(operatorDetails.wired_microphones || 0) : 0,
@@ -272,7 +412,7 @@ function createStructuredServiceSelectionValidator({
         configured_overtime_rate: Number(operatorDetails.overtime_rate || 0)
       };
     }
-    trusted.push({ package_id: packageService ? Number(packageId) : null, service_id: service.id, service_name: service.service_name, category: serviceLabel, price_unit: service.price_unit || "per service", min_pax: Number(service.min_pax || 0) || null, max_pax: Number(service.max_pax || 0) || null, guest_count: isCatering ? Number(guestCount || 0) || null : null, supported_event_types: isClown ? ["Birthday"] : isHost ? supportedEventTypes : [], duration_hours: durationRequired ? duration : null, ...(cateringSelection || {}), ...(photographySelection || {}), photography_selection: photographySelection, service_details: trustedServiceDetails, groups: trustedGroups, special_hosting_requests: isHost ? specialRequest : "", special_performance_requests: isClown ? specialRequest : "", special_sound_requests: isSoundOperator ? specialRequest : "", special_lighting_requests: isLightOperator ? specialRequest : "", custom_preference: customPreference, customer_notes: [specialRequest, customPreference ? `Custom preference: ${customPreference}` : ""].filter(Boolean).join("\n"), reference_images: validatedReferences, additional_charge: addons });
+    trusted.push({ package_id: packageService ? Number(packageId) : null, service_id: service.id, service_name: service.service_name, category: serviceLabel, price_unit: service.price_unit || "per service", min_pax: Number(service.min_pax || 0) || null, max_pax: Number(service.max_pax || 0) || null, guest_count: isCatering ? Number(cateringSelection?.catering_pax || 0) || null : null, supported_event_types: isClown ? ["Birthday"] : isHost ? supportedEventTypes : [], duration_hours: canonicalDuration, ...(cateringSelection || {}), ...(photographySelection || {}), photography_selection: photographySelection, service_details: trustedServiceDetails, groups: trustedGroups, special_hosting_requests: isHost ? specialRequest : "", special_performance_requests: isClown ? specialRequest : "", special_sound_requests: isSoundOperator ? specialRequest : "", special_lighting_requests: isLightOperator ? specialRequest : "", custom_preference: customPreference, customer_notes: [specialRequest, customPreference ? `Custom preference: ${customPreference}` : ""].filter(Boolean).join("\n"), reference_images: validatedReferences, additional_charge: addons, consistency_configuration: consistencyConfiguration });
   }
   return { services: trusted, total };
 }

@@ -6,6 +6,10 @@ const {
   dbQuery
 } = require("../../database/query");
 
+const {
+  toUtcIsoTimestamp
+} = require("../../utils/shared/date-time");
+
 
 function normalizeUserId(value) {
   const userId = Number(value);
@@ -250,10 +254,14 @@ function mapPasskeyRow(row = {}) {
       row.label || null,
 
     created_at:
-      row.created_at || null,
+      toUtcIsoTimestamp(
+        row.created_at
+      ),
 
     last_used_at:
-      row.last_used_at || null
+      toUtcIsoTimestamp(
+        row.last_used_at
+      )
   };
 }
 

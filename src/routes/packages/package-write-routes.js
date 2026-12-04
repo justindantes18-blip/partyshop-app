@@ -34,6 +34,10 @@ const {
 } = require("../../services/packages/package-relations");
 
 const {
+  catalogServiceMutationLockNames
+} = require("../../services/services/service-catalog-locks");
+
+const {
   logAdminActivity
 } = require("../../services/admin/admin-activity");
 
@@ -89,24 +93,24 @@ function createPackageWriteRoutes({
   }
 
   async function auditExistingPackageMappings(connection, packageId) {
-  const [services, inventoryItems] = await Promise.all([
-    transactionQuery(
+  const services = await transactionQuery(
       connection,
       `SELECT ps.id, ps.service_id, ps.service_name AS configured_name, s.service_name, s.status
        FROM package_services ps
        LEFT JOIN services s ON s.id = ps.service_id
-       WHERE ps.package_id = ?`,
+       WHERE ps.package_id = ?
+       ORDER BY ps.id`,
       [packageId]
-    ),
-    transactionQuery(
+    );
+  const inventoryItems = await transactionQuery(
       connection,
       `SELECT pi.id, pi.inventory_id, i.item_name, i.item_type, i.status
        FROM package_items pi
        LEFT JOIN inventory i ON i.id = pi.inventory_id
-       WHERE pi.package_id = ?`,
+       WHERE pi.package_id = ?
+       ORDER BY pi.id`,
       [packageId]
-    )
-  ]);
+    );
   const invalidServices = services.filter(row => !row.service_id || !row.service_name);
   const invalidItems = inventoryItems.filter(row => !row.inventory_id || !row.item_name || !["for_rent", "for_sale", "event_addon"].includes(String(row.item_type || "").toLowerCase()));
  if (packageDiagnostics) {
@@ -144,14 +148,33 @@ async function savePackageTransaction(connection, payload) {
   } = payload;
   const packageId = Number(id || 0);
   let oldImagePaths = [];
-  const validatedItems = await validatePackageInventoryRelations(connection, items);
-  const validatedServices = await validatePackageCateringRelations(connection, services, packageId);
-  await validateIncludedServiceEventCoverage(connection, validatedServices, appliesToAllEvents, eventTypes);
+  let existing = [];
 
   if (isEdit) {
-    const existing = await transactionQuery(connection, `SELECT image FROM packages WHERE id = ? FOR UPDATE`, [packageId]);
+    existing = await transactionQuery(connection, `SELECT image FROM packages WHERE id = ? FOR UPDATE`, [packageId]);
     if (!existing.length) throw Object.assign(new Error("Package not found"), { statusCode: 404 });
-    await auditExistingPackageMappings(connection, packageId);
+    await transactionQuery(connection, "SELECT package_id, event_type FROM package_event_types WHERE package_id = ? ORDER BY event_type FOR UPDATE", [packageId]);
+    await transactionQuery(connection, "SELECT id FROM package_services WHERE package_id = ? ORDER BY id ASC FOR UPDATE", [packageId]);
+    await transactionQuery(connection, "SELECT id FROM package_items WHERE package_id = ? ORDER BY id ASC FOR UPDATE", [packageId]);
+  } else {
+    const result = await transactionQuery(
+      connection,
+      `INSERT INTO packages (name, description, price, status, image, event_type, applies_to_all_events, min_pax, max_pax, is_customizable, is_featured, ai_builder_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [name, description || null, packagePrice, cleanStatus, image, legacyEventType, appliesToAllEvents ? 1 : 0, minPax, maxPax, normalizeStrictDatabaseFlag(is_customizable), 0, normalizeStrictDatabaseFlag(ai_builder_enabled)]
+    );
+    payload.id = result.insertId;
+  }
+
+  const savedPackageId = Number(payload.id);
+  // Parent and relation locks are acquired first. Services and inventory then
+  // follow the same deterministic order as final checkout. Package relations
+  // do not store a concrete variant ID to lock here.
+  const validatedServices = await validatePackageCateringRelations(connection, services, savedPackageId);
+  await validateIncludedServiceEventCoverage(connection, validatedServices, appliesToAllEvents, eventTypes);
+  const validatedItems = await validatePackageInventoryRelations(connection, items);
+  if (isEdit) await auditExistingPackageMappings(connection, savedPackageId);
+
+  if (isEdit) {
     const savedImage = image === undefined ? (existing[0].image || null) : image;
     oldImagePaths = (await transactionQuery(connection, `SELECT COALESCE(NULLIF(image_path, ''), image_url) AS image_path FROM package_images WHERE package_id = ?`, [packageId])).map(row => row.image_path).filter(Boolean);
     await transactionQuery(connection, `DELETE psd FROM package_service_dishes AS psd INNER JOIN package_services AS ps ON ps.id = psd.package_service_id WHERE ps.package_id = ?`, [packageId]);
@@ -166,16 +189,8 @@ async function savePackageTransaction(connection, payload) {
       `UPDATE packages SET name = ?, description = ?, price = ?, image = ?, event_type = ?, applies_to_all_events = ?, min_pax = ?, max_pax = ?, status = ?, is_customizable = ?, ai_builder_enabled = ? WHERE id = ?`,
       [name, description || null, packagePrice, savedImage, legacyEventType, appliesToAllEvents ? 1 : 0, minPax, maxPax, cleanStatus, normalizeStrictDatabaseFlag(is_customizable), normalizeStrictDatabaseFlag(ai_builder_enabled), packageId]
     );
-  } else {
-    const result = await transactionQuery(
-      connection,
-      `INSERT INTO packages (name, description, price, status, image, event_type, applies_to_all_events, min_pax, max_pax, is_customizable, is_featured, ai_builder_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [name, description || null, packagePrice, cleanStatus, image, legacyEventType, appliesToAllEvents ? 1 : 0, minPax, maxPax, normalizeStrictDatabaseFlag(is_customizable), 0, normalizeStrictDatabaseFlag(ai_builder_enabled)]
-    );
-    payload.id = result.insertId;
   }
 
-  const savedPackageId = Number(payload.id);
   if (!appliesToAllEvents && eventTypes.length) {
     await transactionQuery(connection, `INSERT INTO package_event_types (package_id, event_type) VALUES ?`, [eventTypes.map(eventType => [savedPackageId, eventType])]);
   }
@@ -256,7 +271,10 @@ router.post("/packages", requireBackOffice, secureImageUploadFields([
     const imagePaths = uploadedPaths;
     const image = imagePaths[0] || null;
     const cleanStatus = ["active", "inactive", "archived"].includes(String(status || "").toLowerCase()) ? String(status).toLowerCase() : "active";
-    const result = await withDbTransaction(connection => savePackageTransaction(connection, { name, description, packagePrice, cleanStatus, image, ...eventSelection, minPax, maxPax, is_customizable, ai_builder_enabled, items, services, imagePaths }));
+    const result = await withDbTransaction(
+      connection => savePackageTransaction(connection, { name, description, packagePrice, cleanStatus, image, ...eventSelection, minPax, maxPax, is_customizable, ai_builder_enabled, items, services, imagePaths }),
+      { advisoryLocks: catalogServiceMutationLockNames(services) }
+    );
     logAdminActivity({ admin_id: actor.id, admin_name: actor.name, action_type: "add", module: "package", target_id: result.packageId, target_name: name, details: "Created package " + name });
     return res.json({ message: "Package added successfully", packageId: result.packageId, image, images: imagePaths, applies_to_all_events: eventSelection.appliesToAllEvents, event_types: eventSelection.eventTypes });
   } catch (error) {
@@ -311,7 +329,10 @@ router.put("/packages/:id", requireBackOffice, secureImageUploadFields([
     const finalImagePaths = shouldSyncImages ? (remove_image === "1" ? [] : [...keptExistingImages, ...uploadedPaths]) : null;
     const image = shouldSyncImages ? (finalImagePaths[0] || null) : undefined;
     const cleanStatus = ["active", "inactive", "archived"].includes(String(status || "").toLowerCase()) ? String(status).toLowerCase() : "active";
-    const result = await withDbTransaction(connection => savePackageTransaction(connection, { id, name, description, packagePrice, cleanStatus, image, ...eventSelection, minPax, maxPax, is_customizable, ai_builder_enabled, items, services, imagePaths: finalImagePaths, isEdit: true }));
+    const result = await withDbTransaction(
+      connection => savePackageTransaction(connection, { id, name, description, packagePrice, cleanStatus, image, ...eventSelection, minPax, maxPax, is_customizable, ai_builder_enabled, items, services, imagePaths: finalImagePaths, isEdit: true }),
+      { advisoryLocks: catalogServiceMutationLockNames(services) }
+    );
     if (result.oldImagePaths.length) result.oldImagePaths.filter(pathName => !finalImagePaths?.includes(pathName)).forEach(safeDeleteUploadFile);
     logAdminActivity({ admin_id: actor.id, admin_name: actor.name, action_type: "edit", module: "package", target_id: id, target_name: name, details: "Updated package " + name });
     return res.json({ message: "Package updated successfully", image: image === undefined ? null : image, images: finalImagePaths || [], applies_to_all_events: eventSelection.appliesToAllEvents, event_types: eventSelection.eventTypes });

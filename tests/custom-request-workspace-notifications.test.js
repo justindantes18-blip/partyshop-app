@@ -27,15 +27,21 @@ const customerOrders = read("public/js/customer/features/sales-orders.js");
 const transactionPath = require.resolve("../src/database/transaction");
 const queryPath = require.resolve("../src/database/query");
 const activityPath = require.resolve("../src/services/admin/admin-activity");
+const notificationsPath = require.resolve("../src/services/notifications/notifications");
 let persistedRequestStatus = "pending";
 let statusAuditCount = 0;
+let statusNotificationCount = 0;
 
 require.cache[transactionPath] = {
   id: transactionPath,
   filename: transactionPath,
   loaded: true,
   exports: {
-    withDbTransaction: async work => work({})
+    withDbTransaction: async work => work({}),
+    runAfterTransactionCommit(_connection, callback) {
+      callback();
+      return true;
+    }
   }
 };
 
@@ -45,8 +51,8 @@ require.cache[queryPath] = {
   loaded: true,
   exports: {
     async transactionQuery(connection, sql, params = []) {
-      if (/SELECT id, status[\s\S]*FOR UPDATE/i.test(sql)) {
-        return [{ id: Number(params[0]), status: persistedRequestStatus }];
+      if (/SELECT id, customer_id, status[\s\S]*FOR UPDATE/i.test(sql)) {
+        return [{ id: Number(params[0]), customer_id: 25, status: persistedRequestStatus }];
       }
       if (/UPDATE custom_item_requests/i.test(sql)) {
         persistedRequestStatus = String(params[0]);
@@ -54,6 +60,10 @@ require.cache[queryPath] = {
       }
       if (/SELECT status[\s\S]*FROM custom_item_requests/i.test(sql)) {
         return [{ status: persistedRequestStatus }];
+      }
+      if (/INSERT INTO notifications/i.test(sql)) {
+        statusNotificationCount += 1;
+        return { insertId: 901, affectedRows: 1 };
       }
       throw new Error(`Unexpected status query: ${sql}`);
     }
@@ -67,6 +77,18 @@ require.cache[activityPath] = {
   exports: {
     logAdminActivity() {
       statusAuditCount += 1;
+    }
+  }
+};
+
+require.cache[notificationsPath] = {
+  id: notificationsPath,
+  filename: notificationsPath,
+  loaded: true,
+  exports: {
+    async createNotification() {
+      statusNotificationCount += 1;
+      return { insertId: 901, affectedRows: 1 };
     }
   }
 };
@@ -119,6 +141,7 @@ test("a valid reviewed status persists across a repeat request while unsupported
   const handler = route.stack.at(-1).handle;
   persistedRequestStatus = "pending";
   statusAuditCount = 0;
+  statusNotificationCount = 0;
 
   const first = responseRecorder();
   await handler(
@@ -129,6 +152,7 @@ test("a valid reviewed status persists across a repeat request while unsupported
   assert.equal(first.body.status, "reviewed");
   assert.equal(persistedRequestStatus, "reviewed");
   assert.equal(statusAuditCount, 1);
+  assert.equal(statusNotificationCount, 1);
 
   const repeat = responseRecorder();
   await handler(
@@ -137,6 +161,7 @@ test("a valid reviewed status persists across a repeat request while unsupported
   );
   assert.equal(repeat.body.unchanged, true);
   assert.equal(statusAuditCount, 1);
+  assert.equal(statusNotificationCount, 1);
 
   const unsupported = responseRecorder();
   await handler(

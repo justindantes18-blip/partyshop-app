@@ -163,12 +163,21 @@ function consumeQrTokenFromUrl() {
 
         <div class="info-card">
           <span>Paid At</span>
-          <strong>${escHtml(order.paid_at || "Not recorded")}</strong>
+          <strong>${escHtml(
+          formatBusinessTimestamp(
+            order.paid_at
+          )
+        )}</strong>
         </div>
 
         <div class="info-card">
           <span>Completed At</span>
-          <strong>${escHtml(order.completed_at || "Not completed yet")}</strong>
+          <strong>${escHtml(
+            formatBusinessTimestamp(
+              order.completed_at,
+              "Not completed yet"
+            )
+          )}</strong>
         </div>
 
         <div class="info-card">
@@ -282,6 +291,20 @@ function consumeQrTokenFromUrl() {
       renderError("Unable to connect to the server.");
     }
   }
+
+  function formatBusinessTimestamp(
+  value,
+  fallback = "Not recorded"
+) {
+  if (!value) {
+    return fallback;
+  }
+
+  return globalThis
+    .PartyShopBusinessTime
+    ?.formatDateTime?.(value) ||
+    fallback;
+}
 
  async function completeOrder() {
 if (completionSubmitting) return;

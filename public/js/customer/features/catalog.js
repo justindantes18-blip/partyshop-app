@@ -204,14 +204,14 @@ function renderPhotographyDetails(service = {}) {
     service.photographer_count != null || service.videographer_count != null ? `<div><strong>Team</strong><span>${escHtml(service.photographer_count || 0)} photographers · ${escHtml(service.videographer_count || 0)} videographers</span></div>` : "",
     range(service.edited_photos_min, service.edited_photos_max, " photos") ? `<div><strong>Edited Photos</strong><span>${escHtml(range(service.edited_photos_min, service.edited_photos_max, " photos"))}</span></div>` : "",
     range(service.highlight_video_minutes_min, service.highlight_video_minutes_max, " minutes") ? `<div><strong>Highlight Video</strong><span>${escHtml(range(service.highlight_video_minutes_min, service.highlight_video_minutes_max, " minutes"))}</span></div>` : "",
-    range(service.turnaround_days_min, service.turnaround_days_max, " days") ? `<div><strong>Turnaround</strong><span>${escHtml(range(service.turnaround_days_min, service.turnaround_days_max, " days"))}</span></div>` : "",
+    range(service.turnaround_days_min, service.turnaround_days_max, " days") ? `<div><strong>Delivery Time</strong><span>${escHtml(range(service.turnaround_days_min, service.turnaround_days_max, " days"))}</span></div>` : "",
     service.overtime_rate != null ? `<div><strong>Overtime</strong><span>${formatPesoHtml(service.overtime_rate)} / hour</span></div>` : "",
     service.location_limit ? `<div><strong>Location</strong><span>${escHtml(service.location_limit)}</span></div>` : "",
     service.transportation_policy ? `<div class="service-photography-detail-block"><strong>Transportation</strong><span>${escHtml(service.transportation_policy)}</span></div>` : "",
     activeCoverage.length ? `<div class="service-photography-detail-block"><strong>Coverage Types</strong><div class="service-photography-chips">${activeCoverage.map(item => `<span>${escHtml(item.coverage_name)}</span>`).join("")}</div></div>` : "",
     activeDeliverables.length ? `<div class="service-photography-detail-block"><strong>Deliverables</strong><div class="service-photography-deliverables">${activeDeliverables.map(item => `<span>${escHtml(item.deliverable_name)}${item.is_optional_addon ? ` · add-on ${formatPesoHtml(item.addon_price || 0)}` : ""}</span>`).join("")}</div></div>` : ""
   ].filter(Boolean);
-  const detailRows = decorateServiceDetailRows(rows, { Coverage: "schedule", Team: "groups", "Edited Photos": "photo_library", "Highlight Video": "movie", Turnaround: "event_available", Overtime: "payments", Location: "location_on", Transportation: "local_shipping", "Coverage Types": "schedule", Deliverables: "inventory_2" });
+  const detailRows = decorateServiceDetailRows(rows, { Coverage: "schedule", Team: "groups", "Edited Photos": "photo_library", "Highlight Video": "movie", "Delivery Time": "event_available", Overtime: "payments", Location: "location_on", Transportation: "local_shipping", "Coverage Types": "schedule", Deliverables: "inventory_2" });
   return detailRows.length ? `<div class="service-photography-details">${detailRows.join("")}</div>` : "";
 }
 
@@ -365,20 +365,18 @@ function toggleHostCustomChoice(input) {
 
 function renderHostBookingConfiguration(service = {}) {
   const groups = (Array.isArray(service.option_groups) ? service.option_groups : []).filter(group => { if (!group || typeof group !== "object") { console.error("Invalid Host / Emcee option group:", group); return false; } return normalize(group.status) === "active" && !["special program requests", "supported event types"].includes(normalize(group.group_name)); }).map(group => ({ ...group, options: (Array.isArray(group.options) ? group.options : []).filter(option => { if (!option || typeof option !== "object") { console.error("Invalid Host / Emcee option:", { groupId: group.id, option }); return false; } return normalize(option.status) === "active"; }) })).filter(group => group.options.length);
-  const durationRange = CustomerUiUtils.getDurationRange({
+  const duration = CustomerUiUtils.getCanonicalDuration({
     minimum: service.min_coverage_hours,
     maximum: service.max_coverage_hours
   });
-  const minHours = durationRange.minimum || 1;
-  const maxHours = durationRange.maximum;
   const selection = productDetailState.hostSelection || { groups: {}, duration_hours: "", notes: "" };
-  return `<section class="product-detail-host-config"><div class="product-detail-section-head"><div><strong>Configure this Host / Emcee service</strong><p>Choose your preferred hosting style, language, and any additional customer options before continuing.</p></div></div><div class="product-detail-host-groups">${groups.map(group => renderHostBookingGroup(group, selection)).join("")}<div class="host-booking-details service-duration-field"><h4>Booking Details</h4><label><span class="field-label-text">Requested Hosting Duration <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></span><span class="input-with-unit"><input type="number" min="${minHours}"${maxHours != null ? ` max="${maxHours}"` : ""} step="1" value="${escHtml(selection.duration_hours || minHours)}" data-host-duration><span>hours</span></span>${durationRange.text ? `<small class="service-duration-range">${escHtml(durationRange.text)}</small>` : ""}</label></div><section class="host-booking-details host-program-reference-section"><div class="clown-reference-heading"><div><h4>Program Notes and Reference</h4><p>Optionally share hosting instructions or upload a program flow image to help the Host / Emcee prepare.</p></div><span class="optional-field-badge">Optional</span></div><label><span class="field-label-text">Message to the Host</span><textarea rows="4" data-host-notes maxlength="1000" placeholder="Tell us about your program flow, important announcements, games, names to mention, preferred approach, or other instructions for the host.">${escHtml(selection.notes || "")}</textarea></label><div class="host-reference-upload clown-optional-reference"><div class="clown-upload-label"><strong>Optional Program Flow or Event Reference</strong><span>Optional</span></div><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong data-host-reference-choose-label data-empty-label="Choose Optional Image">Choose Optional Image</strong><small>Upload an image only when it helps explain the program flow or event reference. You may continue without an image.</small></span><input type="file" accept="image/*" data-host-reference data-csp-change="previewHostReference" data-csp-arg-0="" data-csp-arg-0-kind="element" hidden></label><div class="host-reference-preview" data-host-reference-preview data-empty-hidden="true" hidden>No reference image selected.</div><div class="clown-reference-actions" data-host-reference-actions hidden><button type="button" class="row-action danger" data-csp-click="clearHostReference">Remove Image</button></div></div><div class="host-booking-request-summary" data-host-request-summary hidden></div></section><div class="host-price-summary" data-host-price-summary><span>Base service <strong>${formatPesoHtml(service.price || 0)}</strong></span><span>Selected add-ons <strong>${formatPesoHtml(0)}</strong></span><b>Host subtotal <strong>${formatPesoHtml(service.price || 0)}</strong></b></div></div></section>`;
+  return `<section class="product-detail-host-config"><div class="product-detail-section-head"><div><strong>Configure this Host / Emcee service</strong><p>Choose your preferred hosting style, language, and any additional customer options before continuing.</p></div></div><div class="product-detail-host-groups">${groups.map(group => renderHostBookingGroup(group, selection)).join("")}<div class="host-booking-details service-duration-field"><h4>Booking Details</h4><label><span class="field-label-text">Hosting Duration</span><input type="text" value="${escHtml(formatServiceDurationValue(duration))}" readonly><input type="hidden" value="${escHtml(duration || "")}" data-host-duration></label></div><section class="host-booking-details host-program-reference-section"><div class="clown-reference-heading"><div><h4>Program Notes and Reference</h4><p>Optionally share hosting instructions or upload a program flow image to help the Host / Emcee prepare.</p></div><span class="optional-field-badge">Optional</span></div><label><span class="field-label-text">Message to the Host</span><textarea rows="4" data-host-notes maxlength="1000" placeholder="Tell us about your program flow, important announcements, games, names to mention, preferred approach, or other instructions for the host.">${escHtml(selection.notes || "")}</textarea></label><div class="host-reference-upload clown-optional-reference"><div class="clown-upload-label"><strong>Optional Program Flow or Event Reference</strong><span>Optional</span></div><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong data-host-reference-choose-label data-empty-label="Choose Optional Image">Choose Optional Image</strong><small>Upload an image only when it helps explain the program flow or event reference. You may continue without an image.</small></span><input type="file" accept="image/*" data-host-reference data-csp-change="previewHostReference" data-csp-arg-0="" data-csp-arg-0-kind="element" hidden></label><div class="host-reference-preview" data-host-reference-preview data-empty-hidden="true" hidden>No reference image selected.</div><div class="clown-reference-actions" data-host-reference-actions hidden><button type="button" class="row-action danger" data-csp-click="clearHostReference">Remove Image</button></div></div><div class="host-booking-request-summary" data-host-request-summary hidden></div></section><div class="host-price-summary" data-host-price-summary><span>Base service <strong>${formatPesoHtml(service.price || 0)}</strong></span><span>Selected add-ons <strong>${formatPesoHtml(0)}</strong></span><b>Host subtotal <strong>${formatPesoHtml(service.price || 0)}</strong></b></div></div></section>`;
 }
 
 function renderClownDetails(service = {}) {
   const details = parseServiceCustomerOptionsSchema(service).performance_details || {};
   const rows = [
-    details.base_duration_hours ? `<div><strong>Base Performance Duration</strong><span>${escHtml(formatServiceDetailCount(details.base_duration_hours, "hour"))}</span></div>` : "",
+    details.base_duration_hours ? `<div><strong>Performance Duration</strong><span>${escHtml(formatServiceDetailCount(details.base_duration_hours, "hour"))}</span></div>` : "",
     details.performers_included ? `<div><strong>Performers Included</strong><span>${escHtml(details.performers_included)}</span></div>` : "",
     details.main_performer_type ? `<div><strong>Main Performer</strong><span>${escHtml(details.main_performer_type)}</span></div>` : "",
     details.recommended_audience ? `<div><strong>Recommended Audience</strong><span>${escHtml(details.recommended_audience)}</span></div>` : "",
@@ -390,15 +388,15 @@ function renderClownDetails(service = {}) {
     details.overtime_rate != null ? `<div><strong>Overtime Rate</strong><span>${formatPesoHtml(details.overtime_rate)} per hour</span></div>` : "",
     `<div class="service-host-detail-block clown-event-availability"><strong>Event Availability</strong><span><b>Kids’ Birthday Events Only</b><small>This service is intended for children’s birthday parties and kid-focused birthday celebrations.</small></span></div>`
   ].filter(Boolean);
-  const detailRows = decorateServiceDetailRows(rows, { "Base Performance Duration": "schedule", "Performers Included": "groups", "Main Performer": "theater_comedy", "Recommended Audience": "groups", "Performance Space": "square_foot", "Sound / Microphone": "mic", "Venue Suitability": "domain", Transportation: "local_shipping", "Out-of-Area Charge": "payments", "Overtime Rate": "payments", "Event Availability": "event_available" });
+  const detailRows = decorateServiceDetailRows(rows, { "Performance Duration": "schedule", "Performers Included": "groups", "Main Performer": "theater_comedy", "Recommended Audience": "groups", "Performance Space": "square_foot", "Sound / Microphone": "mic", "Venue Suitability": "domain", Transportation: "local_shipping", "Out-of-Area Charge": "payments", "Overtime Rate": "payments", "Event Availability": "event_available" });
   return detailRows.length ? `<div class="service-host-details service-clown-details"><div class="service-host-detail-grid">${detailRows.join("")}</div></div>` : "";
 }
 
 function renderClownBookingConfiguration(service = {}) {
   try {
-    const duration = Number(service.min_coverage_hours || parseServiceCustomerOptionsSchema(service).performance_details?.base_duration_hours || 1);
+    const duration = Number(service.max_coverage_hours || service.min_coverage_hours || parseServiceCustomerOptionsSchema(service).performance_details?.base_duration_hours || 1);
     const selection = productDetailState.hostSelection || { groups: {}, duration_hours: "", notes: "" };
-    return `<section class="product-detail-host-config product-detail-clown-config"><div class="product-detail-section-head"><div><strong>Book this Clown / Magician service</strong><p>Review the performance details and share any event-specific requests before continuing.</p></div></div><div class="product-detail-host-groups"><div class="host-booking-details"><h4>Performance Details</h4><label>Base Performance Duration<input type="text" value="${escHtml(formatServiceDurationValue(duration))}" readonly><input type="hidden" value="${escHtml(duration)}" data-host-duration></label></div><section class="host-booking-details clown-performance-reference-section"><div class="clown-reference-heading"><div><h4>Performance Notes and Reference</h4><p>Optionally share instructions or upload an image to help the performers prepare for the celebration.</p></div><span class="optional-field-badge">Optional</span></div><label><span class="field-label-text">Message to the Performers</span><textarea rows="4" data-host-notes maxlength="1000" placeholder="Share the celebrant's age, party theme, preferred costume, favorite colors, interaction requests, or other instructions.">${escHtml(selection.notes || "")}</textarea></label><div class="host-reference-upload clown-optional-reference"><div class="clown-upload-label"><strong>Optional Theme or Costume Image</strong><span>Optional</span></div><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong data-host-reference-choose-label data-empty-label="Choose Optional Image">Choose Optional Image</strong><small>Upload an image only when you have a costume, character, color theme, or show inspiration. You may also continue without an image.</small></span><input type="file" accept="image/*" data-host-reference data-csp-change="previewHostReference" data-csp-arg-0="" data-csp-arg-0-kind="element" hidden></label><div class="host-reference-preview" data-host-reference-preview data-empty-hidden="true" hidden>No reference image selected.</div><div class="clown-reference-actions" data-host-reference-actions hidden><button type="button" class="row-action danger" data-csp-click="clearHostReference">Remove Image</button></div></div><div class="host-booking-request-summary" data-host-request-summary hidden></div></section><div class="host-price-summary" data-host-price-summary><span>Base service <strong>${formatPesoHtml(service.price || 0)}</strong></span><b>Service subtotal <strong>${formatPesoHtml(service.price || 0)}</strong></b></div></div></section>`;
+    return `<section class="product-detail-host-config product-detail-clown-config"><div class="product-detail-section-head"><div><strong>Book this Clown / Magician service</strong><p>Review the performance details and share any event-specific requests before continuing.</p></div></div><div class="product-detail-host-groups"><div class="host-booking-details"><h4>Performance Details</h4><label>Included Performance Duration<input type="text" value="${escHtml(formatServiceDurationValue(duration))}" readonly><input type="hidden" value="${escHtml(duration)}" data-host-duration></label></div><section class="host-booking-details clown-performance-reference-section"><div class="clown-reference-heading"><div><h4>Performance Notes and Reference</h4><p>Optionally share instructions or upload an image to help the performers prepare for the celebration.</p></div><span class="optional-field-badge">Optional</span></div><label><span class="field-label-text">Message to the Performers</span><textarea rows="4" data-host-notes maxlength="1000" placeholder="Share the celebrant's age, party theme, preferred costume, favorite colors, interaction requests, or other instructions.">${escHtml(selection.notes || "")}</textarea></label><div class="host-reference-upload clown-optional-reference"><div class="clown-upload-label"><strong>Optional Theme or Costume Image</strong><span>Optional</span></div><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong data-host-reference-choose-label data-empty-label="Choose Optional Image">Choose Optional Image</strong><small>Upload an image only when you have a costume, character, color theme, or show inspiration. You may also continue without an image.</small></span><input type="file" accept="image/*" data-host-reference data-csp-change="previewHostReference" data-csp-arg-0="" data-csp-arg-0-kind="element" hidden></label><div class="host-reference-preview" data-host-reference-preview data-empty-hidden="true" hidden>No reference image selected.</div><div class="clown-reference-actions" data-host-reference-actions hidden><button type="button" class="row-action danger" data-csp-click="clearHostReference">Remove Image</button></div></div><div class="host-booking-request-summary" data-host-request-summary hidden></div></section><div class="host-price-summary" data-host-price-summary><span>Base service <strong>${formatPesoHtml(service.price || 0)}</strong></span><b>Service subtotal <strong>${formatPesoHtml(service.price || 0)}</strong></b></div></div></section>`;
   } catch (error) {
     console.error("Unable to render Clown / Magician options:", error);
     return '<div class="product-detail-option-error">Unable to load the service options. Please try again.</div>';
@@ -484,7 +482,7 @@ function renderOperatorDetails(service = {}) {
   };
   const enabledCapabilities = Object.entries(capabilityLabels).filter(([key]) => capabilities[key]).map(([, label]) => label);
   const rows = [
-    details.duration != null ? `<div><strong>Base Duration</strong><span>${escHtml(formatServiceDetailCount(details.duration, "hour"))}</span></div>` : "",
+    details.duration != null ? `<div><strong>Service Duration</strong><span>${escHtml(formatServiceDetailCount(details.duration, "hour"))}</span></div>` : "",
     details.operators_included != null ? `<div><strong>Operators Included</strong><span>${escHtml(details.operators_included)}</span></div>` : "",
     details.service_scope ? `<div><strong>Service Scope</strong><span>${escHtml(details.service_scope)}</span></div>` : "",
     details.setup_time ? `<div><strong>Setup Time</strong><span>${escHtml(details.setup_time)}</span></div>` : "",
@@ -504,7 +502,7 @@ function renderOperatorDetails(service = {}) {
     details.overtime_rate != null ? `<div><strong>Overtime Rate</strong><span>${formatPesoHtml(details.overtime_rate)} per hour</span></div>` : "",
     `<div class="service-host-detail-block operator-event-availability"><strong>Event Availability</strong><span><b>Available for All Event Types</b><small>${config.category === "Sound Operator" ? "Sound operator services may be used for any event that requires managed audio and program sound support." : "Light operator services may be used for any event that requires managed venue, stage, or program lighting."}</small></span></div>`
   ].filter(Boolean);
-  const detailRows = decorateServiceDetailRows(rows, { "Base Duration": "schedule", "Operators Included": "groups", "Service Scope": "fact_check", "Setup Time": "schedule", "Included Capabilities": "checklist", "Included Sound Equipment": "speaker", "Included Lighting Equipment": "light_mode", Microphones: "mic", "Speaker Setup": "speaker", "Console / Controller": "tune", "Stage Lighting": "light_mode", "Power Requirement": "power", "Setup Space": "square_foot", "Rigging / Mounting": "construction", "Customer / Venue Requirements": "domain", "Technical Limitations": "warning", Transportation: "local_shipping", "Out-of-Area Charge": "payments", "Overtime Rate": "payments", "Event Availability": "event_available" });
+  const detailRows = decorateServiceDetailRows(rows, { "Service Duration": "schedule", "Operators Included": "groups", "Service Scope": "fact_check", "Setup Time": "schedule", "Included Capabilities": "checklist", "Included Sound Equipment": "speaker", "Included Lighting Equipment": "light_mode", Microphones: "mic", "Speaker Setup": "speaker", "Console / Controller": "tune", "Stage Lighting": "light_mode", "Power Requirement": "power", "Setup Space": "square_foot", "Rigging / Mounting": "construction", "Customer / Venue Requirements": "domain", "Technical Limitations": "warning", Transportation: "local_shipping", "Out-of-Area Charge": "payments", "Overtime Rate": "payments", "Event Availability": "event_available" });
   return `<div class="service-host-details service-operator-details"><div class="service-host-detail-grid">${detailRows.join("")}</div></div>`;
 }
 
@@ -538,7 +536,7 @@ function renderProductOptionSelect(kind, itemId, options) {
   `;
 }
 
-// -- PRODUCT/PACKAGE RENDERING -------------------------------
+
 function productCard(p, showAdd = true){
   const id = Number(p.id);
   const itemType = String(p.item_type || (isServiceCatalogItem(p) ? "service" : "for_sale")).toLowerCase();
@@ -1527,9 +1525,9 @@ function getServiceDurationLabel(serviceOrCartItem = {}) {
     || ""
   );
   if (category === "Catering") return "";
-  if (category === "Host / Emcee") return "Hosting duration";
-  if (category === "Photography & Video") return "Coverage duration";
-  if (category === "Clown / Magician") return "Performance duration";
+  if (category === "Host / Emcee") return "Hosting Duration";
+  if (category === "Photography & Video") return "Coverage Duration";
+  if (category === "Clown / Magician") return "Included Performance Duration";
   if (category === "Others") {
     const details = serviceOrCartItem.service_details || serviceOrCartItem.host_selection?.service_details || {};
     const configured = [
@@ -1538,9 +1536,9 @@ function getServiceDurationLabel(serviceOrCartItem = {}) {
       serviceOrCartItem.configured_duration_hours,
       details.duration
     ].some(value => Number.isFinite(Number(value)) && Number(value) > 0) || Boolean(serviceOrCartItem.requires_duration_selection);
-    return configured ? "Service duration" : "";
+    return configured ? "Service Duration" : "";
   }
-  return "Service duration";
+  return "Service Duration";
 }
 
 function normalizeServiceDurationSelection(selection, serviceOrCartItem = {}) {
@@ -1838,10 +1836,12 @@ const productDetailState = {
   serviceStage: "overview",
   catalogueScope: "inventory",
   selectionTarget: "cart",
+  customizationReferenceCleared: false,
   hostSelection: { groups: {}, duration_hours: "", notes: "" }
 };
 const serviceImageViewerState = { images: [], index: 0 };
 const hostReferenceFiles = new Map();
+const customizationReferenceFiles = new Map();
 
 const packageDetailState = {
   packageId: null,
@@ -2088,6 +2088,7 @@ function openProductDetailModal(id, options = {}) {
     : null);
   productDetailState.cartItem = storedCartItem;
   productDetailState.referenceCleared = false;
+  productDetailState.customizationReferenceCleared = false;
   productDetailState.hostSelection = getStoredServiceModalSelection(storedCartItem);
 
   renderProductDetailModal();
@@ -2111,6 +2112,7 @@ function closeProductDetailModal() {
   productDetailState.item = null;
   productDetailState.cartItem = null;
   productDetailState.referenceCleared = false;
+  productDetailState.customizationReferenceCleared = false;
   productDetailState.selectedVariantId = null;
   productDetailState.qty = 1;
   productDetailState.galleryIndex = 0;
@@ -2172,9 +2174,8 @@ function serviceChoiceInstruction(rule = {}) {
 function renderStructuredServiceNotes(service = {}, selection = {}, labels = {}) {
   const existingReference = (selection.reference_images || []).find(file => file?.name || file?.path) || null;
   const requiresReference = Number(service.requires_reference_image || 0) === 1;
-  const hasCustomization = Number(service.is_customizable || 0) === 1;
   const referenceName = existingReference?.name || String(existingReference?.path || "").split("/").pop() || "";
-  return `<section class="host-booking-details structured-service-notes"><div class="clown-reference-heading"><div><h4>${escHtml(labels.title || "Preferences and Reference")}</h4><p>${escHtml(labels.description || "Optionally share preferences or a reference image for staff.")}</p></div>${requiresReference ? `<span class="service-required-badge">Required image</span>` : `<span class="optional-field-badge">Optional</span>`}</div><label><span class="field-label-text">${escHtml(labels.notesLabel || "Customer Notes")}</span><textarea rows="4" data-host-notes maxlength="1000" placeholder="${escHtml(labels.notesPlaceholder || "Share any helpful instructions for this service.")}">${escHtml(selection.customer_notes || selection.notes || "")}</textarea></label>${hasCustomization ? `<label><span class="field-label-text">Custom Preference</span><textarea rows="3" data-service-custom-preference maxlength="500" placeholder="Describe your preferred style, theme, or customization.">${escHtml(selection.custom_preference || "")}</textarea></label>` : ""}<div class="host-reference-upload"><div class="clown-upload-label"><strong>${escHtml(labels.imageLabel || "Reference Image")}${requiresReference ? `<span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span>` : ""}</strong><span>${requiresReference ? "Required" : "Optional"}</span></div><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong data-host-reference-choose-label data-empty-label="Choose ${requiresReference ? "Image" : "Optional Image"}">${existingReference ? "Replace Image" : `Choose ${requiresReference ? "Image" : "Optional Image"}`}</strong><small>${escHtml(labels.imageHelp || "PNG or JPG, up to 5 MB.")}</small></span><input type="file" accept="image/*" data-host-reference data-csp-change="previewHostReference" data-csp-arg-0="" data-csp-arg-0-kind="element" hidden></label><div class="host-reference-preview" data-host-reference-preview data-empty-hidden="true"${existingReference ? "" : " hidden"}>${existingReference ? `<span>${escHtml(referenceName)}</span>` : "No reference image selected."}</div><div class="clown-reference-actions" data-host-reference-actions${existingReference ? "" : " hidden"}><button type="button" class="row-action danger" data-csp-click="clearHostReference">Remove Image</button></div></div></section>`;
+  return `<section class="host-booking-details structured-service-notes"><div class="clown-reference-heading"><div><h4>${escHtml(labels.title || "Preferences and Reference")}</h4><p>${escHtml(labels.description || "Optionally share preferences or a reference image for staff.")}</p></div>${requiresReference ? `<span class="service-required-badge">Required image</span>` : `<span class="optional-field-badge">Optional</span>`}</div><label><span class="field-label-text">${escHtml(labels.notesLabel || "Customer Notes")}</span><textarea rows="4" data-host-notes maxlength="1000" placeholder="${escHtml(labels.notesPlaceholder || "Share any helpful instructions for this service.")}">${escHtml(selection.customer_notes || selection.notes || "")}</textarea></label><label><span class="field-label-text">${escHtml(labels.preferenceLabel || "Custom Preference")} <small>Optional</small></span><textarea rows="3" data-service-custom-preference maxlength="500" placeholder="${escHtml(labels.preferencePlaceholder || "Share a service-specific preference when applicable.")}">${escHtml(selection.custom_preference || "")}</textarea></label><div class="host-reference-upload"><div class="clown-upload-label"><strong>${escHtml(labels.imageLabel || "Reference Image")}${requiresReference ? `<span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span>` : ""}</strong><span>${requiresReference ? "Required" : "Optional"}</span></div><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong data-host-reference-choose-label data-empty-label="Choose ${requiresReference ? "Image" : "Optional Image"}">${existingReference ? "Replace Image" : `Choose ${requiresReference ? "Image" : "Optional Image"}`}</strong><small>${escHtml(labels.imageHelp || "PNG or JPG, up to 5 MB.")}</small></span><input type="file" accept="image/*" data-host-reference data-csp-change="previewHostReference" data-csp-arg-0="" data-csp-arg-0-kind="element" hidden></label><div class="host-reference-preview" data-host-reference-preview data-empty-hidden="true"${existingReference ? "" : " hidden"}>${existingReference ? `<span>${escHtml(referenceName)}</span>` : "No reference image selected."}</div><div class="clown-reference-actions" data-host-reference-actions${existingReference ? "" : " hidden"}><button type="button" class="row-action danger" data-csp-click="clearHostReference">Remove Image</button></div></div></section>`;
 }
 
 function renderCateringBookingConfiguration(service = {}) {
@@ -2185,6 +2186,7 @@ function renderCateringBookingConfiguration(service = {}) {
   const inclusions = parseCustomerCateringInclusions(service.included_staff_materials || "");
   const minPax = Number(service.min_pax || 0);
   const maxPax = Number(service.max_pax || 0);
+  const selectedPax = Number(selection.catering_pax || maxPax || minPax || 0);
   const paxSummary = minPax && maxPax ? `Suitable for ${minPax}-${maxPax} guests.` : minPax ? `Suitable for ${minPax} or more guests.` : maxPax ? `Suitable for up to ${maxPax} guests.` : "Guest count will be confirmed during checkout.";
   const styleMarkup = styles.length ? `<fieldset class="service-config-group" data-service-config-group><legend>Serving Style<span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></legend><p>Choose one serving arrangement for your event.</p><div class="checkout-serving-style-grid">${styles.map(style => `<label class="checkout-serving-style-card"><input type="radio" name="catering-serving-style" value="${Number(style.id)}" data-catering-serving-style-id="${Number(style.id)}" data-csp-change="syncCateringServiceBookingSelections"${Number(style.id) === selectedStyleId ? " checked" : ""}><span class="checkout-dish-copy"><strong>${escHtml(style.style_name || style.serving_style_name || "Serving style")}</strong>${style.description ? `<small>${escHtml(style.description)}</small>` : ""}</span></label>`).join("")}</div></fieldset>` : "";
   const dishGroups = rules.map(rule => {
@@ -2196,7 +2198,7 @@ function renderCateringBookingConfiguration(service = {}) {
     return `<fieldset class="service-config-group service-catering-choice-group" data-catering-dish-group data-category-name="${escHtml(categoryName)}" data-min-choices="${minimum}" data-max-choices="${maximum}" data-required="${isRequired ? "1" : "0"}"><legend>${escHtml(categoryName)}${isRequired ? `<span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span>` : ""}</legend><p>${escHtml(serviceChoiceInstruction(rule))}</p>${available.length ? `<div class="checkout-dish-grid">${available.map(dish => `<label class="checkout-dish-card"><input type="checkbox" value="${Number(dish.id)}" data-catering-dish-id="${Number(dish.id)}" data-csp-change="syncCateringServiceBookingSelections"${selectedDishIds.has(Number(dish.id)) ? " checked" : ""}><span class="checkout-dish-thumb">${dish.image ? `<img src="${escHtml(dish.image)}" alt="">` : `<span class="material-symbols-rounded">restaurant</span>`}</span><span class="checkout-dish-copy"><strong>${escHtml(dish.dish_name || "Dish")}</strong>${dish.description ? `<small>${escHtml(dish.description)}</small>` : ""}</span></label>`).join("")}</div>` : `<div class="service-config-empty">No available dishes in this category.</div>`}</fieldset>`;
   }).join("");
   const inclusionMarkup = inclusions.staff.length || inclusions.materials.length ? `<section class="service-config-readonly"><h4>Included Staff and Materials</h4>${inclusions.staff.length ? `<div><strong>Staff</strong>${renderCustomerCateringInclusionList(inclusions.staff)}</div>` : ""}${inclusions.materials.length ? `<div><strong>Materials</strong>${renderCustomerCateringInclusionList(inclusions.materials)}</div>` : ""}</section>` : "";
-  return `<section class="product-detail-host-config service-category-config service-catering-config"><div class="product-detail-section-head"><div><strong>Configure this Catering service</strong><p>Select a serving style and menu choices. Guest count is collected during checkout.</p></div></div><div class="service-config-range"><span class="material-symbols-rounded">groups</span><strong>${escHtml(paxSummary)}</strong></div>${styleMarkup}${dishGroups}${inclusionMarkup}${renderStructuredServiceNotes(service, selection, { title: "Catering Preferences and Reference", description: "Share optional menu, presentation, or event instructions for staff.", notesLabel: "Catering Notes", notesPlaceholder: "Share dietary notes, serving instructions, or other event details.", imageLabel: service.reference_image_label || "Menu or Theme Reference", imageHelp: service.reference_image_help_text || "Upload a helpful menu, setup, or theme image when needed." })}<div class="host-price-summary" data-service-config-price-summary><span>Base service <strong>${formatPesoHtml(service.price || 0)}</strong></span><span>Selected add-ons <strong>${formatPesoHtml(0)}</strong></span><b>Estimated subtotal <strong>${formatPesoHtml(service.price || 0)}</strong></b></div></section>`;
+  return `<section class="product-detail-host-config service-category-config service-catering-config"><div class="product-detail-section-head"><div><strong>Configure this Catering service</strong><p>Select the Catering pax, serving style, and menu choices before continuing.</p></div></div><div class="service-config-range"><span class="material-symbols-rounded">groups</span><strong>${escHtml(paxSummary)}</strong></div><div class="host-booking-details"><label><span class="field-label-text">Catering Pax <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></span><span class="input-with-unit"><input type="number" min="${minPax || 1}"${maxPax ? ` max="${maxPax}"` : ""} step="1" value="${escHtml(selectedPax || "")}" data-catering-pax><span>guests</span></span></label></div>${styleMarkup}${dishGroups}${inclusionMarkup}${renderStructuredServiceNotes(service, selection, { title: "Catering Preferences and Reference", description: "Share optional menu, presentation, or event instructions for staff.", notesLabel: "Catering Notes", notesPlaceholder: "Share dietary notes, serving instructions, or other event details.", imageLabel: service.reference_image_label || "Menu or Theme Reference", imageHelp: service.reference_image_help_text || "Upload a helpful menu, setup, or theme image when needed." })}<div class="host-price-summary" data-service-config-price-summary><span>Base service <strong>${formatPesoHtml(service.price || 0)}</strong></span><span>Selected add-ons <strong>${formatPesoHtml(0)}</strong></span><b>Estimated subtotal <strong>${formatPesoHtml(service.price || 0)}</strong></b></div></section>`;
 }
 
 function renderPhotographyBookingConfiguration(service = {}) {
@@ -2206,19 +2208,15 @@ function renderPhotographyBookingConfiguration(service = {}) {
   const selectedOptionalIds = new Set((selection.optional_deliverables || []).map(row => Number(row.deliverable_id)).filter(Boolean));
   const included = deliverables.filter(row => Boolean(Number(row.is_included || 0)));
   const optional = deliverables.filter(row => Boolean(Number(row.is_optional_addon || 0)) && !Boolean(Number(row.is_included || 0)));
-  const durationRange = CustomerUiUtils.getDurationRange({
+  const duration = CustomerUiUtils.getCanonicalDuration({
     minimum: service.min_coverage_hours,
     maximum: service.max_coverage_hours
   });
-  const minHours = durationRange.minimum || 1;
-  const maxHours = durationRange.maximum;
-  const savedDuration = Number(selection.duration_hours || minHours || 0);
-  const wholeHourChoices = Number.isInteger(minHours) && Number.isInteger(maxHours) && minHours > 0 && maxHours >= minHours && maxHours - minHours <= 24;
-  const durationControl = wholeHourChoices ? `<select data-photography-duration>${Array.from({ length: maxHours - minHours + 1 }, (_, index) => minHours + index).map(hours => `<option value="${hours}"${hours === savedDuration ? " selected" : ""}>${hours} hour${hours === 1 ? "" : "s"}</option>`).join("")}</select>` : `<input type="number" data-photography-duration min="${minHours}"${maxHours != null ? ` max="${maxHours}"` : ""} step="1" value="${savedDuration || minHours}">`;
+  const durationControl = `<input type="text" value="${escHtml(formatServiceDurationValue(duration))}" readonly><input type="hidden" value="${escHtml(duration || "")}" data-photography-duration>`;
   const coverageMarkup = coverageTypes.length ? `<fieldset class="service-config-group" data-service-config-group><legend>Coverage Type<span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></legend><p>Choose one coverage option.</p><div class="service-photography-choice-grid">${coverageTypes.map(coverage => `<label class="product-detail-host-option"><input type="radio" name="photography-coverage" value="${Number(coverage.id)}" data-photography-coverage-id="${Number(coverage.id)}"${Number(coverage.id) === selectedCoverageId ? " checked" : ""}><span><strong>${escHtml(coverage.coverage_name || "Coverage")}</strong>${coverage.description ? `<small>${escHtml(coverage.description)}</small>` : ""}</span></label>`).join("")}</div></fieldset>` : "";
   const includedMarkup = included.length ? `<section class="service-config-readonly"><h4>Included Deliverables</h4><div class="service-deliverable-list">${included.map(row => `<div><span class="material-symbols-rounded">check_circle</span><span><strong>${escHtml(row.deliverable_name || "Deliverable")}</strong>${row.description ? `<small>${escHtml(row.description)}</small>` : ""}</span>${Number(row.default_quantity || 0) > 0 ? `<em>${escHtml(`${row.default_quantity} ${row.unit || "item"}${Number(row.default_quantity) === 1 ? "" : "s"}`)}</em>` : ""}</div>`).join("")}</div></section>` : "";
   const optionalMarkup = optional.length ? `<fieldset class="service-config-group"><legend>Optional Deliverables</legend><p>Select any paid add-ons you want included.</p><div class="service-deliverable-list service-deliverable-options">${optional.map(row => `<label><input type="checkbox" value="${Number(row.id)}" data-photography-deliverable-id="${Number(row.id)}" data-csp-change="syncPhotographyServiceBookingSelections"${selectedOptionalIds.has(Number(row.id)) ? " checked" : ""}><span><strong>${escHtml(row.deliverable_name || "Deliverable")}</strong>${row.description ? `<small>${escHtml(row.description)}</small>` : ""}</span><em>+ ${formatPesoHtml(row.addon_price || 0)}</em></label>`).join("")}</div></fieldset>` : "";
-  return `<section class="product-detail-host-config service-category-config service-photography-config"><div class="product-detail-section-head"><div><strong>Configure this Photography &amp; Video service</strong><p>Choose your coverage, duration, and optional deliverables before continuing.</p></div></div>${coverageMarkup}<div class="host-booking-details service-duration-field"><label><span class="field-label-text">Coverage Duration <span class="required-marker" aria-hidden="true">*</span><span class="sr-only"> required</span></span>${durationControl}${durationRange.text ? `<small class="service-duration-range">${escHtml(durationRange.text)}</small>` : ""}</label></div>${includedMarkup}${optionalMarkup}${renderStructuredServiceNotes(service, selection, { title: "Coverage Preferences and Reference", description: "Share optional shot preferences or an event reference for the media team.", notesLabel: "Photography and Video Notes", notesPlaceholder: "Share important moments, shot preferences, names, or other coverage instructions.", imageLabel: service.reference_image_label || "Event Reference Image", imageHelp: service.reference_image_help_text || "Upload a helpful shot list, mood, or event reference when needed." })}<div class="host-price-summary" data-service-config-price-summary><span>Base service <strong>${formatPesoHtml(service.price || 0)}</strong></span><span>Selected add-ons <strong>${formatPesoHtml(0)}</strong></span><b>Estimated subtotal <strong>${formatPesoHtml(service.price || 0)}</strong></b></div></section>`;
+  return `<section class="product-detail-host-config service-category-config service-photography-config"><div class="product-detail-section-head"><div><strong>Configure this Photography &amp; Video service</strong><p>Choose your coverage and optional deliverables before continuing.</p></div></div>${coverageMarkup}<div class="host-booking-details service-duration-field"><label><span class="field-label-text">Coverage Duration</span>${durationControl}</label></div>${includedMarkup}${optionalMarkup}${renderStructuredServiceNotes(service, selection, { title: "Coverage Preferences and Reference", description: "Share optional shot preferences or an event reference for the media team.", notesLabel: "Photography and Video Notes", notesPlaceholder: "Share important moments, shot preferences, names, or other coverage instructions.", imageLabel: service.reference_image_label || "Event Reference Image", imageHelp: service.reference_image_help_text || "Upload a helpful shot list, mood, or event reference when needed." })}<div class="host-price-summary" data-service-config-price-summary><span>Base service <strong>${formatPesoHtml(service.price || 0)}</strong></span><span>Selected add-ons <strong>${formatPesoHtml(0)}</strong></span><b>Estimated subtotal <strong>${formatPesoHtml(service.price || 0)}</strong></b></div></section>`;
 }
 
 function renderGenericServiceBookingConfiguration(service = {}) {
@@ -2319,8 +2317,34 @@ function renderCustomerServiceCompactSummary(service = {}, price = 0) {
 }
 
 function renderCustomerServiceCustomization(service = {}) {
-  if (Number(service.is_customizable || 0) !== 1 || isOperatorCatalogItem(service) || isCateringCatalogItem(service) || isPhotographyCatalogItem(service)) return "";
-  return `<div class="custom-item-request-box"><div class="custom-item-request-head"><span class="material-symbols-rounded">design_services</span><div><strong>Customization Request</strong><p>Send your preferred design, description, or reference image to staff.</p></div></div><textarea id="custom-item-message" class="custom-item-textarea form-input" rows="4" placeholder="Describe your preferred theme, colors, name, or event details."></textarea><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong>Attach reference image</strong><small>PNG or JPG, optional</small></span><input type="file" id="custom-item-image" accept="image/*" hidden></label><button type="button" class="btn btn-outline w-full js-send-custom-item-request"><span class="material-symbols-rounded">send</span>Send Request to Staff</button></div>`;
+  if (Number(service.is_customizable || 0) !== 1) return "";
+  return renderCustomizationRequestDraft(service);
+}
+
+function getCustomizationDraftLineKey(item = {}, cartItem = productDetailState.cartItem) {
+  if (cartItem?.id) return String(cartItem.id);
+  const variantId = Number(getSelectedProductVariant()?.id || 0);
+  if (isServiceCatalogItem(item)) return `service-${Number(item.id)}`;
+  return variantId ? `inv-${Number(item.id)}-var-${variantId}` : `inv-${Number(item.id)}`;
+}
+
+function renderCustomizationRequestDraft(item = {}) {
+  const cartItem = productDetailState.cartItem || null;
+  const draft = cartItem?.customization_request || {};
+  const lineKey = getCustomizationDraftLineKey(item, cartItem);
+  const liveFile = customizationReferenceFiles.get(lineKey);
+  const referenceName = liveFile?.name || (!productDetailState.customizationReferenceCleared ? draft.reference_name : "") || "";
+  return `<div class="custom-item-request-box" data-customization-draft><div class="custom-item-request-head"><span class="material-symbols-rounded">design_services</span><div><strong>Customization Request</strong><span class="optional-field-badge">Optional</span><p>Your customization request will be sent to staff after your booking or order is confirmed.</p></div></div><textarea id="custom-item-message" class="custom-item-textarea form-input" rows="4" maxlength="1000" placeholder="Describe your preferred theme, colors, name, or event details.">${escHtml(draft.message || "")}</textarea><label class="custom-item-upload"><span class="material-symbols-rounded">upload_file</span><span class="custom-item-upload-copy"><strong>${referenceName ? "Replace reference image" : "Attach reference image"}</strong><small>JPEG, PNG, WebP, or GIF up to 5 MB; optional</small></span><input type="file" id="custom-item-image" accept="image/jpeg,image/png,image/webp,image/gif" hidden></label><div class="customization-draft-reference" data-customization-reference${referenceName ? "" : " hidden"}><span class="material-symbols-rounded">image</span><span>${escHtml(referenceName)}</span><button type="button" class="row-action danger js-clear-customization-reference">Remove</button></div></div>`;
+}
+
+function clearCustomizationDraftReference() {
+  const lineKey = getCustomizationDraftLineKey(productDetailState.item || {}, productDetailState.cartItem);
+  customizationReferenceFiles.delete(lineKey);
+  productDetailState.customizationReferenceCleared = true;
+  const input = document.getElementById("custom-item-image");
+  if (input) input.value = "";
+  const reference = document.querySelector("[data-customization-reference]");
+  if (reference) reference.hidden = true;
 }
 
 function syncCateringMenuPreviewControls() {
@@ -2366,7 +2390,7 @@ function renderProductDetailModal() {
   const isServiceItem = isServiceCatalogItem(item);
   const isRentalItem = isRentalCatalogItem(item);
   const isSaleItem = isShopCatalogItem(item);
-  const allowCustomization = Number(item.is_customizable || 0) === 1 && !isOperatorCatalogItem(item) && !isRentalItem;
+  const allowCustomization = Number(item.is_customizable || 0) === 1;
   const categoryLabel = isServiceItem
     ? normalizeServiceCategoryName(`${item.category || ""} ${item.item_name || ""}`)
     : (item.category || "Party Item");
@@ -2600,42 +2624,7 @@ function renderProductDetailModal() {
 
           ${isRentalItem ? `<section class="rental-process-panel"><div class="product-detail-section-head"><div><strong>Rental Process</strong><p>Your event dates stay in Rental Checkout.</p></div></div><ol><li>Choose the rental and quantity</li><li>Add it to Rental Cart</li><li>Select the event date range during checkout</li><li>Availability is verified before booking</li><li>Return is normally scheduled for the next morning after the event end date</li></ol></section>` : ""}
 
-          ${
-            allowCustomization
-              ? `
-                <div class="custom-item-request-box">
-                  <div class="custom-item-request-head">
-                    <span class="material-symbols-rounded">design_services</span>
-                    <div>
-                      <strong>Customization Request</strong>
-                      <p>Send your preferred design, description, or reference image to staff.</p>
-                    </div>
-                  </div>
-
-                  <textarea
-                    id="custom-item-message"
-                    class="custom-item-textarea form-input"
-                    rows="4"
-                    placeholder="Describe your preferred theme, colors, name, or event details."
-                  ></textarea>
-
-                  <label class="custom-item-upload">
-                    <span class="material-symbols-rounded">upload_file</span>
-                    <span class="custom-item-upload-copy">
-                      <strong>Attach reference image</strong>
-                      <small>PNG or JPG, optional</small>
-                    </span>
-                    <input type="file" id="custom-item-image" accept="image/*" hidden>
-                  </label>
-
-                  <button type="button" class="btn btn-outline w-full js-send-custom-item-request">
-                    <span class="material-symbols-rounded">send</span>
-                    Send Request to Staff
-                  </button>
-                </div>
-              `
-              : ""
-          }
+          ${allowCustomization ? renderCustomizationRequestDraft(item) : ""}
         </section>
       </div>
 
@@ -2816,6 +2805,13 @@ function collectCateringServiceConfiguration(service = {}) {
   const { styles, rules, dishes } = getCateringBookingData(service);
   const selectedStyleId = Number(document.querySelector("[data-catering-serving-style-id]:checked")?.value || 0);
   const selectedStyle = styles.find(style => Number(style.id) === selectedStyleId) || null;
+  const paxInput = document.querySelector("[data-catering-pax]");
+  const cateringPax = Number(paxInput?.value || 0);
+  const minPax = Number(service.min_pax || 0);
+  const maxPax = Number(service.max_pax || 0);
+  if (!Number.isInteger(cateringPax) || cateringPax <= 0 || minPax > 0 && cateringPax < minPax || maxPax > 0 && cateringPax > maxPax) {
+    return { ok: false, message: "Choose a valid Catering pax within this service's supported range.", target: paxInput?.closest(".host-booking-details") };
+  }
   if (styles.length && !selectedStyle) {
     return { ok: false, message: "Choose one Catering serving style.", target: document.querySelector("[data-catering-serving-style-id]")?.closest("[data-service-config-group]") };
   }
@@ -2853,6 +2849,7 @@ function collectCateringServiceConfiguration(service = {}) {
       service_id: Number(service.id),
       service_name: service.service_name || service.item_name,
       category: "Catering",
+      catering_pax: cateringPax,
       serving_style_id: selectedStyle ? Number(selectedStyle.id) : null,
       serving_style_name: selectedStyle?.style_name || selectedStyle?.serving_style_name || "",
       dish_groups: dishGroups,
@@ -2873,11 +2870,9 @@ function collectPhotographyServiceConfiguration(service = {}) {
     return { ok: false, message: "Choose one Photography & Video coverage type.", target: document.querySelector("[data-photography-coverage-id]")?.closest("[data-service-config-group]") };
   }
   const durationInput = document.querySelector("[data-photography-duration]");
-  const duration = Number(durationInput?.value || 0);
-  const minHours = Number(service.min_coverage_hours || 0);
-  const maxHours = Number(service.max_coverage_hours || minHours);
-  if (!Number.isInteger(duration) || duration <= 0 || minHours > 0 && duration < minHours || maxHours > 0 && duration > maxHours) {
-    return { ok: false, message: `Choose a coverage duration between ${minHours || 1} and ${maxHours || minHours || 1} hours.`, target: durationInput?.closest(".service-duration-field") };
+  const duration = CustomerUiUtils.getCanonicalDuration({ minimum: service.min_coverage_hours, maximum: service.max_coverage_hours });
+  if (!Number.isFinite(duration) || duration <= 0) {
+    return { ok: false, message: "This service has an invalid configured Coverage Duration.", target: durationInput?.closest(".service-duration-field") };
   }
   const optionalIds = [...document.querySelectorAll("[data-photography-deliverable-id]:checked")].map(input => Number(input.value)).filter(Boolean);
   if (new Set(optionalIds).size !== optionalIds.length) return { ok: false, message: "Remove duplicate Photography & Video deliverables.", target: document.querySelector(".service-deliverable-options") };
@@ -2936,70 +2931,6 @@ function collectGenericServiceConfiguration(service = {}) {
   const notes = collectStructuredServiceNotes(service);
   if (!notes.ok) return notes;
   return { ok: true, referenceFile: notes.referenceFile, additionalCharge, structured: { service_id: Number(service.id), service_name: service.service_name || service.item_name, category: "Others", groups: selectedGroups, customer_notes: notes.customer_notes, custom_preference: notes.custom_preference, reference_images: notes.reference_images, additional_charge: additionalCharge } };
-}
-
-async function sendCustomItemRequest() {
-  const customer = getLoggedInCustomer();
-
-  if (!customer) {
-    showToast("info", "Please log in first to message the staff.");
-    sessionStorage.setItem("redirect_after_login", "products");
-    switchView("auth", "login");
-    return;
-  }
-
-  const item = productDetailState.item;
-  if (!item) {
-    showToast("error", "No item selected.");
-    return;
-  }
-
-  const messageEl = document.getElementById("custom-item-message");
-  const imageEl = document.getElementById("custom-item-image");
-
-  const message = messageEl?.value.trim() || "";
-  const imageFile = imageEl?.files?.[0] || null;
-
-  if (!message) {
-    showToast("error", "Please enter your customization details.");
-    messageEl?.focus();
-    return;
-  }
-
-  if (imageFile && !imageFile.type.startsWith("image/")) {
-    showToast("error", "Please upload an image file only.");
-    return;
-  }
-
-  const formData = new FormData();
-  formData.append("inventory_id", item.id);
-  formData.append("message", message);
-
-  if (imageFile) {
-    formData.append("reference_image", imageFile);
-  }
-
-  try {
-    const res = await fetch("/api/custom-item-requests", {
-      method: "POST",
-      body: formData
-    });
-
-    const data = await res.json();
-
-    if (!res.ok) {
-      showToast("error", data.message || data.error || "Failed to send request.");
-      return;
-    }
-
-    showToast("success", "Customization request sent to staff.");
-
-    if (messageEl) messageEl.value = "";
-    if (imageEl) imageEl.value = "";
-  } catch (error) {
-    console.error("Custom item request error:", error);
-    showToast("error", "Unable to connect to the server.");
-  }
 }
 
 function custPackages(){
@@ -3223,12 +3154,19 @@ function getPackageInventoryLines(pkg = {}) {
   return rawItems.filter(item => Number(item.inventory_id || 0) > 0 && !Number(item.service_id || 0));
 }
 
+function getPackageIncludedInventoryLines(pkg = {}) {
+  return getPackageInventoryLines(pkg).filter(item =>
+    Number(item.is_included || 0) === 1 &&
+    Number(item.is_priced_addon || 0) !== 1
+  );
+}
+
 function getPackageRentalLines(pkg = {}) {
-  return getPackageInventoryLines(pkg).filter(item => String(item.item_type || "for_rent").toLowerCase() !== "for_sale");
+  return getPackageIncludedInventoryLines(pkg).filter(item => String(item.item_type || "for_rent").toLowerCase() !== "for_sale");
 }
 
 function getPackageProductLines(pkg = {}) {
-  return getPackageInventoryLines(pkg).filter(item => String(item.item_type || "").toLowerCase() === "for_sale");
+  return getPackageIncludedInventoryLines(pkg).filter(item => String(item.item_type || "").toLowerCase() === "for_sale");
 }
 
 function getPackageServiceLines(pkg = {}) {
@@ -3269,20 +3207,26 @@ function renderPackagePreviewText(items = [], emptyText = "Available on request"
 }
 
 function getPackageAddonCandidates(pkg = {}) {
-  const inventory = [
-    ...(Array.isArray(customerInventoryCache) ? customerInventoryCache : []),
-    ...(Array.isArray(guestInventoryCache) ? guestInventoryCache : [])
-  ];
-  return inventory
-    .filter(item => String(item.item_type || "").toLowerCase() === "event_addon"
-      || (String(item.item_type || "").toLowerCase() === "event_service" && Number(item.service_id || item.id || 0) > 0))
-    .filter(item => Number(item.quantity || item.available_stock || item.stock || 0) > 0)
+  return getPackageInventoryLines(pkg)
+    .filter(item => Number(item.is_included || 0) !== 1 && Number(item.is_priced_addon || 0) === 1)
+    .map(relation => {
+      const inventory = getInventoryCatalogItem(relation.inventory_id) || {};
+      return {
+        ...inventory,
+        ...relation,
+        id: Number(relation.inventory_id),
+        package_item_id: Number(relation.package_item_id || 0) || null,
+        variants: Array.isArray(inventory.variants) ? inventory.variants : []
+      };
+    })
+    .filter(item => ["for_rent", "event_addon", "for_sale"].includes(String(item.item_type || "").toLowerCase()))
+    .filter(item => !["inactive", "deleted", "archived", "unavailable"].includes(normalize(item.inventory_status || item.status)))
     .slice(0, 8);
 }
 
 function getPackageRequiredOptionLines(pkg = {}) {
   return [
-    ...getPackageInventoryLines(pkg).filter(item => item.requires_variant_selection || item.requires_reference_image),
+    ...getPackageIncludedInventoryLines(pkg).filter(item => item.requires_variant_selection || item.requires_reference_image),
     ...getPackageServiceLines(pkg).filter(item => (item.requires_reference_image && !isHostCatalogItem(item) && !isClownMagicianCatalogItem(item) && !isOperatorCatalogItem(item)) || item.requires_catering_dish_selection || Number(item.dishes_required || item.dishes_included || 0) > 0)
   ];
 }
@@ -3630,8 +3574,10 @@ function syncPackageDetailAddons() {
     const source = candidates.get(id);
     if (!source) return;
     addonMap.set(`inventory:${id}`, {
+      ...source,
       inventory_id: Number(source.id),
-      qty: 1,
+      package_item_id: Number(source.package_item_id || 0) || null,
+      qty: Math.max(1, Number(source.qty_needed || 1)),
       item_name: source.item_name || source.name || "Event add-on",
       price: Number(source.price || 0),
       item_type: source.item_type || "event_addon",

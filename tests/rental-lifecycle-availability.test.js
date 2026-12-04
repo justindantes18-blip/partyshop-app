@@ -238,13 +238,13 @@ test("return and final availability paths both lock authoritative rental invento
   assert.match(returns, /INNER JOIN inventory[\s\S]*FOR UPDATE/);
 });
 
-test("Package and Service event reservations are untouched by ordinary rental return", () => {
+test("ordinary rental return and new booking creation do not use whole-date authority", () => {
   const returns = read("src/routes/booking/booking-return-routes.js");
   const regular = read("src/routes/booking/booking-create-routes.js");
   const combinedBooking = read("src/services/booking/booking-creation.js");
   assert.doesNotMatch(returns, /event_date_reservations|releaseBookingEventDatesInTransaction/);
-  assert.match(regular, /if \(!rentalOnlyBooking\)[\s\S]*reserveBookingEventDatesInTransaction/);
-  assert.match(combinedBooking, /if \(!rentalOnlyBooking\)[\s\S]*reserveBookingEventDatesInTransaction/);
+  assert.doesNotMatch(regular, /reserveBookingEventDatesInTransaction|rentalOnlyBooking/);
+  assert.doesNotMatch(combinedBooking, /reserveBookingEventDatesInTransaction|rentalOnlyBooking/);
 });
 
 test("lifecycle patch contains no schema or CSP mutation", () => {

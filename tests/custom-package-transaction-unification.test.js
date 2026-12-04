@@ -18,6 +18,7 @@ const salesReceipt = read("src/routes/sales/sales-order-receipt-routes.js");
 const combinedPayments = read("src/services/checkout/combined-checkout-payments.js");
 const salesPayments = read("src/services/sales/sales-order-payments.js");
 const bookingPayments = read("src/services/booking/booking-payments.js");
+const stockHolds = read("src/services/inventory/product-stock-holds.js");
 const server = read("server.js");
 const bookingsUi = read("public/js/customer/features/bookings.js");
 const receiptsUi = read("public/js/customer/features/receipts.js");
@@ -75,8 +76,12 @@ test("Sales Order remains the exactly-once Shop stock owner", () => {
   assert.match(salesPayments, /stock_deducted/);
   assert.match(salesPayments, /quantity\s*=\s*quantity - \?/);
   assert.match(salesPayments, /alreadyFinalized: true/);
-  assert.match(bookingPayments, /LOWER\(i\.item_type\) = 'for_sale'/);
-  assert.match(prepare, /Shop Items must be submitted in the Shop order portion of checkout/);
+  assert.match(bookingPayments, /protectStockForPayment/);
+  assert.match(bookingPayments, /completeProductHolds/);
+  assert.match(stockHolds, /LOWER\(i\.item_type\) = 'for_sale'/);
+  assert.match(prepare, /trustedManifest\.sale_items/);
+  assert.match(prepare, /trustedSalesInput = \[\.\.\.trustedSalesInput, \.\.\.optionalPackageSaleItems\]/);
+  assert.match(prepare, /createSalesOrderInTransaction\(connection, \{ customer, sale, trustedSales, checkoutGroupId \}\)/);
   assert.match(combinedPayments,/salesResult[\s\S]*?!salesResult\.alreadyFinalized[\s\S]*?!customPackageMaster[\s\S]*?createSalesOrderPaymentNotifications/);
 });
 

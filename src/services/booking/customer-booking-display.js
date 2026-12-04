@@ -107,6 +107,7 @@ function normalizeTrustedBookingDisplayFields(booking = {}) {
   const guestNumber = Number(rawGuestCount);
   return {
     venue_address: nonEmptyText(
+      booking.venue,
       booking.venue_address,
       booking.event_venue,
       booking.event_location,

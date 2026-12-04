@@ -1,3 +1,5 @@
+const { version: checkoutConditionsVersion } = require("../../../public/js/shared/payment-policy");
+const { syncAttemptProductHold } = require('../inventory/product-stock-holds');
 const {
   dbQuery,
   transactionQuery
@@ -10,6 +12,16 @@ const {
 const {
   logServerError
 } = require("../../utils/shared/logger");
+
+const {
+  PROVIDER_AMBIGUOUS_STATUS,
+  PROVIDER_MANUAL_REVIEW_STATUS,
+  manualReviewError
+} = require("./paymongo-creation-recovery");
+
+const {
+  CHECKOUT_ATTEMPT_STATUS
+} = require("./checkout-attempt-status");
 
 function createCheckoutAttemptService({
   checkoutAttemptStorageReady,
@@ -42,7 +54,8 @@ function createCheckoutAttemptService({
     customerId,
     attemptKey,
     checkoutMode,
-    requestHash
+    requestHash,
+    acknowledged = false
   }) {
     await checkoutAttemptStorageReady;
 
@@ -59,13 +72,16 @@ function createCheckoutAttemptService({
           await transactionQuery(
             connection,
             `INSERT IGNORE INTO checkout_attempts
-             (attempt_key, customer_id, checkout_mode, request_hash, status)
-             VALUES (?, ?, ?, ?, 'processing')`,
+             (attempt_key, customer_id, checkout_mode, request_hash, status, response_json)
+             VALUES (?, ?, ?, ?, 'processing', ?)`,
             [
               attemptKey,
               Number(customerId),
               checkoutMode,
-              requestHash
+              requestHash,
+              JSON.stringify(acknowledged ? { payment_acknowledgment: {
+                version: checkoutConditionsVersion, accepted_at: new Date().toISOString()
+              } } : {})
             ]
           );
 
@@ -107,6 +123,18 @@ function createCheckoutAttemptService({
             insert.affectedRows || 0
           ) === 1;
 
+        if (!isNew && String(attempt.status) === 'expired') {
+          throw Object.assign(new Error('This reservation expired. Review availability and start a new checkout.'),
+            { statusCode: 409, code: 'CHECKOUT_REVIEW_REQUIRED' });
+        }
+
+        if (
+          !isNew &&
+          String(attempt.status) === PROVIDER_MANUAL_REVIEW_STATUS
+        ) {
+          throw manualReviewError();
+        }
+
         if (
           !isNew &&
           String(attempt.status) ===
@@ -127,9 +155,11 @@ function createCheckoutAttemptService({
         if (
           !isNew &&
           ![
-            "awaiting_payment",
-            "paid",
-            "cancelled"
+            CHECKOUT_ATTEMPT_STATUS.AWAITING_PAYMENT,
+            CHECKOUT_ATTEMPT_STATUS.PAID,
+            CHECKOUT_ATTEMPT_STATUS.CANCELLED,
+            PROVIDER_AMBIGUOUS_STATUS,
+            PROVIDER_MANUAL_REVIEW_STATUS
           ].includes(
             String(attempt.status)
           )
@@ -163,6 +193,7 @@ function createCheckoutAttemptService({
     fields = {},
     connection = null
   ) {
+    if (!connection) return withDbTransaction(conn => updateCheckoutAttempt(attemptId, fields, conn));
     const allowed = [
       "status",
       "booking_id",
@@ -190,8 +221,9 @@ function createCheckoutAttemptService({
       `UPDATE checkout_attempts SET ` +
       entries
         .map(
-          ([key]) =>
-            `${key} = ?`
+          ([key]) => key === "response_json"
+            ? `response_json = JSON_SET(?, '$.payment_acknowledgment', JSON_EXTRACT(CASE WHEN JSON_VALID(response_json) THEN response_json ELSE '{}' END, '$.payment_acknowledgment'), '$.balance_payment_acknowledgment', JSON_EXTRACT(CASE WHEN JSON_VALID(response_json) THEN response_json ELSE '{}' END, '$.balance_payment_acknowledgment'))`
+            : `${key} = ?`
         )
         .join(", ") +
       `, updated_at = NOW()` +
@@ -208,11 +240,13 @@ function createCheckoutAttemptService({
         );
 
     if (connection) {
-      return transactionQuery(
+      const result = await transactionQuery(
         connection,
         query,
         values
       );
+      if (fields.status) await syncAttemptProductHold(connection, attemptId, fields.status);
+      return result;
     }
 
     return dbQuery(
@@ -229,7 +263,10 @@ function createCheckoutAttemptService({
       return;
     }
 
-    await updateCheckoutAttempt(
+    await withDbTransaction(async connection => {
+      const rows = await transactionQuery(connection, 'SELECT status, paymongo_checkout_id FROM checkout_attempts WHERE id = ? FOR UPDATE', [attemptId]);
+      if (!rows[0] || ['paid', 'awaiting_payment'].includes(rows[0].status)) return;
+      await updateCheckoutAttempt(
       attemptId,
       {
         status: "failed",
@@ -240,8 +277,14 @@ function createCheckoutAttemptService({
             error ||
             "Checkout failed."
           ).slice(0, 2000)
+      }, connection
+      );
+      const providerStatus = Number(error?.response?.status || 0);
+      if (!rows[0].paymongo_checkout_id && providerStatus >= 400 && providerStatus < 500 && ![408,409,425,429].includes(providerStatus)) {
+        await require('../inventory/product-stock-holds').releaseAttemptProductHold(connection, attemptId,
+          'released', 'Provider definitively rejected checkout creation');
       }
-    ).catch(
+    }).catch(
       (updateError) =>
         logServerError(
           "mark checkout attempt as failed",

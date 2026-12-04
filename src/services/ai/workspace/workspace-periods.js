@@ -120,6 +120,107 @@ function resolveWorkspacePeriods(message, {
     return periods;
   }
 
+  const monthAliasesPattern =
+  Object.keys(
+    MONTH_ALIASES
+  ).join("|");
+
+const explicitDayRangeMatch =
+  lower.match(
+    new RegExp(
+      `\\b(${monthAliasesPattern})\\s+(\\d{1,2})` +
+      `\\s*(?:to|through|-)\\s*` +
+      `(?:(${monthAliasesPattern})\\s+)?` +
+      `(\\d{1,2})` +
+      `(?:,?\\s*(20\\d{2}))\\b`,
+      "i"
+    )
+  );
+
+if (explicitDayRangeMatch) {
+  const startMonth =
+    MONTH_ALIASES[
+      explicitDayRangeMatch[1]
+        .toLowerCase()
+    ];
+
+  const endMonth =
+    explicitDayRangeMatch[3]
+      ? MONTH_ALIASES[
+          explicitDayRangeMatch[3]
+            .toLowerCase()
+        ]
+      : startMonth;
+
+  const startDay =
+    Number(
+      explicitDayRangeMatch[2]
+    );
+
+  const endDay =
+    Number(
+      explicitDayRangeMatch[4]
+    );
+
+  const year =
+    Number(
+      explicitDayRangeMatch[5]
+    );
+
+  const validStartDay =
+    startDay >= 1 &&
+    startDay <=
+      daysInMonth(
+        year,
+        startMonth
+      );
+
+  const validEndDay =
+    endDay >= 1 &&
+    endDay <=
+      daysInMonth(
+        year,
+        endMonth
+      );
+
+  if (
+    validStartDay &&
+    validEndDay
+  ) {
+    const startDate =
+      dateKey(
+        year,
+        startMonth,
+        startDay
+      );
+
+    const endDate =
+      dateKey(
+        year,
+        endMonth,
+        endDay
+      );
+
+    if (startDate <= endDate) {
+      periods.push(
+        descriptor(
+          `custom_range_${startDate}_${endDate}`,
+
+          `${MONTH_NAMES[startMonth - 1]} ${startDay} to ` +
+            `${MONTH_NAMES[endMonth - 1]} ${endDay}, ${year}`,
+
+          startDate,
+          endDate
+        )
+      );
+
+      return uniquePeriods(
+        periods
+      ).slice(0, 3);
+    }
+  }
+}
+
   const rangeMatch = lower.match(new RegExp(`\\b(${Object.keys(MONTH_ALIASES).join("|")})\\s+(?:to|through|-)\\s+(${Object.keys(MONTH_ALIASES).join("|")})\\s+(20\\d{2})\\b`, "i"));
   if (rangeMatch) {
     const startMonth = MONTH_ALIASES[rangeMatch[1].toLowerCase()];

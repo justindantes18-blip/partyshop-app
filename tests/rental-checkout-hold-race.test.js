@@ -38,10 +38,12 @@ function candidate(overrides = {}) {
 function harness({
   candidates = [candidate()],
   retrieveSession = async () => session("active"),
-  expireSession = async () => session("expired")
+  expireSession = async () => session("expired"),
+  reconcilePaid = async () => {}
 } = {}) {
   let active = true;
   let releasedEventDates = 0;
+  let releasedServiceTeams = 0;
   const calls = [];
   const errors = [];
   const service = createRentalCheckoutHoldService({
@@ -72,8 +74,13 @@ function harness({
     releaseEventDates: async () => {
       releasedEventDates += 1;
     },
+    releaseServiceTeams: async () => {
+      releasedServiceTeams += 1;
+    },
     retrieveSession,
+    releaseProducts: async () => {},
     expireSession,
+    reconcilePaid,
     logError: (operation, error) => errors.push({ operation, error }),
     logPaid: () => {}
   });
@@ -83,7 +90,8 @@ function harness({
     calls,
     errors,
     isActive: () => active,
-    releasedEventDates: () => releasedEventDates
+    releasedEventDates: () => releasedEventDates,
+    releasedServiceTeams: () => releasedServiceTeams
   };
 }
 
@@ -157,6 +165,8 @@ test("two concurrent cleanup requests can release the same attempt only once", a
       return { affectedRows: 0 };
     },
     releaseEventDates: async () => {},
+    releaseServiceTeams: async () => {},
+    releaseProducts: async () => {},
     retrieveSession: async () => session("expired"),
     expireSession: async () => session("expired"),
     logError: () => {},
@@ -205,10 +215,12 @@ test("stale prepared rental attempt with no external session is safely released"
   const transactionalSql = calls.map(call => call.sql).join("\n");
   assert.match(transactionalSql, /paymongo_checkout_id = NULL/);
   assert.match(transactionalSql, /checkout_url = NULL/);
-  assert.match(transactionalSql, /response_json = NULL/);
+  assert.match(transactionalSql, /response_json = JSON_OBJECT/);
+  assert.match(transactionalSql, /payment_acknowledgment/);
+  assert.match(transactionalSql, /balance_payment_acknowledgment/);
 });
 
-test("paid session discovered by cleanup remains reserved for webhook finalization", async () => {
+test("paid session discovered by cleanup is finalized and remains reserved", async () => {
   const { service, isActive, releasedEventDates } = harness({
     retrieveSession: async () => session("active", "paid")
   });
@@ -303,7 +315,7 @@ test("an expired checkout resume notice is consumed exactly once", async () => {
   }), false);
 });
 
-test("candidate and compare-update SQL enforce the existing 15-minute policy", async () => {
+test("candidate and compare-update SQL enforce the shared 15-minute policy for every booking type", async () => {
   const { service, calls } = harness();
   await service.expireStaleRentalCheckoutHolds({
     customerId: 3,
@@ -314,19 +326,26 @@ test("candidate and compare-update SQL enforce the existing 15-minute policy", a
   });
 
   assert.match(calls[0].sql, /ca\.updated_at <= DATE_SUB\(NOW\(\), INTERVAL 15 MINUTE\)/);
-  assert.match(calls[0].sql, /item_type[\s\S]*'for_rent'[\s\S]*'event_addon'/);
+  assert.doesNotMatch(calls[0].sql, /INNER JOIN inventory/);
+  assert.match(calls[0].sql, /EXISTS \(SELECT 1 FROM booking_items filtered_bi/);
   assert.match(calls[1].sql, /ca\.id = \?/);
   assert.match(calls[1].sql, /ca\.booking_id = \?/);
   assert.match(calls[1].sql, /ca\.updated_at <= DATE_SUB\(NOW\(\), INTERVAL 15 MINUTE\)/);
 });
 
-test("availability counts every active attempt until explicit cleanup changes its status", () => {
-  const availability = read("src/services/booking/booking-availability.js");
-  assert.match(availability, /'prepared', 'processing', 'awaiting_payment'/);
-  assert.doesNotMatch(
-    availability,
-    /ca\.updated_at > DATE_SUB\(NOW\(\), INTERVAL \$\{RENTAL_CHECKOUT_HOLD_MINUTES\} MINUTE\)/
-  );
+test("availability counts every active attempt until explicit cleanup changes its status", async () => {
+  const { createBookingAvailabilitySnapshotLoader } = require("../src/services/booking/booking-availability");
+  let reservationSql;
+  const load = createBookingAvailabilitySnapshotLoader({ query: async (_connection, sql) => {
+    if (/FROM inventory\s/.test(sql)) return [{ id: 9, quantity: 10, item_type: "for_rent" }];
+    reservationSql = sql;
+    return [{ inventory_id: 9, qty: 4, event_date: "2026-08-20", event_end_date: "2026-08-20" }];
+  } });
+  const result = await load({}, [9], "2026-08-20", "2026-08-20");
+  assert.equal(result.get(9).available_quantity, 6);
+  const statuses = [...reservationSql.matchAll(/'([a-z_]+)'/g)].map(match => match[1]);
+  for (const status of ["prepared", "processing", "awaiting_payment", "provider_ambiguous", "provider_manual_review", "paid"]) assert.ok(statuses.includes(status), status);
+  assert.doesNotMatch(reservationSql, /ca\.updated_at|DATE_SUB/);
 });
 
 test("PayMongo integration uses server-authenticated V1 retrieve and expire endpoints", () => {

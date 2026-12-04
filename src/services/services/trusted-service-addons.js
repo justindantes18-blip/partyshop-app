@@ -13,7 +13,8 @@ function createTrustedServiceAddonValidator({
       eventType = "",
       guestCount = null,
       uploadedReferences = [],
-      trustedCateringPax = null
+      trustedCateringPax = null,
+      previewMode = false
     } = {}
   ) {
     const submitted = (
@@ -202,7 +203,8 @@ function createTrustedServiceAddonValidator({
         null,
         guestCount,
         null,
-        trustedCateringPax
+        trustedCateringPax,
+        { previewMode }
       );
 
     const trustedById =

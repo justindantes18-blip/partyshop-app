@@ -135,19 +135,20 @@ test("competing requests for the final unit serialize on the inventory lock", as
   assert.deepEqual(results.sort(), [false, true]);
 });
 
-test("regular and combined creation bypass exclusivity only for trusted rental-only composition", () => {
-  assert.match(regularCreate, /const rentalOnlyBooking = isTrustedRentalOnlyBooking\([\s\S]*?if \(!rentalOnlyBooking\) \{[\s\S]*?reserveBookingEventDatesInTransaction/);
-  assert.match(combinedCreate, /const rentalOnlyBooking = isTrustedRentalOnlyBooking\([\s\S]*?if \(!rentalOnlyBooking\) \{[\s\S]*?reserveBookingEventDatesInTransaction/);
+test("regular and combined creation never reserve a whole event date", () => {
+  assert.doesNotMatch(regularCreate, /reserveBookingEventDatesInTransaction|rentalOnlyBooking/);
+  assert.doesNotMatch(combinedCreate, /reserveBookingEventDatesInTransaction|rentalOnlyBooking/);
   assert.match(regularCreate, /await validateBookingAvailabilityInTransaction\([\s\S]*?const result = await transactionQuery/);
   assert.match(combinedPrepare, /await validateBookingAvailabilityInTransaction\([\s\S]*?createBookingInTransaction/);
 });
 
-test("Package and Service bookings preserve exclusive event-date reservations", () => {
+test("Package and Service bookings use actual resources instead of date ownership", () => {
   assert.equal(isTrustedRentalOnlyBooking({ packageId: 3, inventoryItems: [rental(1, 1)] }), false);
   assert.equal(isTrustedRentalOnlyBooking({ inventoryItems: [rental(1, 1)], structuredServices: [{ service_id: 7 }] }), false);
   assert.equal(isTrustedRentalOnlyBooking({ inventoryItems: [rental(1, 1)], serviceAddons: [{ service_id: 8 }] }), false);
-  assert.match(regularCreate, /if \(!rentalOnlyBooking\)/);
-  assert.match(combinedCreate, /if \(!rentalOnlyBooking\)/);
+  assert.match(regularCreate, /checkRequiredTeamsInTransaction/);
+  assert.match(combinedCreate, /checkRequiredTeamsInTransaction/);
+  assert.doesNotMatch(`${regularCreate}\n${combinedCreate}`, /reserveBookingEventDatesInTransaction/);
 });
 
 test("Rental plus Shop Items stays split across one combined checkout group", () => {
@@ -158,27 +159,26 @@ test("Rental plus Shop Items stays split across one combined checkout group", ()
   assert.doesNotMatch(combinedCreate, /sales_order_items|for_sale/);
 });
 
-test("AI rental-only composition uses the same trusted classifier while AI Package or Service remains exclusive", () => {
+test("AI composition uses the same trusted inventory and Service Team pipeline", () => {
   assert.match(combinedPrepare, /deriveTrustedAiCheckoutPayload/);
-  assert.match(combinedPrepare, /trustedInventory = await buildTrustedBookingInventoryItems/);
-  assert.match(combinedPrepare, /trustedStructuredSelections = await validateStructuredServiceSelections/);
-  assert.match(combinedCreate, /isTrustedRentalOnlyBooking/);
+  assert.match(combinedPrepare, /resolveTrustedBookingManifest/);
+  assert.match(combinedPrepare, /trustedStructuredSelections = trustedManifest\.trustedStructuredSelections/);
+  assert.match(combinedCreate, /checkRequiredTeamsInTransaction/);
   assert.equal(isTrustedRentalOnlyBooking({ inventoryItems: [rental(1, 2)] }), true);
   assert.equal(isTrustedRentalOnlyBooking({ packageId: 2, inventoryItems: [rental(1, 2)] }), false);
   assert.equal(isTrustedRentalOnlyBooking({ inventoryItems: [rental(1, 2)], structuredServices: [{ service_id: 3 }] }), false);
 });
 
-test("prepared rental-only checkout revalidates quantities and removes any legacy exclusive hold", () => {
+test("prepared checkout revalidates quantities and removes any legacy exclusive hold", () => {
   assert.match(preparedCheckout, /validateBookingAvailabilityInTransaction\([\s\S]*?excludeBookingId/);
-  assert.match(preparedCheckout, /const rentalOnlyBooking = isTrustedRentalOnlyBooking/);
-  assert.match(preparedCheckout, /if \(rentalOnlyBooking\) \{[\s\S]*?releaseBookingEventDatesInTransaction/);
-  assert.match(preparedCheckout, /else \{[\s\S]*?reserveBookingEventDatesInTransaction/);
+  assert.match(preparedCheckout, /releaseBookingEventDatesInTransaction/);
+  assert.doesNotMatch(preparedCheckout, /reserveBookingEventDatesInTransaction|rentalOnlyBooking/);
 });
 
 test("public rental availability and transactional validation count the same prepared reservations", () => {
   assert.match(checkoutAvailability, /createBookingAvailabilitySnapshotLoader/);
   assert.match(availability, /createBookingAvailabilitySnapshotLoader/);
-  assert.match(availability, /LOWER\(COALESCE\(ca\.status, ''\)\) IN \('prepared', 'processing', 'awaiting_payment'\)/);
+  assert.match(availability, /ACTIVE_CAPACITY_PROTECTION_STATUS_SQL/);
 });
 
 test("range availability uses the worst day instead of summing different days", () => {
@@ -216,7 +216,7 @@ test("physical quantity six permits reservations until the worst day reaches six
 });
 
 test("active checkout holds count while stale and failed attempts are filtered by the shared query", () => {
-  assert.match(availability, /ca\.status[\s\S]*'paid'/);
+  assert.match(availability, /ca\.status[\s\S]*ACTIVE_CAPACITY_PROTECTION_STATUS_SQL/);
   assert.doesNotMatch(availability, /ca\.updated_at > DATE_SUB/);
   assert.doesNotMatch(availability, /LOWER\(COALESCE\(ca\.status, ''\)\) IN \([^)]*'failed'/);
 });

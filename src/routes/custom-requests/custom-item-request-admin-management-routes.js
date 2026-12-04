@@ -19,6 +19,18 @@ const {
   transactionQuery
 } = require("../../database/query");
 
+const {
+  REALTIME_EVENTS
+} = require("../../services/realtime/realtime-events");
+
+const {
+  queueCustomRequestRealtimeEventAfterCommit
+} = require("../../services/realtime/custom-request-realtime");
+
+const {
+  createNotification
+} = require("../../services/notifications/notifications");
+
 const CUSTOM_REQUEST_STATUSES = Object.freeze([
   "pending",
   "reviewed",
@@ -176,7 +188,7 @@ customItemRequestAdminManagementRoutes.patch(
       const result = await withDbTransaction(async connection => {
         const currentRows = await transactionQuery(
           connection,
-          `SELECT id, status
+          `SELECT id, customer_id, status
            FROM custom_item_requests
            WHERE id = ?
            LIMIT 1
@@ -227,6 +239,22 @@ customItemRequestAdminManagementRoutes.patch(
           error.statusCode = 409;
           throw error;
         }
+
+        queueCustomRequestRealtimeEventAfterCommit(connection, {
+          eventName: REALTIME_EVENTS.CUSTOM_REQUEST_UPDATED,
+          requestId: id,
+          customerId: Number(currentRows[0].customer_id)
+        });
+
+        await createNotification({
+          user_role: "customer",
+          user_id: Number(currentRows[0].customer_id),
+          title: "Custom Request Updated",
+          message:
+            `Your Custom Request #${id} is now ${persistedStatus}.`,
+          type: "custom_request",
+          ref_id: id
+        }, connection);
 
         return {
           status: persistedStatus,

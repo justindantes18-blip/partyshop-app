@@ -411,6 +411,13 @@ function toggleCustomerAccountTheme() {
   closeAllDrops();
 }
 
+function togglePublicTheme() {
+  const currentTheme = document.documentElement.getAttribute("data-theme") === "dark"
+    ? "dark"
+    : "light";
+  setTheme(currentTheme === "dark" ? "light" : "dark");
+}
+
 function syncThemeButtons(mode) {
   document.querySelectorAll('[data-customer-theme-toggle]').forEach(toggle => {
     toggle.checked = mode === 'dark';
@@ -422,16 +429,33 @@ function setCustomerDarkModeFromToggle(toggle) {
 }
 
 function loadSavedTheme(){
-  const savedTheme = localStorage.getItem('customerTheme') || 'light';
-  document.documentElement.setAttribute('data-theme', savedTheme);
+  let savedTheme = 'light';
+  if (globalThis.PartyShopTheme) {
+    savedTheme = globalThis.PartyShopTheme.read();
+    globalThis.PartyShopTheme.apply(savedTheme);
+  } else {
+    try {
+      savedTheme = localStorage.getItem('customerTheme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      savedTheme = 'light';
+    }
+    document.documentElement.setAttribute('data-theme', savedTheme);
+  }
   syncThemeButtons(savedTheme);
 }
-// -- ADMIN NAV ------------------------------------------------
+
 
 function setTheme(mode){
   const nextTheme = mode === 'dark' ? 'dark' : 'light';
-  document.documentElement.setAttribute('data-theme', nextTheme);
-  localStorage.setItem('customerTheme', nextTheme);
+  if (globalThis.PartyShopTheme) {
+    globalThis.PartyShopTheme.apply(nextTheme, { persist: true });
+  } else {
+    document.documentElement.setAttribute('data-theme', nextTheme);
+    try {
+      localStorage.setItem('customerTheme', nextTheme);
+    } catch {
+    }
+  }
   if (typeof syncThemeButtons === 'function') syncThemeButtons(nextTheme);
   showToast('success', nextTheme === 'dark' ? 'Dark mode enabled' : 'Light mode enabled');
 }

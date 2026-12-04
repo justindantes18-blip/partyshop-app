@@ -3,11 +3,44 @@ const express = require("express");
 const db = require("../../../db");
 
 const {
-  requireBackOffice
+  requireBackOffice,
+  getBackOfficeActor
 } = require("../../middleware/auth");
+
+const {
+  logAdminActivity
+} = require("../../services/admin/admin-activity");
+
+const {
+  parseMinimumTurnaroundMinutes
+} = require("../../services/services/service-scheduling-configuration");
+
+const {
+  publishBookingConflictInvalidation
+} = require("../../services/realtime/booking-conflict-realtime");
 
 const shopSettingsRoutes =
   express.Router();
+shopSettingsRoutes.use(require("./business-closure-routes").createBusinessClosureRoutes());
+
+const SHOP_SETTINGS_SCHEDULING_EDITOR_ROLES = new Set([
+  "owner",
+  "admin"
+]);
+
+function canEditServiceBookingInterval(user) {
+  return SHOP_SETTINGS_SCHEDULING_EDITOR_ROLES.has(
+    String(user?.role || "").trim().toLowerCase()
+  );
+}
+
+function publishConflictInvalidationSafely() {
+  try {
+    publishBookingConflictInvalidation();
+  } catch {
+    // The committed settings change remains authoritative if SSE is unavailable.
+  }
+}
 
 shopSettingsRoutes.get(
   "/shop-settings",
@@ -17,7 +50,9 @@ shopSettingsRoutes.get(
          shop_name,
          contact_email,
          phone,
-         address
+         address,
+         minimum_turnaround_minutes,
+         updated_at
        FROM shop_settings
        ORDER BY id ASC
        LIMIT 1`,
@@ -58,7 +93,8 @@ shopSettingsRoutes.put(
       shop_name,
       contact_email,
       phone,
-      address
+      address,
+      minimum_turnaround_minutes
     } = req.body;
 
     if (
@@ -73,8 +109,32 @@ shopSettingsRoutes.put(
         });
     }
 
+    const turnaroundProvided = Object.prototype.hasOwnProperty.call(
+      req.body || {},
+      "minimum_turnaround_minutes"
+    );
+
+    if (
+      turnaroundProvided &&
+      !canEditServiceBookingInterval(req.authUser)
+    ) {
+      return res.status(403).json({
+        message:
+          "Only an Owner or Admin can change Time Between Service Bookings."
+      });
+    }
+
+    let parsedTurnaround = null;
+    try {
+      if (turnaroundProvided) {
+        parsedTurnaround = parseMinimumTurnaroundMinutes(minimum_turnaround_minutes);
+      }
+    } catch (error) {
+      return res.status(400).json({ message: error.message });
+    }
+
     db.query(
-      `SELECT id
+      `SELECT id, minimum_turnaround_minutes
        FROM shop_settings
        ORDER BY id ASC
        LIMIT 1`,
@@ -88,12 +148,16 @@ shopSettingsRoutes.put(
             });
         }
 
-        const values = [
+        const baseValues = [
           shop_name,
           contact_email,
           phone || null,
           address || null
         ];
+        const turnaroundChanged = turnaroundProvided && (
+          !rows.length ||
+          Number(rows[0]?.minimum_turnaround_minutes) !== parsedTurnaround
+        );
 
         const finish = () => {
           db.query(
@@ -114,6 +178,21 @@ shopSettingsRoutes.put(
                   });
               }
 
+              const actor = getBackOfficeActor(req);
+              logAdminActivity({
+                admin_id: actor.id,
+                admin_name:
+                  `${actor.name} (${actor.role})`,
+                action_type:
+                  "shop_settings_updated",
+                module: "shop_settings",
+                target_id: results[0]?.id || null,
+                target_name: shop_name,
+                details: turnaroundChanged
+                  ? "Shop contact settings and service-booking turnaround policy were updated."
+                  : "Shop contact settings were updated."
+              });
+
               return res.json({
                 message:
                   "Shop settings saved successfully",
@@ -126,16 +205,24 @@ shopSettingsRoutes.put(
         };
 
         if (!rows.length) {
+          const schedulingColumn = turnaroundProvided
+            ? ", minimum_turnaround_minutes"
+            : "";
+          const schedulingPlaceholder = turnaroundProvided
+            ? ", ?"
+            : "";
           db.query(
             `INSERT INTO shop_settings
              (
                shop_name,
                contact_email,
                phone,
-               address
+               address${schedulingColumn}
              )
-             VALUES (?, ?, ?, ?)`,
-            values,
+             VALUES (?, ?, ?, ?${schedulingPlaceholder})`,
+            turnaroundProvided
+              ? [...baseValues, parsedTurnaround]
+              : baseValues,
             (insertError) => {
               if (insertError) {
                 return res
@@ -146,6 +233,7 @@ shopSettingsRoutes.put(
                   });
               }
 
+              if (turnaroundChanged) publishConflictInvalidationSafely();
               finish();
             }
           );
@@ -153,16 +241,20 @@ shopSettingsRoutes.put(
           return;
         }
 
+        const schedulingAssignment = turnaroundProvided
+          ? ",\n             minimum_turnaround_minutes = ?"
+          : "";
         db.query(
           `UPDATE shop_settings
            SET
              shop_name = ?,
              contact_email = ?,
              phone = ?,
-             address = ?
+             address = ?${schedulingAssignment}
            WHERE id = ?`,
           [
-            ...values,
+            ...baseValues,
+            ...(turnaroundProvided ? [parsedTurnaround] : []),
             rows[0].id
           ],
           (updateError) => {
@@ -175,6 +267,7 @@ shopSettingsRoutes.put(
                 });
             }
 
+            if (turnaroundChanged) publishConflictInvalidationSafely();
             finish();
           }
         );
@@ -184,5 +277,6 @@ shopSettingsRoutes.put(
 );
 
 module.exports = {
-  shopSettingsRoutes
+  shopSettingsRoutes,
+  canEditServiceBookingInterval
 };

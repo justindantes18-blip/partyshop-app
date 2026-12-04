@@ -27,6 +27,28 @@
           background: #ffffff;
         }
 
+        .customer-receipt-brand-lockup {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          margin-bottom: 6px;
+        }
+
+        .receipt-brand-logo {
+          width: 48px;
+          height: 48px;
+          flex: 0 0 48px;
+          object-fit: contain;
+        }
+
+        .customer-receipt-brand {
+          color: #9d174d;
+          font-size: 12px;
+          font-weight: 800;
+          letter-spacing: .08em;
+          text-transform: uppercase;
+        }
+
         .customer-receipt-hero {
           display: grid;
           grid-template-columns: 170px 1fr;

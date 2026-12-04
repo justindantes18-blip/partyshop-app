@@ -1,3 +1,4 @@
+const { businessClosures, validateScheduleRange } = require("../../services/booking/business-closures");
 const express = require("express");
 
 const {
@@ -7,7 +8,7 @@ const {
 );
 
 const {
-  normalizeDateOnly
+  strictDateOnly: normalizeDateOnly
 } = require(
   "../../utils/shared/date-time"
 );
@@ -67,6 +68,7 @@ checkoutAvailabilityRoutes.post(
           event_end_date
         ) || startDate;
 
+      validateScheduleRange(startDate, event_end_date || startDate);
       const submittedItems =
         Array.isArray(items)
           ? items
@@ -167,6 +169,9 @@ checkoutAvailabilityRoutes.post(
           endDate
         );
 
+      if ([...availability.values()].some(stock => String(stock.item_type || "").toLowerCase() !== "for_sale")) {
+        await businessClosures.assertNewBooking({ startDate, endDate, startTime: req.body.event_start_time });
+      }
       const blockedItems = [];
 
       for (
@@ -246,6 +251,7 @@ checkoutAvailabilityRoutes.post(
           "All selected items are available."
       });
     } catch (error) {
+      if (error.statusCode && error.statusCode < 500) return res.status(error.statusCode).json({ available: false, message: error.message, code: error.code });
       logServerError(
         "check rental availability",
         error

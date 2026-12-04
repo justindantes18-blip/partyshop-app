@@ -12,6 +12,12 @@ function custBookings() {
         <h1>My Bookings</h1>
         <p>Track your event bookings, payments, receipts, and schedules in one place.</p>
       </div>
+      <div class="customer-page-header-actions">
+        <button type="button" class="btn btn-outline btn-sm customer-refund-entry-btn" data-csp-click="openCustomerRefundRequests" data-csp-arg-0="history" data-csp-arg-0-kind="string">
+          <span class="material-symbols-rounded">receipt_long</span>
+          Refund History
+        </button>
+      </div>
     </div>
 
     <div class="customer-bookings-top-grid">
@@ -230,10 +236,12 @@ function inferCustomerBookingType(booking = {}) {
     booking.item_type,
     booking.source_type,
     booking.rental_return_date,
-    booking.rental_return_time
+    booking.rental_return_time,
+    booking.rental_return_method,
+    booking.rental_pickup_date
   ].join(" ").toLowerCase();
 
-  if (text.includes("for_rent") || text.includes("rental") || text.includes("rent") || booking.rental_return_date) {
+  if (text.includes("for_rent") || text.includes("rental") || text.includes("rent") || booking.rental_return_date || booking.rental_pickup_date) {
     return "rentals";
   }
 
@@ -380,6 +388,9 @@ function renderCustomerBookingsPage() {
     const remaining = Math.max(Number(booking.balance || 0), 0);
     const bookingId = escHtml(String(booking.booking_id || booking.id));
     const bookingStatus = String(booking.status || '').toLowerCase();
+    const bookingPaymentStatus = String(booking.payment_status || 'unpaid').toLowerCase();
+    const hasRecordedBookingPayment = Number(booking.amount_paid || booking.paid_amount || 0) > 0
+      || ['paid', 'partial', 'partially_paid'].includes(bookingPaymentStatus);
     const cancellationStatus = String(booking.cancellation_status || 'none').toLowerCase();
     const hasPendingCancellation = cancellationStatus === 'pending';
 
@@ -393,7 +404,7 @@ function renderCustomerBookingsPage() {
       ? `${components.slice(0, 2).join(" · ")}${components.length > 2 ? ` · +${components.length - 2} more` : ""}`
       : "";
     const selectionCount = Number(booking.selection_count || components.length || 0);
-    const compactComponentPreview = componentPreview.replaceAll("Â·", "·");
+    const compactComponentPreview = componentPreview.replaceAll("\u00c2\u00b7", "·");
     const bookingEndDate = dateOnly(booking.event_end_date || bookingDate) || bookingDate;
     const bookingDateLabel = bookingEndDate && bookingEndDate !== bookingDate
       ? `${formatCustomerDate(bookingDate)} – ${formatCustomerDate(bookingEndDate)}`
@@ -422,6 +433,11 @@ function renderCustomerBookingsPage() {
               <span>
                 <span class="material-symbols-rounded">calendar_month</span>
                 ${escHtml(bookingDateLabel)}
+              </span>
+
+              <span>
+                <span class="material-symbols-rounded">schedule</span>
+                ${escHtml(formatCustomerBookingTime(booking.event_start_time))} to ${escHtml(formatCustomerBookingTime(booking.event_end_time))}
               </span>
 
               <span>
@@ -463,6 +479,85 @@ function renderCustomerBookingsPage() {
             </div>
           </div>
         </div>
+
+        ${(() => {
+          const refundStatus = String(booking.refund_status || '').toLowerCase();
+          const refundAmount = formatPesoHtml(Number(booking.refund_amount_approved || booking.refund_amount_requested || 0));
+          if (refundStatus === 'approved') {
+            const bookingClaimReady = booking.refund_claim_ready != null
+              ? Boolean(booking.refund_claim_ready)
+              : (!booking.refund_provider_refund_id && (
+                  String(booking.refund_request_kind || "voluntary_cancellation").toLowerCase() !== "voluntary_cancellation" ||
+                  String(booking.cancellation_status || "").toLowerCase() === "approved"
+                ));
+            const method = String(booking.refund_claim_method || '').toLowerCase();
+            const alertTitle = booking.refund_state_label
+              || (!bookingClaimReady
+                  ? 'Refund Approved · Awaiting Cancellation Approval'
+                  : method === 'online_manual'
+                    ? 'Online Refund — Processing'
+                    : method === 'in_person_cash'
+                      ? 'Ready for In-Person Claim'
+                      : 'Approved — Awaiting Claim Method');
+            const alertCopy = !bookingClaimReady
+              ? `Your refund of <strong>${refundAmount}</strong> is approved. Refund claiming will open once your booking cancellation request is approved.`
+              : method === 'online_manual'
+                ? `Your refund of <strong>${refundAmount}</strong> is set to <strong>Online Refund (Manual Transfer)</strong>. Share your preferred receiving details or QR screenshot in <strong>Message Shop</strong>; management verifies and finalizes completion.`
+                : method === 'in_person_cash'
+                  ? `Your refund of <strong>${refundAmount}</strong> is approved for <strong>In-Person Cash Claim</strong>. Please visit <strong>YUS Party Favors</strong> with an accepted valid ID and your refund reference.`
+                  : `Your refund of <strong>${refundAmount}</strong> is approved. Click <strong>Claim Refund</strong> below to choose <strong>In-Person Cash Claim</strong> or <strong>Online Refund (Manual Transfer)</strong>.`;
+            return `
+              <div class="customer-booking-refund-alert is-ready-claim" role="status">
+                <span class="material-symbols-rounded">${method === 'online_manual' ? 'account_balance_wallet' : 'storefront'}</span>
+                <div>
+                  <strong>${escHtml(alertTitle)}</strong>
+                  <p>${alertCopy}</p>
+                  ${typeof customerRefundActionButtons === "function" ? customerRefundActionButtons({ id: booking.refund_request_id, claim_ready: bookingClaimReady }) : ""}
+                </div>
+              </div>
+            `;
+          }
+          if (refundStatus === 'completed') {
+            const isOnline = String(booking.refund_claim_method || '').toLowerCase() === 'online_manual';
+            return `
+              <div class="customer-booking-refund-alert is-completed" role="status">
+                <span class="material-symbols-rounded">check_circle</span>
+                <div>
+                  <strong>${isOnline ? 'Online Refund Completed' : 'Cash Refund Claimed'}</strong>
+                  <p>${isOnline
+                    ? `Manual online refund of <strong>${refundAmount}</strong> has been verified and completed by YUS Party Favors.`
+                    : `In-person cash refund of <strong>${refundAmount}</strong> was claimed and completed at YUS Party Favors.`}</p>
+                  ${typeof customerRefundActionButtons === "function" ? customerRefundActionButtons({ id: booking.refund_request_id, claim_ready: false }) : ""}
+                </div>
+              </div>
+            `;
+          }
+          if (refundStatus === 'pending_review' || refundStatus === 'manual_review') {
+            return `
+              <div class="customer-booking-refund-alert is-pending" role="status">
+                <span class="material-symbols-rounded">hourglass_top</span>
+                <div>
+                  <strong>Refund Request Under Staff Review</strong>
+                  <p>Your voluntary refund request for <strong>${formatPesoHtml(Number(booking.refund_amount_requested || 0))}</strong> is waiting for staff review. Cancellation and refund decisions are separate.</p>
+                  ${typeof customerRefundActionButtons === "function" ? customerRefundActionButtons({ id: booking.refund_request_id, claim_ready: false }) : ""}
+                </div>
+              </div>
+            `;
+          }
+          if (refundStatus === 'rejected') {
+            return `
+              <div class="customer-booking-refund-alert is-rejected" role="status">
+                <span class="material-symbols-rounded">cancel</span>
+                <div>
+                  <strong>Refund Request Declined</strong>
+                  <p>${escHtml(booking.refund_decision_reason || 'Refund request was reviewed and declined by staff.')}</p>
+                  ${typeof customerRefundActionButtons === "function" ? customerRefundActionButtons({ id: booking.refund_request_id, claim_ready: false }) : ""}
+                </div>
+              </div>
+            `;
+          }
+          return '';
+        })()}
 
         <div class="customer-booking-actions">
           <button
@@ -524,18 +619,7 @@ function isPastBookingDate(dateString = '') {
 }
 
 function validateEventStartTime(dateValue, timeValue) {
-  const date = dateOnly(dateValue);
-  const time = normalizeTimeValue(timeValue);
-  const eventDateTime = makeLocalDateTime(date, time);
-  if (!date || !time || !eventDateTime) {
-    return { ok: false, message: "Please select a valid event start time." };
-  }
-
-  if (date === getTodayLocalDateString() && eventDateTime < new Date()) {
-    return { ok: false, message: "Event start time cannot be in the past." };
-  }
-
-  return { ok: true, message: "" };
+  return window.BusinessAvailability?.validate(dateValue, timeValue) || { ok: false, message: "Schedule availability is being refreshed. Please try again." };
 }
 
 let rentalAvailabilityRequestId = 0;
@@ -590,19 +674,17 @@ async function checkCustomerCheckoutAvailability() {
     return;
   }
 
+  try {
+    await window.BusinessAvailability.load(startDate, endDate, { force: true });
+    if (requestId !== rentalAvailabilityRequestId) return;
+    const check = window.BusinessAvailability.validate(startDate, document.getElementById("cco-start-time")?.value, endDate);
+    if (!check.ok) { setAvailabilityResult("0", [check.message]); return; }
+  } catch (error) { setAvailabilityResult("0", [error.message]); return; }
+
   if (!hasRentals) {
-    const bookedSet = buildBookedDateSet(DB.bookings());
-    const requestedDates = dateListInclusive(startDate, endDate);
-    const blockedDates = requestedDates.filter(date => bookedSet.has(date));
-
-    if (blockedDates.length) {
-      setAvailabilityResult("0", [`Some selected date(s) are already occupied: ${blockedDates.join(", ")}.`]);
-      return;
-    }
-
     setAvailabilityResult("1", [startDate === endDate
-      ? "Date is available."
-      : `Consecutive dates are available from ${startDate} to ${endDate}.`]);
+      ? "Date selected. Complete the event details for the Service Team availability check."
+      : `Dates selected from ${startDate} to ${endDate}. Complete the event details for the Service Team availability check.`]);
     return;
   }
 
@@ -621,6 +703,7 @@ async function checkCustomerCheckoutAvailability() {
       body: JSON.stringify({
         event_date: startDate,
         event_end_date: endDate,
+        event_start_time: document.getElementById("cco-start-time")?.value,
         items
       })
     });
@@ -639,7 +722,7 @@ async function checkCustomerCheckoutAvailability() {
       : [];
     setAvailabilityResult("0", blockedReasons.length
       ? blockedReasons
-      : ["Some selected rental items are unavailable for the selected dates."]);
+      : [data.message || "Some selected rental items are unavailable for the selected dates."]);
   } catch (error) {
     if (requestId !== rentalAvailabilityRequestId) return;
     console.error("Rental availability check failed:", error);
@@ -647,12 +730,7 @@ async function checkCustomerCheckoutAvailability() {
   }
 }
 
-/**
- * loadEventAddonPanel
- * Fetches service records (non-physical event add-ons) and renders a checkbox-based selector panel
- * inside #cco-addon-list. Selected add-ons are saved to sessionStorage under
- * "checkout_event_addons" and picked up by the booking submit function.
- */
+
 
 function buildBookingCheckoutItems(items = []) {
   return normalizeCustomerCart(items)
@@ -671,7 +749,8 @@ function buildBookingCheckoutItems(items = []) {
 
 const customerBookingState = {
   bookings: [],
-  unavailableDates: new Set(),
+  serviceSchedule: [],
+  serviceScheduleRange: "",
   calendarDate: new Date(),
   selectedDate: ""
 };
@@ -681,10 +760,31 @@ const customerBookingsViewState = {
   status: "all"
 };
 
+function getCustomerBookingOutstandingBalance(booking = {}) {
+  const paymentStatus = String(booking.payment_status || "unpaid").trim().toLowerCase();
+  if (paymentStatus === "paid") return 0;
+
+  const amount = Number(booking.amount ?? booking.subtotal ?? booking.total ?? 0);
+  const amountPaid = Number(booking.amount_paid ?? booking.paid_amount ?? 0);
+  const storedBalance = Number(booking.balance ?? booking.remaining_balance ?? 0);
+  const computedBalance = Number.isFinite(amount) && Number.isFinite(amountPaid)
+    ? Math.max(0, amount - amountPaid)
+    : 0;
+
+  return Math.max(
+    Number.isFinite(storedBalance) ? storedBalance : 0,
+    computedBalance
+  );
+}
+
 function normalizeCustomerBooking(raw = {}) {
   const amount = Number(raw.amount ?? raw.subtotal ?? 0) || 0;
   const amountPaid = Number(raw.amount_paid ?? raw.paid_amount ?? 0) || 0;
-  const balance = Number(raw.balance ?? Math.max(amount - amountPaid, 0)) || 0;
+  const balance = getCustomerBookingOutstandingBalance({
+    ...raw,
+    amount,
+    amount_paid: amountPaid
+  });
 
   const dateStr = String(raw.date || raw.event_date || "").slice(0, 10);
   const endDateStr = String(raw.event_end_date || raw.event_date || raw.date || "").slice(0, 10);
@@ -709,9 +809,14 @@ function normalizeCustomerBooking(raw = {}) {
     event_date: dateStr,
     event_end_date: endDateStr,
     event_start_time: raw.event_start_time || "",
+    event_end_time: raw.event_end_time || "",
 
     rental_return_date: raw.rental_return_date || "",
     rental_return_time: raw.rental_return_time || "",
+    rental_return_method: raw.rental_return_method || "",
+    rental_pickup_date: raw.rental_pickup_date || "",
+    rental_pickup_window_start: raw.rental_pickup_window_start || "",
+    rental_pickup_window_end: raw.rental_pickup_window_end || "",
 
     release_status: raw.release_status || "pending_release",
     released_at: raw.released_at || "",
@@ -731,6 +836,20 @@ function normalizeCustomerBooking(raw = {}) {
     amount_paid: amountPaid,
     paid_amount: amountPaid,
     balance: Math.max(balance, 0),
+
+    refund_status: raw.refund_status || "",
+    refund_amount_approved: raw.refund_amount_approved != null ? Number(raw.refund_amount_approved) : null,
+    refund_amount_requested: raw.refund_amount_requested != null ? Number(raw.refund_amount_requested) : null,
+    refund_decision_reason: raw.refund_decision_reason || "",
+    refund_request_id: raw.refund_request_id || null,
+    refund_request_kind: raw.refund_request_kind || "",
+    refund_provider_refund_id: raw.refund_provider_refund_id || "",
+    refund_claim_ready: raw.refund_claim_ready == null ? null : Boolean(raw.refund_claim_ready),
+    refund_claim_method: raw.refund_claim_method || null,
+    refund_claim_method_label: raw.refund_claim_method_label || "",
+    refund_transfer_status: raw.refund_transfer_status || null,
+    refund_state_label: raw.refund_state_label || "",
+    refund_state_key: raw.refund_state_key || "",
 
     venue_address: raw.venue_address || raw.address || raw.venue || "",
     notes: raw.notes || raw.special_notes || "",
@@ -838,11 +957,17 @@ function parseCustomerBookingItems(rawValue = "") {
       const capacityPerSet = Number(item.capacity_per_set || 0);
       const requestedQuantity = Number(item.requested_quantity || 0);
       const coverageQuantity = Number(item.coverage_quantity || 0);
+      const overtimeHours = Math.max(0, Number(item.overtime_hours || 0));
+      const overtimeRate = Math.max(0, Number(item.overtime_rate || 0));
+      const overtimeCharge = Math.max(0, Number(item.overtime_charge || 0));
       const unitDetails = [
         piecesPerPack > 0 ? `${piecesPerPack} pieces per pack` : "",
         capacityPerSet > 0 ? `${capacityPerSet} capacity per set` : "",
         requestedQuantity > 0 && coverageQuantity > 0 && coverageQuantity !== requestedQuantity
           ? `${coverageQuantity} supplied for requested ${requestedQuantity}`
+          : "",
+        overtimeHours > 0
+          ? `${overtimeHours} overtime hour${overtimeHours === 1 ? "" : "s"} at ${formatPesoText(overtimeRate)} per hour (${formatPesoText(overtimeCharge)})`
           : ""
       ].filter(Boolean);
       return `
@@ -938,13 +1063,16 @@ async function openCustomerBookingDetails(bookingId) {
       : formatCustomerDate(startDate, { month: "long", day: "numeric", year: "numeric" });
     const venue = getCustomerBookingTextPart(booking, "Venue") || booking.venue_address || booking.address || "Not set";
     const qrData = getCustomerBookingVerificationUrl(booking);
-    const rentalDetails = booking.rental_return_date || booking.rental_release_status || booking.rental_return_status
+    const staffPickup = booking.rental_return_method === "staff_pickup";
+    const rentalScheduleMarkup = staffPickup
+      ? `<div class="customer-receipt-meta-item"><span>Return Method</span><strong>Staff Pickup</strong></div><div class="customer-receipt-meta-item"><span>Pickup Date</span><strong>${escHtml(booking.rental_pickup_date ? formatCustomerDate(booking.rental_pickup_date, { month: "long", day: "numeric", year: "numeric" }) : "Not set")}</strong></div><div class="customer-receipt-meta-item"><span>Pickup Window</span><strong>${escHtml(formatCustomerBookingTime(booking.rental_pickup_window_start))}–${escHtml(formatCustomerBookingTime(booking.rental_pickup_window_end))}</strong></div><div class="customer-receipt-meta-item"><span>Pickup Location</span><strong>Event Venue</strong></div>`
+      : `<div class="customer-receipt-meta-item"><span>Return Method</span><strong>${booking.rental_return_method === "customer_return" ? "Return to Store" : "Legacy Return Schedule"}</strong></div><div class="customer-receipt-meta-item"><span>Return Date</span><strong>${escHtml(booking.rental_return_date ? formatCustomerDate(booking.rental_return_date, { month: "long", day: "numeric", year: "numeric" }) : "Not set")}</strong></div><div class="customer-receipt-meta-item"><span>Return Time</span><strong>${escHtml(formatCustomerBookingTime(booking.rental_return_time))}</strong></div>`;
+    const rentalDetails = booking.rental_return_method || booking.rental_return_date || booking.rental_return_time || booking.rental_pickup_date
       ? `
         <section class="customer-receipt-section">
           <h3>Rental Schedule and Status</h3>
           <div class="customer-receipt-meta">
-            <div class="customer-receipt-meta-item"><span>Return Date</span><strong>${escHtml(booking.rental_return_date ? formatCustomerDate(booking.rental_return_date, { month: "long", day: "numeric", year: "numeric" }) : "Not set")}</strong></div>
-            <div class="customer-receipt-meta-item"><span>Return Time</span><strong>${escHtml(formatCustomerBookingTime(booking.rental_return_time))}</strong></div>
+            ${rentalScheduleMarkup}
             <div class="customer-receipt-meta-item"><span>Release Status</span><strong>${escHtml(prettifyCustomerBookingStatus(booking.rental_release_status || "not set"))}</strong></div>
             <div class="customer-receipt-meta-item"><span>Return Status</span><strong>${escHtml(prettifyCustomerBookingStatus(booking.rental_return_status || "not set"))}</strong></div>
           </div>
@@ -980,7 +1108,7 @@ async function openCustomerBookingDetails(bookingId) {
         <section class="customer-receipt-section">
           <h3>Event Information</h3>
           <div class="customer-receipt-meta">
-            <div class="customer-receipt-meta-item"><span>Event Schedule</span><strong>${escHtml(schedule)} at ${escHtml(formatCustomerBookingTime(booking.event_start_time))}</strong></div>
+            <div class="customer-receipt-meta-item"><span>Event Schedule</span><strong>${escHtml(formatCustomerDate(startDate, { month: "long", day: "numeric", year: "numeric" }))} ${escHtml(formatCustomerBookingTime(booking.event_start_time))} to ${escHtml(formatCustomerDate(endDate, { month: "long", day: "numeric", year: "numeric" }))} ${escHtml(formatCustomerBookingTime(booking.event_end_time))}</strong></div>
             <div class="customer-receipt-meta-item"><span>Venue / Location</span><strong>${escHtml(venue)}</strong></div>
             <div class="customer-receipt-meta-item"><span>Customer</span><strong>${escHtml(booking.customer_name || "Customer")}</strong></div>
             <div class="customer-receipt-meta-item"><span>Booking Code</span><strong>${escHtml(booking.booking_code || realBookingId)}</strong></div>
@@ -1016,9 +1144,14 @@ async function openCustomerBookingDetails(bookingId) {
         </section>
         ${qrData ? `<section class="customer-receipt-section customer-booking-document__qr"><h3>Booking Verification</h3><div id="customer-booking-detail-qr" class="customer-receipt-qr-box" data-qr="${escHtml(qrData)}"></div><p>Present this QR code to authorized staff when requested.</p></section>` : ""}
       </div>`;
-    const actions = receipts.length
-      ? `<button type="button" class="btn btn-outline btn-sm" data-csp-click="openCustomerBookingReceipt" data-csp-arg-0="${escHtml(String(realBookingId))}" data-csp-arg-0-kind="string"><span class="material-symbols-rounded">receipt_long</span>Receipt</button>`
-      : "";
+    const actions = [
+      receipts.length
+        ? `<button type="button" class="btn btn-outline btn-sm" data-csp-click="openCustomerBookingReceipt" data-csp-arg-0="${escHtml(String(realBookingId))}" data-csp-arg-0-kind="string"><span class="material-symbols-rounded">receipt_long</span>Receipt</button>`
+        : "",
+      totalPaid > 0
+        ? `<button type="button" class="btn btn-outline btn-sm" data-csp-click="closeAlertThen:openCustomerRefundRequests" data-csp-arg-0="booking" data-csp-arg-0-kind="string" data-csp-arg-1="${escHtml(String(realBookingId))}" data-csp-arg-1-kind="string"><span class="material-symbols-rounded">receipt_long</span>Refund History</button>`
+        : ""
+    ].filter(Boolean).join("");
     const content = renderCustomerDocumentModal({
       eyebrow: "Booking details",
       title: escHtml(booking.booking_code || "Booking"),
@@ -1044,7 +1177,7 @@ async function openCustomerBookingDetails(bookingId) {
   }
 }
 
-function openCustomerCancelBookingPrompt(bookingId) {
+async function openCustomerCancelBookingPrompt(bookingId) {
   const booking = (customerBookingState.bookings || []).find(
     b => String(b.booking_id || b.id) === String(bookingId)
   );
@@ -1063,29 +1196,158 @@ function openCustomerCancelBookingPrompt(bookingId) {
     return;
   }
 
+  if (cancellationStatus === 'approved') {
+    showCustomAlert('This booking has already been cancelled and approved.', 'Notice');
+    return;
+  }
+
   if (!['pending', 'confirmed'].includes(status)) {
     showCustomAlert('Only pending or confirmed bookings can be cancelled.', 'Notice');
     return;
   }
 
+  let preview = null;
+  let previewError = '';
+  try {
+    const res = await fetch(`/api/bookings/${bookingId}/cancellation-preview`, { credentials: 'same-origin' });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok || !payload?.summary) {
+      throw new Error(payload.message || 'Unable to verify your payment and refund eligibility.');
+    }
+    preview = payload;
+  } catch (err) {
+    previewError = err.message || 'Unable to verify refund eligibility.';
+    console.warn('Could not load cancellation preview:', err);
+  }
+
+
+  const summary = preview?.summary || {
+    total_paid: Number(booking.amount_paid || 0),
+    eligible_refund_amount: 0,
+    has_captured_payments: Number(booking.amount_paid || 0) > 0,
+    has_eligible_voluntary_refund: false,
+    scenario: 'verification_required'
+  };
+
+  const payments = Array.isArray(preview?.payments) ? preview.payments : [];
+  const scenario = summary.scenario;
+
+  let financialSectionHtml = '';
+
+  if (scenario === 'unpaid') {
+    financialSectionHtml = `
+      <section class="customer-cancel-refund-box scenario-unpaid" aria-labelledby="customer-cancel-refund-heading">
+        <div class="customer-cancel-box-head">
+          <span class="material-symbols-rounded">money_off</span>
+          <div>
+            <h4 id="customer-cancel-refund-heading" class="customer-cancel-refund-box__title">No Payment Captured</h4>
+            <p class="customer-cancel-refund-box__primary">
+              No online payments were captured for this booking. Cancellation does not involve a refund.
+            </p>
+          </div>
+        </div>
+      </section>
+    `;
+  } else if (scenario === 'within_window') {
+    const eligibleAmountStr = formatPesoText(summary.eligible_refund_amount);
+    const eligiblePayment = payments.find(payment => payment.is_eligible && payment.deadline_at);
+    const deadlineStr = eligiblePayment?.deadline_at ? new Date(eligiblePayment.deadline_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '12 hours after successful payment';
+
+    financialSectionHtml = `
+      <section class="customer-cancel-refund-box scenario-within" aria-labelledby="customer-cancel-refund-heading">
+        <div class="customer-cancel-box-head">
+          <span class="badge badge-success">Within 12-Hour Window</span>
+          <span class="customer-cancel-deadline">Deadline: ${escHtml(deadlineStr)}</span>
+        </div>
+        <div class="customer-cancel-amounts">
+          <div>Total Paid: <strong>${formatPesoHtml(summary.total_paid)}</strong></div>
+          <div>Eligible Voluntary Refund: <strong>${formatPesoHtml(summary.eligible_refund_amount)}</strong></div>
+        </div>
+
+        <label class="customer-cancel-refund-checkbox">
+          <input type="checkbox" id="cancel-booking-request-refund">
+          <span><strong>Request voluntary refund of ${escHtml(eligibleAmountStr)}</strong> for this cancellation</span>
+        </label>
+
+        <div class="customer-cancel-in-person-disclosure">
+          <div class="customer-cancel-disclosure-head">
+            <span class="material-symbols-rounded">storefront</span>
+            <strong>In-Person Cash Claiming at YUS Party Favors</strong>
+          </div>
+          <p>
+            Approved voluntary refunds are claimed in cash at <strong>YUS Party Favors only</strong>. You must present an accepted valid ID and sign a physical cash acknowledgment receipt upon claim. Automatic electronic transfers are not supported.
+          </p>
+          <small>Cancellation and refund requests are evaluated independently by staff.</small>
+        </div>
+      </section>
+    `;
+  } else if (scenario === 'verification_required') {
+    financialSectionHtml = `
+      <section class="customer-cancel-refund-box scenario-verification" aria-labelledby="customer-cancel-refund-heading" role="status">
+        <div class="customer-cancel-box-head">
+          <span class="badge badge-warning" id="customer-cancel-refund-heading">Eligibility Not Yet Verified</span>
+        </div>
+        <p class="customer-cancel-refund-box__primary">We cannot confirm the 12-hour refund window right now. This does <strong>not</strong> mean your payment has expired.</p>
+        <p class="customer-cancel-refund-box__secondary">The 12-hour period starts after a successful payment, not when you create the booking. ${previewError ? escHtml(previewError) : 'A payment timestamp requires staff verification.'}</p>
+        <button type="button" class="btn btn-outline btn-sm js-customer-cancel-preview-retry"><span class="material-symbols-rounded">refresh</span> Recheck Refund Eligibility</button>
+        <p class="customer-cancel-refund-help">Do not submit cancellation-only if you also intend to request a refund. Recheck eligibility first.</p>
+      </section>
+    `;
+  } else {
+    financialSectionHtml = `
+      <section class="customer-cancel-refund-box scenario-expired" aria-labelledby="customer-cancel-refund-heading">
+        <div class="customer-cancel-box-head">
+          <span class="badge badge-warning">12-Hour Voluntary Window Expired</span>
+        </div>
+        <div class="customer-cancel-amounts">
+          <div>Total Paid: <strong>${formatPesoHtml(summary.total_paid)}</strong></div>
+          <div>Eligible Voluntary Refund: <strong>PHP 0.00</strong></div>
+        </div>
+
+        <p class="customer-cancel-expired-explanation">
+          The 12-hour voluntary refund request period has ended. You may still request booking cancellation, subject to staff approval. This period starts at successful payment, not booking creation.
+        </p>
+
+        <label class="customer-cancel-refund-checkbox is-disabled">
+          <input type="checkbox" id="cancel-booking-request-refund" disabled>
+          <span>Voluntary refund unavailable (12-hour window expired)</span>
+        </label>
+      </section>
+    `;
+  }
+
   const html = `
     <div class="customer-cancel-dialog">
-      <p class="customer-section-copy">
-        You are about to cancel booking <strong>${bookingCode}</strong>.
-      </p>
-
-      <div class="customer-pill-warning customer-cancel-warning">
-        <span class="material-symbols-rounded">warning</span>
-        Down payment is non-refundable.
+      <div class="customer-cancel-booking-ref" aria-label="Booking reference">
+        <div>
+          <span class="customer-cancel-booking-ref__label">Booking Reference</span>
+          <strong class="customer-cancel-booking-ref__code">${bookingCode}</strong>
+        </div>
+        <div class="customer-cancel-booking-ref__meta">
+          <span>${escHtml(booking.event_date ? formatCustomerDate(booking.event_date) : '')}</span>
+          <span>Amount Paid: <strong>${formatPesoHtml(summary.total_paid || 0)}</strong></span>
+        </div>
       </div>
 
+      <p class="customer-cancel-lead">
+        Submitting this form sends a cancellation request for staff review. Your booking schedule and reserved resources remain active until approved.
+      </p>
+
+      ${financialSectionHtml}
+
       <div class="form-group customer-cancel-reason-group">
-        <label class="form-label" for="cancel-booking-reason">Reason for cancellation</label>
+        <label class="form-label is-required" for="cancel-booking-reason">
+          Reason for cancellation <span class="required-marker" aria-hidden="true">*</span>
+        </label>
         <textarea
           id="cancel-booking-reason"
           class="form-input"
-          rows="4"
-          placeholder="Enter your reason for cancelling this booking"
+          rows="3"
+          minlength="5"
+          maxlength="500"
+          required
+          aria-required="true"
+          placeholder="Tell us why you would like to cancel this booking (minimum 5 characters)."
         ></textarea>
       </div>
 
@@ -1094,27 +1356,52 @@ function openCustomerCancelBookingPrompt(bookingId) {
       <div class="customer-booking-actions customer-cancel-actions">
         <button
           type="button"
-          class="btn btn-danger btn-sm js-confirm-cancel-booking"
-          data-booking-id="${escHtml(String(booking.booking_id || booking.id))}">
-          Submit Request
+          class="btn btn-outline js-close-custom-alert">
+          Keep Booking
         </button>
 
         <button
           type="button"
-          class="btn btn-primary btn-sm js-close-custom-alert">
-          Cancel
+          class="btn btn-danger js-confirm-cancel-booking"
+          data-booking-id="${escHtml(String(booking.booking_id || booking.id))}">
+          Submit Cancellation Request
         </button>
       </div>
     </div>
   `;
 
-  showCustomAlert(html, 'Cancel Booking', true);
+  showCustomAlert(html, 'Request Booking Cancellation', true, 'customer-cancel-alert');
+
+  document.querySelector('.js-customer-cancel-preview-retry')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    const oldReason = document.getElementById('cancel-booking-reason')?.value || '';
+    button.disabled = true;
+    button.textContent = 'Checking...';
+    await openCustomerCancelBookingPrompt(bookingId);
+    const nextReason = document.getElementById('cancel-booking-reason');
+    if (nextReason) nextReason.value = oldReason;
+  });
+
+  const reasonEl = document.getElementById('cancel-booking-reason');
+  const errorEl = document.getElementById('cancel-booking-error');
+  reasonEl?.addEventListener('input', () => {
+    reasonEl.removeAttribute('aria-invalid');
+    if (errorEl) {
+      errorEl.textContent = '';
+      errorEl.hidden = true;
+    }
+  });
 }
 
 async function confirmCustomerCancelBooking(bookingId) {
   const submitButton = document.querySelector(`.js-confirm-cancel-booking[data-booking-id="${CSS.escape(String(bookingId))}"]`);
   if (submitButton?.disabled) return;
-  const reason = document.getElementById('cancel-booking-reason')?.value.trim() || '';
+  const reasonField = document.getElementById('cancel-booking-reason');
+  const reason = reasonField?.value.trim() || '';
+  const requestRefundEl = document.getElementById('cancel-booking-request-refund');
+  const requestRefund = Boolean(requestRefundEl && requestRefundEl.checked && !requestRefundEl.disabled);
+
   const errorElement = document.getElementById('cancel-booking-error');
   const showCancellationError = message => {
     if (errorElement) {
@@ -1124,8 +1411,12 @@ async function confirmCustomerCancelBooking(bookingId) {
     showToast('error', message);
   };
 
-  if (!reason) {
-    showCancellationError('Please provide a cancellation reason.');
+  if (!reason || reason.length < 5) {
+    if (reasonField) {
+      reasonField.setAttribute('aria-invalid', 'true');
+      reasonField.focus();
+    }
+    showCancellationError('Please provide a reason for cancellation (at least 5 characters).');
     return;
   }
 
@@ -1138,7 +1429,7 @@ async function confirmCustomerCancelBooking(bookingId) {
     const response = await fetch(`/api/bookings/${bookingId}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason })
+      body: JSON.stringify({ reason, request_refund: requestRefund })
     });
 
     const responseText = await response.text();
@@ -1147,19 +1438,18 @@ async function confirmCustomerCancelBooking(bookingId) {
 
     if (!response.ok) {
       if (handleCustomerUnauthorizedResponse(response)) return;
-      showCancellationError(data.message || data.error || 'Failed to cancel booking.');
+      showCancellationError(data.message || data.error || 'Failed to submit cancellation request.');
       return;
     }
 
     closeCustomAlert();
-    showToast('success', 'Cancellation request submitted. Waiting for staff review.');
+    showToast('success', data.message || 'Cancellation request submitted for staff review.');
     await syncCustomerBookingsFromServer();
     renderCustomerBookingsSummaryCards();
     renderCustomerBookingsPaymentReminder();
     renderCustomerBookingsPage();
-    renderCustomerDashboardStats();
-    renderCustomerPaymentAlert();
     renderCustomerNextEvent();
+    renderCustomerDashboardRecent();
     renderCustomerCalendar();
   } catch (error) {
     console.error(error);
@@ -1167,7 +1457,7 @@ async function confirmCustomerCancelBooking(bookingId) {
   } finally {
     if (submitButton) {
       submitButton.disabled = false;
-      submitButton.textContent = submitButton.dataset.originalLabel || 'Submit Request';
+      submitButton.textContent = submitButton.dataset.originalLabel || 'Submit Cancellation Request';
       delete submitButton.dataset.originalLabel;
     }
   }
@@ -1235,22 +1525,6 @@ function dateListInclusive(startDate, endDate) {
   return out;
 }
 
-function buildBookedDateSet(bookings = []) {
-  const set = new Set();
-
-  (bookings || []).forEach(b => {
-    const status = String(b.status || "").toLowerCase();
-    if (status === "cancelled" || status === "awaiting_payment") return;
-
-    const start = dateOnly(b.event_date);
-    const end = dateOnly(b.event_end_date) || start;
-
-    dateListInclusive(start, end).forEach(d => set.add(d));
-  });
-
-  return set;
-}
-
 function mapCustomerBookingsFromServer(rawBookings = []) {
   return rawBookings
   .filter(b => String(b.status || "").toLowerCase() !== "awaiting_payment")
@@ -1284,8 +1558,13 @@ function mapCustomerBookingsFromServer(rawBookings = []) {
     event_date: b.event_date || '',
     event_end_date: b.event_end_date || b.event_date || '',
     event_start_time: b.event_start_time || '',
+    event_end_time: b.event_end_time || '',
     rental_return_date: b.rental_return_date || '',
     rental_return_time: b.rental_return_time || '',
+    rental_return_method: b.rental_return_method || '',
+    rental_pickup_date: b.rental_pickup_date || '',
+    rental_pickup_window_start: b.rental_pickup_window_start || '',
+    rental_pickup_window_end: b.rental_pickup_window_end || '',
 
     release_status: b.release_status || 'pending_release',
     released_at: b.released_at || '',
@@ -1305,6 +1584,20 @@ function mapCustomerBookingsFromServer(rawBookings = []) {
     cancellation_status: b.cancellation_status || 'none',
     cancellation_reason: b.cancellation_reason || '',
     cancellation_requested_at: b.cancellation_requested_at || '',
+
+    refund_status: b.refund_status || '',
+    refund_amount_approved: b.refund_amount_approved != null ? Number(b.refund_amount_approved) : null,
+    refund_amount_requested: b.refund_amount_requested != null ? Number(b.refund_amount_requested) : null,
+    refund_decision_reason: b.refund_decision_reason || '',
+    refund_request_id: b.refund_request_id || null,
+    refund_request_kind: b.refund_request_kind || '',
+    refund_provider_refund_id: b.refund_provider_refund_id || '',
+    refund_claim_ready: b.refund_claim_ready == null ? null : Boolean(b.refund_claim_ready),
+    refund_claim_method: b.refund_claim_method || null,
+    refund_claim_method_label: b.refund_claim_method_label || '',
+    refund_transfer_status: b.refund_transfer_status || null,
+    refund_state_label: b.refund_state_label || '',
+    refund_state_key: b.refund_state_key || '',
 
     amount_paid: Number(b.amount_paid || 0),
     paid_amount: Number(b.paid_amount || 0),
@@ -1341,4 +1634,37 @@ async function syncCustomerBookingsFromServer(prefetched = null) {
   DB.set("bookings", mapped);
   customerBookingState.bookings = mapped;
   return mapped;
+}
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  const scheduleCustomerBookingRealtimeRefresh =
+    globalThis.PartyShopRealtime?.createDebouncedTask(
+      async () => {
+        if (!getLoggedInCustomer() || customerUnauthorizedHandled) return;
+        if (!globalThis.CustomerRealtimeInvalidation?.isPageActive("bookings")) return;
+        await loadCustomerBookingsPage();
+        globalThis.CustomerRealtimeInvalidation?.clear("bookings");
+      },
+      220
+    ) || (() => {});
+
+  document.addEventListener("partyshop:realtime", event => {
+    const type = String(event.detail?.type || "");
+    if (type.startsWith("booking.") || type === "payment.updated") {
+      globalThis.CustomerRealtimeInvalidation?.mark("bookings", "dashboard");
+      if (globalThis.CustomerRealtimeInvalidation?.isPageActive("bookings")) {
+        scheduleCustomerBookingRealtimeRefresh();
+      }
+    }
+  });
+
+  document.addEventListener("partyshop:realtime-resync", () => {
+    globalThis.CustomerRealtimeInvalidation?.mark("bookings", "dashboard");
+    if (globalThis.CustomerRealtimeInvalidation?.isPageActive("bookings")) {
+      scheduleCustomerBookingRealtimeRefresh();
+    }
+  });
 }

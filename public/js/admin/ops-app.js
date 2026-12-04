@@ -14,6 +14,8 @@ const appState = {
   activeTransactionTab: "all",
   activeRequestGroup: "",
   reviewBookingId: "",
+  reviewBookingMode: "view",
+  bookingConflictState: "idle",
   packageImageFiles: [],
   packageExistingImages: [],
   editingPackageId: "",
@@ -31,8 +33,10 @@ const appState = {
   data: {
     dashboard: null,
     bookings: [],
+    bookingConflicts: [],
     packages: [],
     services: [],
+    serviceTeams: [],
     inventory: [],
     customers: [],
     transactions: [],
@@ -55,17 +59,41 @@ const THEME_STORAGE_KEY = "adminTheme";
 const VALID_THEMES = new Set(["dark", "light"]);
 
 function readStoredTheme() {
-  const storedTheme = String(localStorage.getItem(THEME_STORAGE_KEY) || "dark").trim().toLowerCase();
+  let storedTheme = "dark";
+  if (globalThis.PartyShopAdminThemeStorage?.read) {
+    storedTheme = globalThis.PartyShopAdminThemeStorage.read();
+  } else {
+    try {
+      storedTheme = String(localStorage.getItem(THEME_STORAGE_KEY) || "dark").trim().toLowerCase();
+    } catch {
+      storedTheme = "dark";
+    }
+  }
   return VALID_THEMES.has(storedTheme) ? storedTheme : "dark";
 }
 
 function updateThemeControls(theme) {
+  const isDark = theme === "dark";
   const themeInput = $("#settingsThemeInput");
   if (themeInput) themeInput.value = theme;
   $all("[data-theme-choice]").forEach((button) => {
     const isActive = (button.dataset.themeChoice || "dark") === theme;
     button.classList.toggle("is-active", isActive);
     button.setAttribute("aria-pressed", String(isActive));
+  });
+  const profileToggle = $("#adminAccountThemeToggle");
+  if (profileToggle) profileToggle.checked = isDark;
+  const nextLabel = isDark ? "Switch to Light Mode" : "Switch to Dark Mode";
+  [
+    [$("#adminLoginThemeToggle"), $("#adminLoginThemeIcon")],
+    [$("#adminHeaderThemeToggle"), $("#adminHeaderThemeIcon")]
+  ].forEach(([toggle, icon]) => {
+    if (toggle) {
+      toggle.setAttribute("aria-label", nextLabel);
+      toggle.setAttribute("title", nextLabel);
+      toggle.setAttribute("aria-pressed", String(isDark));
+    }
+    if (icon) icon.textContent = isDark ? "light_mode" : "dark_mode";
   });
 }
 
@@ -74,7 +102,16 @@ function applyTheme(theme, { persist = true } = {}) {
   document.documentElement?.setAttribute("data-theme", nextTheme);
   document.body?.setAttribute("data-theme", nextTheme);
   updateThemeControls(nextTheme);
-  if (persist) localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+  if (persist) {
+    if (globalThis.PartyShopAdminThemeStorage?.write) {
+      globalThis.PartyShopAdminThemeStorage.write(nextTheme);
+    } else {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+      } catch {
+      }
+    }
+  }
   if (
     appState.currentPage === "ai" &&
     appState.data.insights &&
@@ -85,15 +122,32 @@ function applyTheme(theme, { persist = true } = {}) {
   return nextTheme;
 }
 
+function setupAdminThemeToggles() {
+  [$("#adminLoginThemeToggle"), $("#adminHeaderThemeToggle")].forEach(toggle => {
+    if (!toggle || toggle.dataset.themeHandlerBound === "1") return;
+    toggle.dataset.themeHandlerBound = "1";
+    toggle.addEventListener("click", () => {
+      const currentTheme = document.documentElement?.dataset.theme === "light" ? "light" : "dark";
+      applyTheme(currentTheme === "dark" ? "light" : "dark");
+    });
+  });
+  updateThemeControls(readStoredTheme());
+}
+
 applyTheme(readStoredTheme(), { persist: false });
 
 function resetAdminAppState() {
+  globalThis.cancelAiWorkspaceVoiceInput?.();
+  globalThis.resetMediaCaptionState?.();
+  resetVideoStudioState();
   revokeInventoryImagePreviewObjectUrl();
+  globalThis.BackofficeRealtimeInvalidation?.reset();
   appState.currentPage = "dashboard";
   appState.activeBookingStatus = "";
   appState.activeTransactionTab = "all";
   appState.activeRequestGroup = "";
   appState.reviewBookingId = "";
+  appState.reviewBookingMode = "view";
   appState.editingPackageId = "";
   appState.editingServiceId = "";
   appState.editingInventoryId = "";
@@ -104,6 +158,7 @@ function resetAdminAppState() {
     bookings: [],
     packages: [],
     services: [],
+    serviceTeams: [],
     inventory: [],
     customers: [],
     transactions: [],
@@ -129,12 +184,23 @@ async function openAdminConsole(user) {
 
   resetAdminAppState();
   showAdminShell();
-  appState.currentPage = "dashboard";
-  $all(".page").forEach((page) => page.classList.toggle("is-active", page.id === "page-dashboard"));
-  $all(".nav-item").forEach((item) => item.classList.toggle("is-active", item.dataset.pageTarget === "dashboard"));
-  setText("topbarTitle", "Dashboard");
-  setText("topbarCrumb", "Dashboard");
+  syncCustomerMediaRoleVisibility(safeUser);
+  const requestedPage =
+    window.location.pathname === "/admin/customer-media" &&
+    canManageCustomerMedia(safeUser)
+      ? "customer-media"
+      : "dashboard";
+  appState.currentPage = requestedPage;
+  $all(".page").forEach((page) => page.classList.toggle("is-active", page.id === `page-${requestedPage}`));
+  $all(".nav-item").forEach((item) => item.classList.toggle("is-active", item.dataset.pageTarget === requestedPage));
+  const requestedPanel = document.getElementById(`page-${requestedPage}`);
+  setText("topbarTitle", requestedPanel?.dataset.title || "Dashboard");
+  setText("topbarCrumb", requestedPanel?.dataset.crumb || "Dashboard");
   await loadBaseData();
+  if (requestedPage === "customer-media") {
+    await loadCustomerMediaPage();
+  }
+  globalThis.startBackofficeRealtime?.(safeUser.id);
 }
 
 const SERVICE_CATEGORIES = new Set([
@@ -150,8 +216,32 @@ const SERVICE_CATEGORIES = new Set([
 const PHYSICAL_SERVICE_EXCLUDES = SERVICE_CATEGORIES;
 
 function parseBookingDateRange(value) {
+  if (value && typeof value === "object") {
+    const startKey = value.startKey && isValidIsoDateKey(value.startKey) ? value.startKey : "";
+    const endKey = value.endKey && isValidIsoDateKey(value.endKey) ? value.endKey : "";
+    if (!startKey || !endKey || startKey > endKey) return null;
+    return {
+      mode: startKey === endKey ? "date" : (value.mode || "range"),
+      preset: value.preset || "custom",
+      startKey,
+      endKey,
+      start: isoKeyToLocalCalendarDate(startKey, false),
+      end: isoKeyToLocalCalendarDate(endKey, true)
+    };
+  }
+
   const raw = String(value || "").trim();
   if (!raw) return null;
+
+  const presetResolved = resolveAdminDatePresetRange(raw);
+  if (presetResolved) {
+    return presetResolved.mode === "all" ? null : presetResolved;
+  }
+
+  if (normalizeAdminDatePresetValue(raw) === "custom") {
+    const state = resolveDateRangeControlState("booking", { defaultPreset: "all" });
+    return state?.valid && state.mode !== "all" ? state : null;
+  }
 
   const parts = raw
     .replace(/\s+to\s+/i, " - ")
@@ -159,6 +249,8 @@ function parseBookingDateRange(value) {
     .split(/\s+-\s+/)
     .map(part => part.trim())
     .filter(Boolean);
+
+  if (!parts.length || parts.length > 2) return null;
 
   const startRaw = parts[0];
   const endRaw = parts[1] || parts[0];
@@ -168,11 +260,20 @@ function parseBookingDateRange(value) {
 
   if (!start || !end) return null;
 
-  if (start > end) {
-    return { start: end, end: start };
+  const startKey = dateKey(start);
+  const endKey = dateKey(end);
+  if (!startKey || !endKey || startKey > endKey) {
+    return null;
   }
 
-  return { start, end };
+  return {
+    mode: startKey === endKey ? "date" : "range",
+    preset: "",
+    startKey,
+    endKey,
+    start,
+    end
+  };
 }
 
 async function fetchFirstAvailable(urls, fallback = null) {
@@ -185,6 +286,13 @@ async function fetchFirstAvailable(urls, fallback = null) {
     } catch (error) {
       appState.loadErrors[url] = true;
       lastError = error;
+
+      if (
+        isSessionExpiredError(error) ||
+        Number(error?.status) === 403
+      ) {
+        throw error;
+      }
     }
   }
   if (lastError && DEBUG) console.warn("API unavailable:", urls, lastError.message);
@@ -210,13 +318,94 @@ function setupProfileMenu() {
   });
 }
 
+function commitDateRangeFilterState(prefix, state) {
+  if (!state?.valid) return false;
+  if (prefix === "booking") {
+    appState.bookingDateRangeState = state;
+    if (state.mode === "date" && state.startKey) {
+      appState.selectedCalendarDate = state.startKey;
+    } else {
+      appState.selectedCalendarDate = "";
+    }
+    if (typeof renderBookingCalendar === "function") renderBookingCalendar();
+  } else if (prefix === "txn") {
+    appState.txnDateRangeState = state;
+  }
+  return true;
+}
+
+function applyDateRangeFilter(prefix, { defaultPreset, onApply, notifyInvalid = true } = {}) {
+  const state = syncDateRangeControlUi(prefix, {
+    defaultPreset,
+    showIncompleteError: true,
+    notifyInvalid
+  });
+  if (!state?.valid) return false;
+  commitDateRangeFilterState(prefix, state);
+  if (typeof onApply === "function") onApply();
+  return true;
+}
+
+function setupDateRangeFilterControl(prefix, { defaultPreset = "all", onApply } = {}) {
+  const select = document.getElementById(`${prefix}DateFilter`);
+  const fromInput = document.getElementById(`${prefix}DateFrom`);
+  const toInput = document.getElementById(`${prefix}DateTo`);
+  if (!select) return;
+
+  const initialState = syncDateRangeControlUi(prefix, { defaultPreset });
+  if (initialState?.valid) {
+    if (prefix === "booking") appState.bookingDateRangeState = initialState;
+    if (prefix === "txn") appState.txnDateRangeState = initialState;
+  }
+
+  select.addEventListener("change", () => {
+    const isCustom = select.value === "custom";
+    const state = syncDateRangeControlUi(prefix, {
+      defaultPreset,
+      showIncompleteError: false,
+      notifyInvalid: true,
+      focusCustom: isCustom
+    });
+    if (state?.valid) {
+      commitDateRangeFilterState(prefix, state);
+      if (typeof onApply === "function") onApply();
+    }
+  });
+
+  [fromInput, toInput].forEach((input) => {
+    if (!input) return;
+    input.addEventListener("change", () => {
+      const state = syncDateRangeControlUi(prefix, {
+        defaultPreset,
+        showIncompleteError: false,
+        notifyInvalid: true
+      });
+      if (state?.valid) {
+        commitDateRangeFilterState(prefix, state);
+        if (typeof onApply === "function") onApply();
+      }
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      applyDateRangeFilter(prefix, { defaultPreset, onApply, notifyInvalid: true });
+    });
+  });
+
+  select.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    applyDateRangeFilter(prefix, { defaultPreset, onApply, notifyInvalid: true });
+  });
+}
+
 function setupFilters() {
   const filterIds = [
     "bookingApplyFilter", "bookingResetFilter", "packageApplyFilter", "packageResetFilter",
     "serviceApplyFilter", "serviceResetFilter", "inventoryApplyFilter", "inventoryResetFilter",
     "shopApplyFilter", "shopResetFilter",
     "txnApplyFilter", "txnResetFilter", "customerApplyFilter", "customerResetFilter",
-    "requestApplyFilter", "requestResetFilter", "activityApplyFilter", "activityResetFilter",
+    "requestApplyFilter", "requestResetFilter", "activityApplyFilter", "activityResetFilter"
   ];
   filterIds.forEach((id) => {
     const btn = document.getElementById(id);
@@ -224,8 +413,34 @@ function setupFilters() {
     btn.addEventListener("click", () => {
       if (id.includes("Reset")) resetFilters(id.replace("ResetFilter", ""));
       if (id.startsWith("request")) appState.activeRequestGroup = "";
+      if (id === "bookingApplyFilter") {
+        applyDateRangeFilter("booking", {
+          defaultPreset: "all",
+          onApply: renderCurrentPage,
+          notifyInvalid: true
+        });
+        return;
+      }
+      if (id === "txnApplyFilter") {
+        applyDateRangeFilter("txn", {
+          defaultPreset: "this_year",
+          onApply: loadTransactions,
+          notifyInvalid: true
+        });
+        return;
+      }
       if (id.startsWith("txn")) {
         loadTransactions();
+        return;
+      }
+      if (id === "activityApplyFilter") {
+        loadActivityLogs();
+        return;
+      }
+      if (id === "activityResetFilter") {
+        const scope = document.getElementById("activityScopeFilter");
+        if (scope) scope.value = "all";
+        loadActivityLogs();
         return;
       }
       renderCurrentPage();
@@ -237,7 +452,17 @@ function setupFilters() {
       appState.activeTransactionTab = tab.dataset.transactionTab || "all";
       updateTransactionTabs();
       renderTransactions();
+      if (appState.activeTransactionTab === "refunds") {
+        document.getElementById("refundRequestsCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
     });
+  });
+
+  document.getElementById("txnJumpRefundsBtn")?.addEventListener("click", () => {
+    appState.activeTransactionTab = "refunds";
+    updateTransactionTabs();
+    renderTransactions();
+    document.getElementById("refundRequestsCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
   const renderDebounced = debounce(() => renderCurrentPage(), 180);
@@ -271,33 +496,22 @@ function setupFilters() {
     if (id.startsWith("request")) appState.activeRequestGroup = "";
     renderCurrentPage();
   }));
+  document.getElementById("activityScopeFilter")?.addEventListener("change", loadActivityLogs);
   ["txnTypeFilter", "txnSourceFilter", "txnStatusFilter"].forEach(id => document.getElementById(id)?.addEventListener("change", transactionsDebounced));
 
-  ["bookingDateFilter", "requestDateFilter"].forEach(id => {
-    const input = document.getElementById(id);
-    input?.addEventListener("keydown", event => {
+  setupDateRangeFilterControl("booking", { defaultPreset: "all", onApply: renderCurrentPage });
+  setupDateRangeFilterControl("txn", { defaultPreset: "this_year", onApply: loadTransactions });
+
+  const requestDateFilter = document.getElementById("requestDateFilter");
+  if (requestDateFilter) {
+    requestDateFilter.addEventListener("keydown", event => {
       if (event.key !== "Enter") return;
       event.preventDefault();
-      if (id.startsWith("request")) appState.activeRequestGroup = "";
+      appState.activeRequestGroup = "";
       renderCurrentPage();
     });
-    input?.addEventListener("change", () => renderCurrentPage());
-  });
-
-  const txnDateFilter = document.getElementById("txnDateFilter");
-
-if (txnDateFilter) {
-  txnDateFilter.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter") return;
-
-    event.preventDefault();
-    loadTransactions();
-  });
-
-  txnDateFilter.addEventListener("change", () => {
-    loadTransactions();
-  });
-}
+    requestDateFilter.addEventListener("change", () => renderCurrentPage());
+  }
   $all("[data-booking-status]").forEach((tab) => {
     tab.addEventListener("click", () => {
       appState.activeBookingStatus = tab.dataset.bookingStatus || "";
@@ -442,13 +656,31 @@ function setupManagementActions() {
       confirmActionPending = false;
       closeConfirmModal();
     } catch (error) {
-      console.error("Admin confirmation failed:", error);
+      console.error(
+        "Admin confirmation failed:",
+        error
+      );
+
       confirmActionPending = false;
+
       actionButton.disabled = false;
       cancelButton.disabled = false;
+
       $("#confirmModalClose").disabled = false;
-      actionButton.textContent = confirmOriginalActionText;
-      showToast(error.message || "The action could not be completed.", "error");
+
+      actionButton.textContent =
+        confirmOriginalActionText;
+
+      const errorBox =
+        $("#confirmModalError");
+
+      if (errorBox) {
+        errorBox.textContent =
+          error?.message ||
+          "The action could not be completed. Please try again.";
+
+        errorBox.hidden = false;
+      }
     }
   });
   document.addEventListener("keydown", event => {
@@ -492,12 +724,12 @@ function setupManagementActions() {
 
 function resetFilters(prefix) {
   const map = {
-    booking: ["bookingDateFilter", "bookingEventFilter", "bookingPaymentFilter", "bookingSearch"],
+    booking: ["bookingEventFilter", "bookingPaymentFilter", "bookingSearch"],
     package: ["packageEventFilter", "packageStatusFilter", "packageGuestFilter", "packageSearch"],
     service: ["serviceCategoryFilter", "serviceStatusFilter", "servicePricingFilter", "serviceCustomFilter", "serviceSearch"],
     inventory: ["inventoryCategoryFilter", "inventoryStockFilter", "inventoryTypeFilter", "inventorySearch"],
     shop: ["shopCategoryFilter", "shopStockFilter", "shopCustomFilter", "shopSearch"],
-    txn: ["txnDateFilter", "txnTypeFilter", "txnSourceFilter", "txnStatusFilter", "txnSearch"],
+    txn: ["txnTypeFilter", "txnSourceFilter", "txnStatusFilter", "txnSearch"],
     customer: ["customerTypeFilter", "customerActivityFilter", "customerEventFilter", "customerStatusFilter", "customerSearch"],
     request: ["requestStatusFilter", "requestEventFilter", "requestBudgetFilter", "requestDateFilter", "requestSearch"],
     activity: ["activityModuleFilter", "activityActionFilter", "activitySearch"],
@@ -508,10 +740,26 @@ function resetFilters(prefix) {
   });
   if (prefix === "request") appState.activeRequestGroup = "";
   if (prefix === "booking") {
+    const select = document.getElementById("bookingDateFilter");
+    const fromInput = document.getElementById("bookingDateFrom");
+    const toInput = document.getElementById("bookingDateTo");
+    if (select) select.value = "all";
+    if (fromInput) fromInput.value = "";
+    if (toInput) toInput.value = "";
+    appState.selectedCalendarDate = "";
+    appState.bookingDateRangeState = syncDateRangeControlUi("booking", { defaultPreset: "all" });
     appState.activeBookingStatus = "";
     updateBookingTabs("");
+    if (typeof renderBookingCalendar === "function") renderBookingCalendar();
   }
   if (prefix === "txn") {
+    const select = document.getElementById("txnDateFilter");
+    const fromInput = document.getElementById("txnDateFrom");
+    const toInput = document.getElementById("txnDateTo");
+    if (select) select.value = "this_year";
+    if (fromInput) fromInput.value = "";
+    if (toInput) toInput.value = "";
+    appState.txnDateRangeState = syncDateRangeControlUi("txn", { defaultPreset: "this_year" });
     appState.activeTransactionTab = "all";
     updateTransactionTabs();
   }
@@ -526,6 +774,8 @@ function renderCurrentPage() {
     "shop-items": renderShopItems,
     transactions: renderTransactions,
     customers: renderCustomers,
+    "customer-media": renderCustomerMediaDirectory,
+    "video-studio": renderVideoStudioPage,
     requests: renderRequests,
     activity: renderActivityLogs,
   };
@@ -663,6 +913,7 @@ async function loadBaseData() {
     loadBookings(),
     loadPackages(),
     loadInventoryAndServices(),
+    loadServiceTeams(),
     loadCustomers(),
     loadTransactions(),
     loadRequests(),
@@ -671,6 +922,12 @@ async function loadBaseData() {
     loadSettings(),
     loadNotifications(),
   ]);
+
+
+
+
+  if (!appState.adminUser) return;
+
   renderDashboard();
   renderSidebarAlerts();
 }
@@ -727,10 +984,45 @@ async function loadInventoryAndServices() {
   const inventory = asArray(inventoryData);
   appState.data.inventory = inventory.filter(isPhysicalItem);
   appState.data.services = Array.isArray(serviceData) ? serviceData : inventory.filter(isServiceItem);
+  if (!appState.loadErrors[API.inventory]) {
+    globalThis.BackofficeRealtimeInvalidation?.clear("inventory");
+  }
   renderInventory();
   renderShopItems();
   renderServices();
+  renderSidebarAlerts();
   return { inventory: appState.data.inventory, services: appState.data.services };
+}
+
+let realtimeInventoryRequestSequence = 0;
+
+async function loadRealtimeInventoryState() {
+  const requestSequence = ++realtimeInventoryRequestSequence;
+  try {
+    const inventoryData = await fetchJson(API.inventory);
+    if (requestSequence !== realtimeInventoryRequestSequence) {
+      return appState.data.inventory;
+    }
+
+    appState.data.inventory = asArray(inventoryData).filter(isPhysicalItem);
+    globalThis.BackofficeRealtimeInvalidation?.clear("inventory");
+
+    if (appState.currentPage === "inventory") renderInventory();
+    if (appState.currentPage === "shop-items") renderShopItems();
+    renderSidebarAlerts();
+    return appState.data.inventory;
+  } catch (error) {
+    globalThis.BackofficeRealtimeInvalidation?.mark("inventory");
+    if (DEBUG) console.warn("Realtime inventory refresh failed:", error);
+    return appState.data.inventory;
+  }
+}
+
+async function loadServiceTeams() {
+  const data = await fetchFirstAvailable([API.serviceTeams], []);
+  appState.data.serviceTeams = asArray(data);
+  if (appState.currentPage === "settings") renderSettings();
+  return appState.data.serviceTeams;
 }
 
 function getBookingCustomer(booking) {
@@ -799,10 +1091,13 @@ function isCustomizable(item) {
 
 document.addEventListener("DOMContentLoaded", () => {
   applyTheme(readStoredTheme(), { persist: false });
+  setupAdminSessionExpiryHandling();
   setupNavigation();
   setupSidebar();
   setupProfileMenu();
+  setupAdminThemeToggles();
   setupAdminAccount();
+  setupAccountManagement();
   setupAdminAuth();
   setupNotificationDropdown();
   setupRequestShortcutDropdown();
@@ -811,6 +1106,8 @@ document.addEventListener("DOMContentLoaded", () => {
   setupDashboardSalesControls();
   setupCalendarControls();
   setupCustomerDrawer();
+  setupCustomerMedia();
+  setupVideoStudio();
   setupBookingReviewModal();
   setupPackageForm();
   setupManagementActions();

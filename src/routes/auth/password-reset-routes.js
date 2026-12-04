@@ -1,7 +1,9 @@
 const express = require("express");
 const bcrypt = require("bcrypt");
 const crypto = require("crypto");
-const nodemailer = require("nodemailer");
+const { transporter } = require("../../services/auth/auth-mail-service");
+const { createPasswordResetEmail } = require("../../services/auth/auth-email-templates");
+const { getPublicAppUrl } = require("../../utils/auth/public-url");
 
 const {
   VALID_ACCOUNT_ROLES
@@ -39,20 +41,10 @@ const PASSWORD_RESET_PUBLIC_MESSAGE =
   "If an account exists for that email, a password reset link has been sent.";
 
 const PASSWORD_RESET_INVALID_LINK_MESSAGE =
-  "Invalid or expired password reset link.";
+  "This reset link is invalid or has expired. Please request a new reset link.";
 
 const PASSWORD_RESET_PASSWORD_MESSAGE =
   "Password must be between 8 and 128 characters and contain at least one non-whitespace character.";
-
-const transporter =
-  nodemailer.createTransport({
-    service: "gmail",
-
-    auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS
-    }
-  });
 
 function normalizePasswordResetEmail(
   value
@@ -71,6 +63,59 @@ function isValidPasswordResetEmail(
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
       email
     )
+  );
+}
+
+function isValidPasswordResetToken(
+  token
+) {
+  return /^[a-f0-9]{64}$/i.test(
+    String(token || "").trim()
+  );
+}
+
+function hashPasswordResetToken(
+  token
+) {
+  return crypto
+    .createHash("sha256")
+    .update(String(token || "").trim())
+    .digest("hex");
+}
+
+function isPasswordResetTokenActive(
+  expiresAt,
+  now = Date.now()
+) {
+  const expiresAtMs = new Date(
+    expiresAt
+  ).getTime();
+  const nowMs = Number(
+    now instanceof Date
+      ? now.getTime()
+      : now
+  );
+
+  return (
+    Number.isFinite(expiresAtMs) &&
+    Number.isFinite(nowMs) &&
+    expiresAtMs > nowMs
+  );
+}
+
+function getPasswordResetBaseUrl(
+  environment = process.env
+) {
+  return getPublicAppUrl(environment);
+}
+
+function buildPasswordResetLink(
+  rawToken,
+  environment = process.env
+) {
+  return (
+    `${getPasswordResetBaseUrl(environment)}/reset-password.html` +
+    `?token=${encodeURIComponent(rawToken)}`
   );
 }
 
@@ -135,6 +180,20 @@ const resetPasswordIpLimiter =
       "Too many password reset attempts. Please try again later."
   });
 
+const validateResetTokenIpLimiter =
+  createBoundedRequestLimiter({
+    windowMs:
+      PASSWORD_RESET_WINDOW_MS,
+
+    maxRequests: 20,
+
+    keyForRequest: (req) =>
+      `reset-validation-ip:${requestIpKey(req)}`,
+
+    message:
+      "Too many reset-link checks. Please try again later."
+  });
+
 passwordResetRoutes.post(
   "/forgot-password",
   forgotPasswordIpLimiter,
@@ -166,7 +225,7 @@ passwordResetRoutes.post(
               connection,
 
               `DELETE FROM password_resets
-               WHERE expires_at <= NOW()`
+               WHERE expires_at <= UTC_TIMESTAMP()`
             );
 
             const users =
@@ -231,12 +290,6 @@ passwordResetRoutes.post(
               .update(rawToken)
               .digest("hex");
 
-            const expiresAt =
-              new Date(
-                Date.now() +
-                  PASSWORD_RESET_WINDOW_MS
-              );
-
             await transactionQuery(
               connection,
 
@@ -246,12 +299,18 @@ passwordResetRoutes.post(
                  token,
                  expires_at
                )
-               VALUES (?, ?, ?)`,
+               VALUES (
+                 ?,
+                 ?,
+                 DATE_ADD(
+                   UTC_TIMESTAMP(),
+                   INTERVAL 15 MINUTE
+                 )
+               )`,
 
               [
                 user.email,
-                tokenHash,
-                expiresAt
+                tokenHash
               ]
             );
 
@@ -285,20 +344,13 @@ passwordResetRoutes.post(
     }
 
     try {
-      const baseUrl = String(
-        process.env.BASE_URL ||
-          "http://localhost:5000"
-      ).replace(/\/+$/, "");
-
-      const resetLink =
-        `${baseUrl}/reset-password.html` +
-        `?token=${encodeURIComponent(
-          resetRequest.rawToken
-        )}`;
+      const resetLink = buildPasswordResetLink(
+        resetRequest.rawToken
+      );
 
       await transporter.sendMail({
         from:
-          `"Yus Party Shop" ` +
+          `"PartyShop | YUS Party Favors" ` +
           `<${process.env.EMAIL_USER}>`,
 
         to: resetRequest.email,
@@ -306,12 +358,7 @@ passwordResetRoutes.post(
         subject:
           "Reset your password",
 
-        html: `
-          <h2>Password Reset Request</h2>
-          <p>Use the secure link below to reset your password:</p>
-          <p><a href="${resetLink}">Reset Password</a></p>
-          <p>This link expires after 15 minutes.</p>
-        `
+        ...createPasswordResetEmail({ resetLink })
       });
     } catch (error) {
       try {
@@ -353,6 +400,64 @@ passwordResetRoutes.post(
 );
 
 passwordResetRoutes.post(
+  "/reset-password/validate",
+  validateResetTokenIpLimiter,
+  async (req, res) => {
+    const token = String(
+      req.body?.token || ""
+    ).trim();
+
+    if (!isValidPasswordResetToken(token)) {
+      return res.status(400).json({
+        valid: false,
+        message:
+          PASSWORD_RESET_INVALID_LINK_MESSAGE
+      });
+    }
+
+    try {
+      const resetRows = await dbQuery(
+        `SELECT id, expires_at
+         FROM password_resets
+         WHERE token = ?
+           AND expires_at > UTC_TIMESTAMP()
+         ORDER BY id DESC
+         LIMIT 1`,
+        [hashPasswordResetToken(token)]
+      );
+
+      if (
+        !resetRows.length ||
+        !isPasswordResetTokenActive(
+          resetRows[0].expires_at
+        )
+      ) {
+        return res.status(400).json({
+          valid: false,
+          message:
+            PASSWORD_RESET_INVALID_LINK_MESSAGE
+        });
+      }
+
+      return res.json({
+        valid: true
+      });
+    } catch (error) {
+      logServerError(
+        "validate password reset link",
+        error
+      );
+
+      return res.status(500).json({
+        valid: false,
+        message:
+          "Unable to verify the reset link right now."
+      });
+    }
+  }
+);
+
+passwordResetRoutes.post(
   "/reset-password",
   resetPasswordIpLimiter,
   async (req, res) => {
@@ -364,7 +469,7 @@ passwordResetRoutes.post(
       req.body?.newPassword;
 
     if (
-      !/^[a-f0-9]{64}$/i.test(token)
+      !isValidPasswordResetToken(token)
     ) {
       return res.status(400).json({
         message:
@@ -385,10 +490,8 @@ passwordResetRoutes.post(
       });
     }
 
-    const tokenHash = crypto
-      .createHash("sha256")
-      .update(token)
-      .digest("hex");
+    const tokenHash =
+      hashPasswordResetToken(token);
 
     try {
       await withDbTransaction(
@@ -403,7 +506,7 @@ passwordResetRoutes.post(
                  expires_at
                FROM password_resets
                WHERE token = ?
-                 AND expires_at > NOW()
+                 AND expires_at > UTC_TIMESTAMP()
                ORDER BY id DESC
                LIMIT 1
                FOR UPDATE`,
@@ -426,6 +529,23 @@ passwordResetRoutes.post(
 
           const resetRow =
             resetRows[0];
+
+          if (
+            !isPasswordResetTokenActive(
+              resetRow.expires_at
+            )
+          ) {
+            const error = new Error(
+              PASSWORD_RESET_INVALID_LINK_MESSAGE
+            );
+
+            error.code =
+              "PASSWORD_RESET_INVALID_LINK";
+
+            error.statusCode = 400;
+
+            throw error;
+          }
 
           const users =
             await transactionQuery(
@@ -563,5 +683,11 @@ passwordResetRoutes.post(
 );
 
 module.exports = {
+  buildPasswordResetLink,
+  getPasswordResetBaseUrl,
+  hashPasswordResetToken,
+  isPasswordResetTokenActive,
+  isValidPasswordResetToken,
+  PASSWORD_RESET_WINDOW_MS,
   passwordResetRoutes
 };

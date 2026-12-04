@@ -7,7 +7,15 @@ const {
   normalizeDateOnly
 } = require("../../utils/shared/date-time");
 
-const RENTAL_CHECKOUT_HOLD_MINUTES = 15;
+const {
+  CHECKOUT_HOLD_MINUTES
+} = require("../checkout/checkout-hold-policy");
+
+const {
+  ACTIVE_CAPACITY_PROTECTION_STATUS_SQL
+} = require("../checkout/checkout-attempt-status");
+
+const RENTAL_CHECKOUT_HOLD_MINUTES = CHECKOUT_HOLD_MINUTES;
 
 function mergeRentalAvailabilityItems(items = []) {
   return Array.from(
@@ -33,6 +41,20 @@ function mergeRentalAvailabilityItems(items = []) {
       return map;
     }, new Map()).values()
   );
+}
+
+function calculateUsableRentalQuantity(row = {}) {
+  const physicalQuantity = Number(row.quantity ?? row.physical_quantity ?? 0);
+  const itemType = String(row.item_type || "").toLowerCase();
+
+  return ["for_rent", "event_addon"].includes(itemType)
+    ? Math.max(
+        0,
+        physicalQuantity -
+          Number(row.damaged_quantity || 0) -
+          Number(row.lost_quantity || 0)
+      )
+    : physicalQuantity;
 }
 
 function calculateRangeRentalAvailability({
@@ -97,15 +119,7 @@ function calculateRangeRentalAvailability({
   return new Map((stockRows || []).map(row => {
     const inventoryId = Number(row.id || 0);
     const physicalQuantity = Number(row.quantity || 0);
-    const itemType = String(row.item_type || "").toLowerCase();
-    const usablePhysicalQuantity = ["for_rent", "event_addon"].includes(itemType)
-      ? Math.max(
-          0,
-          physicalQuantity -
-            Number(row.damaged_quantity || 0) -
-            Number(row.lost_quantity || 0)
-        )
-      : physicalQuantity;
+    const usablePhysicalQuantity = calculateUsableRentalQuantity(row);
     let maximumReservedOnOneDay = 0;
     let peakReservedDate = requestedDates[0] || "";
     requestedDates.forEach(date => {
@@ -192,10 +206,8 @@ function createBookingAvailabilitySnapshotLoader({
              SELECT 1
              FROM checkout_attempts ca
              WHERE ca.booking_id = b.id
-               AND (
-                 LOWER(COALESCE(ca.status, '')) = 'paid'
-                 OR LOWER(COALESCE(ca.status, '')) IN ('prepared', 'processing', 'awaiting_payment')
-               )
+               AND LOWER(COALESCE(ca.status, '')) IN
+                 (${ACTIVE_CAPACITY_PROTECTION_STATUS_SQL})
            )
          )${lockClause}`,
       [
@@ -266,6 +278,7 @@ const validateBookingAvailabilityInTransaction =
 module.exports = {
   RENTAL_CHECKOUT_HOLD_MINUTES,
   mergeRentalAvailabilityItems,
+  calculateUsableRentalQuantity,
   calculateRangeRentalAvailability,
   createBookingAvailabilitySnapshotLoader,
   createBookingAvailabilityValidator,

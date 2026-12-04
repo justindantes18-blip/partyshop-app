@@ -16,12 +16,18 @@ const {
   AI_WORKSPACE_ROLES,
   canAccessAiWorkspace
 } = require("./ai-workspace-access");
+const {
+  handleAudioTranscriptionUpload,
+  createAudioTranscriptionHandler
+} = require(
+  "../transcription/audio-transcription-core"
+);
 
 function requireAiWorkspaceAccess(req, res, next) {
   return requireBackOffice(req, res, () => {
     if (!canAccessAiWorkspace(req.authUser?.role)) {
       return res.status(403).json({
-        message: "AI Workspace is not available for this account."
+        message: "AI Agent is not available for this account."
       });
     }
     return next();
@@ -31,7 +37,11 @@ function requireAiWorkspaceAccess(req, res, next) {
 function createAiWorkspaceRoutes({
   aiEnabled,
   aiWorkspaceLimiter,
-  answerWorkspaceQuestion
+  aiTranscriptionLimiter,
+  aiTranscriptionBurstLimiter,
+  answerWorkspaceQuestion,
+  transcribeAudio,
+  transcriptionModel
 }) {
   const router = express.Router();
 
@@ -42,14 +52,14 @@ function createAiWorkspaceRoutes({
     async (req, res) => {
       if (!aiEnabled) {
         return res.status(503).json({
-          message: "AI Workspace is currently unavailable because AI is disabled."
+          message: "AI Agent is currently unavailable because AI is disabled."
         });
       }
 
       const message = boundedText(req.body?.message, 1000);
       if (!message) {
         return res.status(400).json({
-          message: "Please enter a Workspace question."
+          message: "Please enter an AI Agent question."
         });
       }
 
@@ -65,16 +75,40 @@ function createAiWorkspaceRoutes({
       } catch (error) {
         if (error instanceof TypeError) {
           return res.status(400).json({
-            message: "AI Workspace could not validate that request."
+            message: "AI Agent could not validate that request."
           });
         }
-        logServerError("answer AI Workspace request", error);
+        logServerError("answer AI Agent request", error);
         return res.status(500).json({
-          message: "AI Workspace couldn't complete that request right now."
+          message: "AI Agent couldn't complete that request right now."
         });
       }
     }
   );
+
+  if (
+    typeof aiTranscriptionBurstLimiter ===
+      "function" &&
+    typeof aiTranscriptionLimiter ===
+      "function"
+  ) {
+    router.post(
+      "/ai-workspace/transcribe",
+      requireAiWorkspaceAccess,
+      aiTranscriptionBurstLimiter,
+      aiTranscriptionLimiter,
+      handleAudioTranscriptionUpload,
+      createAudioTranscriptionHandler({
+        aiEnabled,
+        transcribeAudio,
+        transcriptionModel,
+        usageFeature:
+          "ai_workspace_transcription",
+        logContext:
+          "transcribe AI Agent audio"
+      })
+    );
+  }
 
   router.delete(
     "/ai-workspace/context",
@@ -83,11 +117,11 @@ function createAiWorkspaceRoutes({
       try {
         delete req.session.aiWorkspace;
         await saveCurrentSession(req);
-        return res.json({ message: "AI Workspace conversation cleared." });
+        return res.json({ message: "AI Agent conversation cleared." });
       } catch (error) {
-        logServerError("clear AI Workspace context", error);
+        logServerError("clear AI Agent context", error);
         return res.status(500).json({
-          message: "AI Workspace couldn't clear the conversation right now."
+          message: "AI Agent couldn't clear the conversation right now."
         });
       }
     }

@@ -86,8 +86,9 @@ test("6. CSP external origins match resources actually used by public pages", ()
   assert.match(source, /style-src[^\n]+https:\/\/fonts\.googleapis\.com/);
   assert.match(source, /font-src[^\n]+https:\/\/fonts\.gstatic\.com/);
   assert.match(source, /img-src[^\n]+https:\/\/images\.unsplash\.com/);
-  assert.match(source, /connect-src 'self'/);
-  assert.doesNotMatch(source, /connect-src[^\n]+https?:\/\//);
+  assert.match(source, /connect-src 'self' https:\/\/cdn\.jsdelivr\.net/);
+  assert.doesNotMatch(source, /connect-src[^\n]+\*/);
+  assert.equal((source.match(/connect-src[^\n]+https:\/\/cdn\.jsdelivr\.net/g) || []).length, 1);
 });
 
 test("7. declarative action layer handles navigation, auth, quantity, and input actions", () => {

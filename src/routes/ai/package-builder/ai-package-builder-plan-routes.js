@@ -4,9 +4,11 @@ const {
   saveCurrentSession
 } = require("../../../middleware/auth");
 const { logServerError } = require("../../../utils/shared/logger");
-const { isTrustedAiBuilderFallbackError } = require("../../../services/ai/package-builder/ai-package-builder-repair");
 const { expandStoredAiBuilderSelection } = require("../../../services/ai/package-builder/ai-package-builder-selection-expansion");
 const { resolveAiRequestActor } = require("../../../services/ai/runtime/ai-request-attribution");
+const {
+  buildCurrentAiBuilderRequirementAvailability
+} = require("../../../services/ai/package-builder/ai-package-builder-availability");
 
 function createAiPackageBuilderPlanRoutes({
   aiPackageBuilderLimiter,
@@ -19,7 +21,10 @@ function createAiPackageBuilderPlanRoutes({
   normalizeAiBuilderRequest,
   normalizeAiBuilderAvailabilityRequest,
   loadAiBuilderCandidates,
+  buildAiBuilderRequirementCompatibility,
   buildAiBuilderRequirementAvailability,
+  serviceTeamReservations,
+  previewCustomerFlexibleAvailability,
   buildTrustedRequestedFallbackSelection,
   resolveTrustedAiBuilderCandidateChanges,
   generateAiBuilderStage,
@@ -44,18 +49,69 @@ function createAiPackageBuilderPlanRoutes({
     unmetRequirementKeys: (selection?.unmetRequirements || []).map(item => item.requirement_key).sort()
   });
 
+  const loadCurrentRequirementAvailability = (request, candidates, resultMetadata = null) =>
+    buildCurrentAiBuilderRequirementAvailability({
+      request,
+      candidates,
+      initialAvailability: buildAiBuilderRequirementAvailability(request, candidates),
+      compatibility: buildAiBuilderRequirementCompatibility(request, candidates),
+      serviceTeamReservations,
+      previewCustomerFlexibleAvailability,
+      resultMetadata
+    });
+
+  const filterCurrentlyAvailableCandidates = (candidates, metadata) => {
+    const planningIds = (available, unverified) => new Set([
+      ...(available || []),
+      ...(unverified || [])
+    ]);
+    const packageIds = planningIds(metadata.availablePackageIds, metadata.unverifiedPackageIds);
+    const serviceIds = planningIds(metadata.availableServiceIds, metadata.unverifiedServiceIds);
+    const rentalIds = planningIds(metadata.availableRentalIds, metadata.unverifiedRentalIds);
+    const filter = source => ({
+      basePackages: (source?.basePackages || []).filter(item => packageIds.has(Number(item.id))),
+      services: (source?.services || []).filter(item => serviceIds.has(Number(item.id))),
+      rentals: (source?.rentals || []).filter(item => rentalIds.has(Number(item.id))),
+      shopItems: (source?.shopItems || []).filter(item => metadata.availableShopItemIds.has(Number(item.id)))
+    });
+    return {
+      ...candidates,
+      ...filter(candidates),
+      ...(candidates.promptCandidates
+        ? { promptCandidates: filter(candidates.promptCandidates) }
+        : {})
+    };
+  };
+
+  const refineCurrentlyAvailableCandidates = async (request, candidates) => {
+    const availabilityMetadata = {};
+    const currentAvailability = await loadCurrentRequirementAvailability(
+      request,
+      candidates,
+      availabilityMetadata
+    );
+    const unavailable = request.physicalRequirements.filter(
+      requirement => currentAvailability[requirement.key]?.verified === true &&
+        currentAvailability[requirement.key]?.available === false
+    );
+    if (unavailable.length) {
+      throw Object.assign(
+        new Error("One or more selected options are unavailable for the current schedule. Check availability and try again."),
+        { statusCode: 409, code: "CUSTOM_PACKAGE_CURRENT_AVAILABILITY_REQUIRED" }
+      );
+    }
+    return request.physicalRequirements.length
+      ? filterCurrentlyAvailableCandidates(candidates, availabilityMetadata)
+      : candidates;
+  };
+
   async function createRecommendedPlan(request, candidates, referenceSelection = null, modification = "", { trustedCheapest = false, actor = null } = {}) {
     let requestedSelection = null;
     if (trustedCheapest) {
       requestedSelection = buildTrustedRequestedFallbackSelection(request, candidates);
     } else {
-      try {
-        const requestedStage = await generateAiBuilderStage(request, candidates, "requested", referenceSelection ? { selection: referenceSelection, customer_modification_guidance: modification } : null, actor);
-        requestedSelection = requestedStage.selection;
-      } catch (error) {
-        if (!isTrustedAiBuilderFallbackError(error)) throw error;
-        requestedSelection = buildTrustedRequestedFallbackSelection(request, candidates);
-      }
+      const requestedStage = await generateAiBuilderStage(request, candidates, "requested", referenceSelection ? { selection: referenceSelection, customer_modification_guidance: modification } : null, actor);
+      requestedSelection = requestedStage.selection;
     }
     if (!requestedSelection) throw Object.assign(new Error("The Custom Package Builder could not complete that package safely. Please try again."), { statusCode: 422 });
     const requestedPlan = buildTrustedAiBuilderPlan(request, candidates, requestedSelection);
@@ -179,7 +235,8 @@ function createAiPackageBuilderPlanRoutes({
       try {
         const request = normalizeAiBuilderAvailabilityRequest(req.body);
         const candidates = await loadAiBuilderCandidates({ ...request, packageBuilderMode: true });
-        return res.json({ success: true, requirements: buildAiBuilderRequirementAvailability(request, candidates) });
+        const requirements = await loadCurrentRequirementAvailability(request, candidates);
+        return res.json({ success: true, requirements });
       } catch (error) {
         const statusCode = Number(error?.statusCode) || 500;
         if (statusCode >= 500) logServerError("check Custom Package Builder requirement availability", error);
@@ -192,7 +249,8 @@ function createAiPackageBuilderPlanRoutes({
     "/ai/package-builder", requireCustomer, aiPackageBuilderLimiter, async (req, res) => {
       try {
         const request = normalizeAiBuilderRequest(req.body);
-        const candidates = await loadAiBuilderCandidates({ ...request, packageBuilderMode: true });
+        let candidates = await loadAiBuilderCandidates({ ...request, packageBuilderMode: true });
+        candidates = await refineCurrentlyAvailableCandidates(request, candidates);
         const actor = resolveAiRequestActor(req);
         const result = await createRecommendedPlan(request, candidates, null, "", { actor });
         const now = Date.now();
@@ -238,7 +296,8 @@ function createAiPackageBuilderPlanRoutes({
         let request = snapshot.request;
         let summary = "";
         let candidateChanges = [];
-        const currentCandidates = await loadAiBuilderCandidates({ ...snapshot.request, packageBuilderMode: true });
+        let currentCandidates = await loadAiBuilderCandidates({ ...snapshot.request, packageBuilderMode: true });
+        currentCandidates = await refineCurrentlyAvailableCandidates(snapshot.request, currentCandidates);
         let currentSelection;
         try {
           currentSelection = validateAiBuilderPlanSelection(
@@ -273,7 +332,8 @@ function createAiPackageBuilderPlanRoutes({
           candidateChanges = intent.candidateChanges || [];
           summary = intent.summary;
         }
-        const candidates = await loadAiBuilderCandidates({ ...request, packageBuilderMode: true });
+        let candidates = await loadAiBuilderCandidates({ ...request, packageBuilderMode: true });
+        candidates = await refineCurrentlyAvailableCandidates(request, candidates);
         if (candidateChanges.length) {
           const resolution = resolveTrustedAiBuilderCandidateChanges(request, candidates, currentSelection, candidateChanges);
           if (!resolution.resolved.length) {

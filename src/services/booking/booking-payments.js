@@ -1,3 +1,5 @@
+const { normalizeProviderPaymentMethod } = require("../checkout/provider-payment-facts");
+const { protectStockForPayment, completeProductHolds } = require('../inventory/product-stock-holds');
 const {
   transactionQuery
 } = require("../../database/query");
@@ -7,12 +9,27 @@ const {
 } = require("../../database/transaction");
 
 const {
+  REALTIME_EVENTS
+} = require("../realtime/realtime-events");
+
+const {
+  queueBookingRealtimeEventAfterCommit
+} = require("../realtime/booking-realtime");
+
+const {
+  queuePaymentRealtimeEventAfterCommit
+} = require("../realtime/payment-realtime");
+
+const {
   logInventoryMovement
 } = require("../inventory/inventory-movements");
 
 const {
   createNotification
 } = require("../notifications/notifications");
+
+const inventoryAlerts =
+  require("../notifications/inventory-alerts");
 
 const {
   updateBookingEventDateReservationStatusInTransaction
@@ -21,8 +38,20 @@ const {
 );
 
 const {
+  markServiceTeamReservationsBookedInTransaction
+} = require("./service-team-reservations");
+
+const {
   DEBUG
 } = require("../../utils/shared/logger");
+
+const {
+  insertBookingCollectionTransactionInTransaction
+} = require("../finance/booking-transaction-finalization");
+
+const {
+  activateConfirmedCustomizationRequestsInTransaction
+} = require("../custom-requests/customization-request-activation");
 
 async function deductBookingSaleProductsInTransaction(
   connection,
@@ -36,27 +65,9 @@ async function deductBookingSaleProductsInTransaction(
     return;
   }
 
-  const items =
-    await transactionQuery(
-      connection,
-      `SELECT
-         bi.inventory_id,
-         SUM(bi.qty) AS qty,
-         i.item_name,
-         i.quantity
-       FROM booking_items bi
-       INNER JOIN inventory i
-         ON i.id = bi.inventory_id
-       WHERE bi.booking_id = ?
-         AND LOWER(i.item_type) = 'for_sale'
-       GROUP BY
-         bi.inventory_id,
-         i.item_name,
-         i.quantity
-       FOR UPDATE`,
-      [booking.id]
-    );
-
+  const stockHolds = require('../inventory/product-stock-holds');
+  const { lines: items } = await stockHolds.productLinesForScope(connection, { booking_id: booking.id });
+  const stocks = await stockHolds.lockProductRows(connection, items);
   if (!items.length) {
     return;
   }
@@ -66,25 +77,26 @@ async function deductBookingSaleProductsInTransaction(
       item.qty || 0
     );
 
-    const before = Number(
-      item.quantity || 0
-    );
+    const stock = item.variant_id
+      ? stocks.variants.find(row => Number(row.id) === item.variant_id)
+      : stocks.inventory.find(row => Number(row.id) === item.inventory_id);
+    const parent = stocks.inventory.find(row => Number(row.id) === item.inventory_id);
+    const before = Number(stock?.quantity || 0);
 
     const result =
       await transactionQuery(
         connection,
-        `UPDATE inventory
+        `UPDATE ${item.variant_id ? 'inventory_variants' : 'inventory'}
          SET
-           quantity = quantity - ?,
-
            status =
              CASE
                WHEN quantity - ? <= 0
                  THEN 'out'
                WHEN quantity - ? < 10
                  THEN 'low'
-               ELSE 'active'
-             END
+               ELSE 'available'
+             END,
+           quantity = quantity - ?
 
          WHERE id = ?
            AND quantity >= ?`,
@@ -92,7 +104,7 @@ async function deductBookingSaleProductsInTransaction(
           qty,
           qty,
           qty,
-          item.inventory_id,
+          item.variant_id || item.inventory_id,
           qty
         ]
       );
@@ -100,7 +112,7 @@ async function deductBookingSaleProductsInTransaction(
     if (!result.affectedRows) {
       throw Object.assign(
         new Error(
-          `Insufficient stock for included product "${item.item_name}".`
+          `Insufficient stock for included product "${parent?.item_name || item.inventory_id}".`
         ),
         {
           statusCode: 409
@@ -126,13 +138,29 @@ async function deductBookingSaleProductsInTransaction(
 
       notes:
         `Included product consumed by booking ` +
-        `${booking.booking_code}`,
+        `${booking.booking_code}${item.variant_id ? ` (variant ${item.variant_id})` : ''}`,
 
       created_by:
         booking.customer_name,
 
       connection
     });
+  }
+
+  for (const inventoryId of new Set(
+    items.map(item => Number(item.inventory_id || 0))
+  )) {
+    if (
+      typeof inventoryAlerts
+        .syncInventoryLowStockNotificationForItem ===
+        "function"
+    ) {
+      await inventoryAlerts
+        .syncInventoryLowStockNotificationForItem(
+          inventoryId,
+          connection
+        );
+    }
   }
 
   await transactionQuery(
@@ -151,6 +179,8 @@ async function finalizeBookingPaymentInTransaction(
     checkoutSessionId = null,
     paymongoPaymentId = null,
     paidAmount = 0,
+    paymentMethod = "paymongo",
+    paidAt = null,
     paymentType = "downpayment"
   }
 ) {
@@ -160,6 +190,8 @@ async function finalizeBookingPaymentInTransaction(
 
   const whereValue =
     bookingId || checkoutSessionId;
+
+  await require('../inventory/product-stock-holds').lockPaymentAttempts(connection, { bookingId, checkoutSessionId });
 
   if (!whereValue) {
     throw new Error(
@@ -182,6 +214,7 @@ async function finalizeBookingPaymentInTransaction(
          amount_paid,
          payment_status,
          stock_deducted,
+         checkout_group_id,
          status
        FROM bookings
        WHERE ${whereSql}
@@ -261,6 +294,10 @@ if (duplicateRows.length) {
           null
       }
     );
+    await markServiceTeamReservationsBookedInTransaction(connection, booking.id);
+    await activateConfirmedCustomizationRequestsInTransaction(connection, {
+      bookingId: booking.id
+    });
   }
 
   return {
@@ -306,13 +343,98 @@ if (duplicateRows.length) {
       ? "paid"
       : "partial";
 
+  const normalizedPaymentType =
+    String(
+      paymentType ||
+      "downpayment"
+    ).toLowerCase();
+
   const currentStatus = String(
     booking.status || ""
   ).toLowerCase();
 
+  if (["cancelled", "canceled"].includes(currentStatus)) {
+    await require('../inventory/product-stock-holds').markCapturedProductReview(connection, { booking_id: booking.id }, paidAt);
+    await transactionQuery(
+      connection,
+      `UPDATE bookings
+       SET
+         payment_status = ?,
+         amount_paid = ?,
+         paid_amount = ?,
+         balance = ?,
+         paid_at = NOW(),
+         paymongo_payment_id = ?
+       WHERE id = ?`,
+      [
+        newPaymentStatus,
+        newAmountPaid,
+        newAmountPaid,
+        newBalance,
+        paymongoPaymentId,
+        booking.id
+      ]
+    );
+
+    const countRows = await transactionQuery(
+      connection,
+      `SELECT COUNT(*) AS total
+       FROM transactions
+       WHERE booking_id = ?`,
+      [booking.id]
+    );
+
+    const receiptNo =
+      `RCPT-${booking.booking_code}-` +
+      String(Number(countRows[0]?.total || 0) + 1).padStart(3, "0");
+
+    await insertBookingCollectionTransactionInTransaction(
+      connection,
+      {
+        bookingId: booking.id,
+        receiptNo,
+        paymentType: "cancelled_booking_capture",
+        totalAmount: subtotal,
+        amount: paymentAmount,
+        balanceAfter: newBalance,
+        method: normalizeProviderPaymentMethod(paymentMethod),
+        paidAt,
+        paymentStatus: newPaymentStatus,
+        checkoutSessionId,
+        paymongoPaymentId,
+        sourceType: "paymongo_cancelled_booking_capture",
+        sourceLabel: "Payment captured after cancellation; manual reconciliation or refund review required"
+      }
+    );
+
+    await transactionQuery(
+      connection,
+      `UPDATE checkout_attempts
+       SET status = 'paid', updated_at = NOW()
+       WHERE booking_id = ?`,
+      [booking.id]
+    );
+
+    queuePaymentRealtimeEventAfterCommit(connection, {
+      eventName: REALTIME_EVENTS.PAYMENT_UPDATED,
+      bookingId: booking.id,
+      customerId: booking.customer_id
+    });
+
+    return {
+      booking,
+      alreadyFinalized: false,
+      lateCancelledPayment: true,
+      newBalance,
+      paymentStatus: newPaymentStatus,
+      paymentType: normalizedPaymentType
+    };
+  }
+
   const newStatus =
     currentStatus === "completed" ||
-    currentStatus === "cancelled"
+    currentStatus === "cancelled" ||
+    currentStatus === "canceled"
       ? currentStatus
       : newAmountPaid >=
           Number(
@@ -322,12 +444,6 @@ if (duplicateRows.length) {
           )
         ? "confirmed"
         : "pending";
-
-  const normalizedPaymentType =
-    String(
-      paymentType ||
-      "downpayment"
-    ).toLowerCase();
 
   const receiptPaymentType =
     normalizedPaymentType ===
@@ -341,6 +457,8 @@ if (duplicateRows.length) {
         : newBalance <= 0
           ? "final_payment"
           : "partial_payment";
+
+  await protectStockForPayment(connection, { booking_id: booking.id, checkout_group_id: booking.checkout_group_id });
 
   await transactionQuery(
     connection,
@@ -386,6 +504,10 @@ if (duplicateRows.length) {
         null
     }
   );
+  await markServiceTeamReservationsBookedInTransaction(connection, booking.id);
+  await activateConfirmedCustomizationRequestsInTransaction(connection, {
+    bookingId: booking.id
+  });
 }
 
   const countRows =
@@ -405,52 +527,28 @@ if (duplicateRows.length) {
       ) + 1
     ).padStart(3, "0");
 
-  await transactionQuery(
+  await insertBookingCollectionTransactionInTransaction(
     connection,
-    `INSERT INTO transactions
-     (
-       booking_id,
-       receipt_no,
-       payment_type,
-       total_amount,
-       amount,
-       balance_after,
-       method,
-       status,
-       transaction_date,
-       paymongo_checkout_id,
-       paymongo_payment_id
-     )
-     VALUES (
-       ?,
-       ?,
-       ?,
-       ?,
-       ?,
-       ?,
-       'gcash',
-       ?,
-       NOW(),
-       ?,
-       ?
-     )`,
-    [
-      booking.id,
+    {
+      bookingId: booking.id,
       receiptNo,
-      receiptPaymentType,
-      subtotal,
-      paymentAmount,
-      newBalance,
-      newPaymentStatus,
+      paymentType: receiptPaymentType,
+      totalAmount: subtotal,
+      amount: paymentAmount,
+      balanceAfter: newBalance,
+      method: normalizeProviderPaymentMethod(paymentMethod),
+        paidAt,
+      paymentStatus: newPaymentStatus,
       checkoutSessionId,
       paymongoPaymentId
-    ]
+    }
   );
 
   await deductBookingSaleProductsInTransaction(
     connection,
     booking
   );
+  await completeProductHolds(connection, { booking_id: booking.id, checkout_group_id: booking.checkout_group_id }, paidAt);
 
   const reservedItems =
     await transactionQuery(
@@ -507,6 +605,18 @@ if (duplicateRows.length) {
     [booking.id]
   );
 
+  queueBookingRealtimeEventAfterCommit(connection, {
+    eventName: REALTIME_EVENTS.BOOKING_STATUS_CHANGED,
+    bookingId: booking.id,
+    customerId: booking.customer_id
+  });
+
+  queuePaymentRealtimeEventAfterCommit(connection, {
+    eventName: REALTIME_EVENTS.PAYMENT_UPDATED,
+    bookingId: booking.id,
+    customerId: booking.customer_id
+  });
+
   return {
     booking,
     alreadyFinalized: false,
@@ -527,6 +637,33 @@ async function createBookingPaymentNotifications(
     booking,
     paymentType
   } = result;
+
+  if (result.lateCancelledPayment) {
+    await createNotification(
+      {
+        user_role: "customer",
+        user_id: booking.customer_id,
+        title: `Payment received for cancelled booking ${booking.booking_code}`,
+        message: "Your payment was received after this booking was cancelled. The booking remains cancelled while PartyShop staff reviews the payment.",
+        type: "booking",
+        ref_id: booking.id
+      },
+      connection
+    );
+
+    await createNotification(
+      {
+        user_role: "admin",
+        title: `Reconciliation required: ${booking.booking_code}`,
+        message: `${booking.customer_name}'s PayMongo payment was captured after cancellation. Review the transaction and handle reconciliation or refund manually.`,
+        type: "booking",
+        ref_id: booking.id
+      },
+      connection
+    );
+
+    return;
+  }
 
   const isBalancePayment =
     paymentType ===
@@ -624,6 +761,7 @@ async function finalizeBookingPayment(
 }
 
 module.exports = {
+  deductBookingSaleProductsInTransaction,
   finalizeBookingPaymentInTransaction,
   createBookingPaymentNotifications,
   finalizeBookingPayment

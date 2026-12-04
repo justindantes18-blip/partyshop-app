@@ -20,6 +20,7 @@ const {
 } = require("../../middleware/qr");
 
 const {
+  assertPostEventFulfillmentAvailable,
   completeBooking,
   getBookingFulfillment,
   serializeCustomerBookingFulfillment,
@@ -27,8 +28,24 @@ const {
 } = require("../../services/booking/booking-fulfillment");
 
 const {
+  loadBookingOperationalState
+} = require("../../services/booking/booking-readiness");
+
+const {
   logServerError
 } = require("../../utils/shared/logger");
+
+const {
+  REALTIME_EVENTS
+} = require("../../services/realtime/realtime-events");
+
+const {
+  publishBookingRealtimeEvent
+} = require("../../services/realtime/booking-realtime");
+
+const {
+  tryAutoCompleteBookingFromQr
+} = require("../../services/booking/booking-qr-auto-completion");
 
 function sendFulfillmentError(res, error) {
   return res
@@ -44,13 +61,35 @@ function sendFulfillmentError(res, error) {
 }
 
 function createBookingFulfillmentRoutes({
-  logAdminActivity
+  logAdminActivity,
+  loadOperationalState = loadBookingOperationalState,
+  notificationWriter = null
 } = {}) {
   if (typeof logAdminActivity !== "function") {
     throw new TypeError("logAdminActivity must be a function.");
   }
 
   const routes = express.Router();
+
+  routes.get(
+    "/bookings/:id/readiness",
+    requireBackOffice,
+    async (req, res) => {
+      try {
+        const state = await loadOperationalState(Number(req.params.id));
+        if (!state) return res.status(404).json({ message: "Booking not found." });
+        res.set("Cache-Control", "no-store");
+        return res.json({ readiness: state.readiness, preparation: state.preparation });
+      } catch (error) {
+        logServerError("load Booking readiness", error);
+        return res.status(Number(error?.statusCode || 500)).json({
+          message: Number(error?.statusCode) === 400
+            ? String(error.message || "Invalid Booking reference.")
+            : "Unable to load Booking readiness right now."
+        });
+      }
+    }
+  );
 
   routes.get(
     "/bookings/:id/fulfillment",
@@ -82,7 +121,13 @@ function createBookingFulfillmentRoutes({
     }
   );
 
-  async function performServiceAction(req, res, bookingId, action) {
+  async function performServiceAction(
+    req,
+    res,
+    bookingId,
+    action,
+    { qrWorkflow = false } = {}
+  ) {
     const actor = getBackOfficeActor(req);
 
     try {
@@ -94,6 +139,12 @@ function createBookingFulfillmentRoutes({
       });
 
       if (result.changed) {
+        publishBookingRealtimeEvent({
+          eventName: REALTIME_EVENTS.BOOKING_UPDATED,
+          bookingId: result.booking.id,
+          customerId: result.booking.customer_id
+        });
+
         logAdminActivity({
           admin_id: actor.id,
           admin_name: actor.name,
@@ -107,14 +158,50 @@ function createBookingFulfillmentRoutes({
             `"${result.fulfillment.service_name}" ` +
             `for Booking ${result.booking.booking_code}.`
         });
+
+      }
+
+      let qrCompletion = null;
+
+      if (qrWorkflow && action === "complete") {
+        qrCompletion = await tryAutoCompleteBookingFromQr({
+          bookingId: result.booking.id,
+          actor,
+          logAdminActivity
+        });
+      }
+
+      if (
+        qrCompletion?.changed &&
+        typeof notificationWriter === "function"
+      ) {
+        await notificationWriter({
+          user_role: "customer",
+          user_id: result.booking.customer_id,
+          title: "Booking Completed",
+          message:
+            `Booking ${result.booking.booking_code} was completed after fulfillment requirements were confirmed.`,
+          type: "booking",
+          ref_id: result.booking.id
+        }).catch(error =>
+          logServerError(
+            "send booking completion notification",
+            error
+          )
+        );
       }
 
       return res.json({
         message:
-          action === "complete"
+          qrCompletion?.changed
+            ? "Service marked completed and Booking completed successfully."
+            : action === "complete"
             ? "Service marked completed."
             : "Service reopened.",
-        fulfillment: result.state
+        fulfillment:
+          qrCompletion?.state || result.state,
+        booking_completed:
+          Boolean(qrCompletion?.completed)
       });
     } catch (error) {
       logServerError(`${action} Booking service fulfillment`, error);
@@ -129,6 +216,12 @@ function createBookingFulfillmentRoutes({
       const result = await completeBooking({ bookingId });
 
       if (result.changed) {
+        publishBookingRealtimeEvent({
+          eventName: REALTIME_EVENTS.BOOKING_STATUS_CHANGED,
+          bookingId: result.booking.id,
+          customerId: result.booking.customer_id
+        });
+
         logAdminActivity({
           admin_id: actor.id,
           admin_name: actor.name,
@@ -140,6 +233,23 @@ function createBookingFulfillmentRoutes({
             `Explicitly completed Booking ${result.booking.booking_code} ` +
             "after all fulfillment requirements were verified."
         });
+
+        if (typeof notificationWriter === "function") {
+          await notificationWriter({
+            user_role: "customer",
+            user_id: result.booking.customer_id,
+            title: "Booking Completed",
+            message:
+              `Booking ${result.booking.booking_code} was completed after fulfillment requirements were confirmed.`,
+            type: "booking",
+            ref_id: result.booking.id
+          }).catch(error =>
+            logServerError(
+              "send booking completion notification",
+              error
+            )
+          );
+        }
       }
 
       return res.json({
@@ -194,9 +304,13 @@ function createBookingFulfillmentRoutes({
     requireBackOffice
   ];
 
-  async function bookingIdForQrToken(token) {
+  async function bookingForQrToken(token) {
     const rows = await dbQuery(
-      `SELECT id
+      `SELECT
+         id,
+         release_status,
+         DATE_FORMAT(COALESCE(event_end_date, event_date), '%Y-%m-%d') AS event_end_date,
+         TIME_FORMAT(event_end_time, '%H:%i') AS event_end_time
        FROM bookings
        WHERE booking_qr_token = ?
        LIMIT 1`,
@@ -209,7 +323,7 @@ function createBookingFulfillmentRoutes({
       throw error;
     }
 
-    return rows[0].id;
+    return rows[0];
   }
 
   routes.post(
@@ -217,8 +331,27 @@ function createBookingFulfillmentRoutes({
     ...qrMutationMiddleware,
     async (req, res) => {
       try {
-        const bookingId = await bookingIdForQrToken(req.qrToken);
-        return performServiceAction(req, res, bookingId, "complete");
+        const booking = await bookingForQrToken(req.qrToken);
+
+        if (
+          String(booking.release_status || "").toLowerCase() !== "delivered"
+        ) {
+          const error = new Error(
+            "Event Delivery must be confirmed before a service can be marked completed."
+          );
+          error.statusCode = 409;
+          throw error;
+        }
+
+        assertPostEventFulfillmentAvailable(booking);
+
+        return performServiceAction(
+          req,
+          res,
+          booking.id,
+          "complete",
+          { qrWorkflow: true }
+        );
       } catch (error) {
         return sendFulfillmentError(res, error);
       }
@@ -230,8 +363,8 @@ function createBookingFulfillmentRoutes({
     ...qrMutationMiddleware,
     async (req, res) => {
       try {
-        const bookingId = await bookingIdForQrToken(req.qrToken);
-        return performServiceAction(req, res, bookingId, "reopen");
+        const booking = await bookingForQrToken(req.qrToken);
+        return performServiceAction(req, res, booking.id, "reopen");
       } catch (error) {
         return sendFulfillmentError(res, error);
       }
@@ -243,8 +376,8 @@ function createBookingFulfillmentRoutes({
     ...qrMutationMiddleware,
     async (req, res) => {
       try {
-        const bookingId = await bookingIdForQrToken(req.qrToken);
-        return performBookingCompletion(req, res, bookingId);
+        const booking = await bookingForQrToken(req.qrToken);
+        return performBookingCompletion(req, res, booking.id);
       } catch (error) {
         return sendFulfillmentError(res, error);
       }

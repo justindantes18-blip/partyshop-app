@@ -403,5 +403,60 @@ async function openNotification(
     return;
   }
 
+  if (
+    type === "refund" ||
+    type === "refund_booking"
+  ) {
+    openCustomerRefundRequests('booking', refId);
+    return;
+  }
+
+  if (type === "refund_sales_order") {
+    openCustomerRefundRequests('sales_order', refId);
+    return;
+  }
+
+  if (type === "refund_request_booking") {
+    openCustomerRefundRequests("booking", null, refId);
+    return;
+  }
+
+  if (type === "refund_request_sales_order") {
+    openCustomerRefundRequests("sales_order", null, refId);
+    return;
+  }
+
+  if (type === "refund_request") {
+    openCustomerRefundRequests(null, null, refId);
+    return;
+  }
+
   custNav("bookings");
+}
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  const scheduleCustomerNotificationRealtimeRefresh =
+    globalThis.PartyShopRealtime?.createDebouncedTask(
+      async () => {
+        if (!getLoggedInCustomer() || customerUnauthorizedHandled) return;
+        customerNotificationsLoadedAt = 0;
+        await refreshCustomerNotificationUI({ forceRefresh: true });
+      },
+      180
+    ) || (() => {});
+
+  document.addEventListener("partyshop:realtime", event => {
+    const type = String(event.detail?.type || "");
+    if (type.startsWith("notification.")) {
+      scheduleCustomerNotificationRealtimeRefresh();
+    }
+  });
+
+  document.addEventListener(
+    "partyshop:realtime-resync",
+    scheduleCustomerNotificationRealtimeRefresh
+  );
 }

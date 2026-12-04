@@ -93,8 +93,17 @@ test("7. retained CSSOM writes are restricted to computed layout values", () => 
     "public/js/customer/app.js:.style.height",
     "public/js/customer/features/checkout.js:.style.setProperty",
     "public/js/customer/features/checkout.js:.style.setProperty",
+    "public/js/customer/features/dashboard-tour.js:.style.height",
+    "public/js/customer/features/dashboard-tour.js:.style.left",
+    "public/js/customer/features/dashboard-tour.js:.style.left",
+    "public/js/customer/features/dashboard-tour.js:.style.top",
+    "public/js/customer/features/dashboard-tour.js:.style.top",
+    "public/js/customer/features/dashboard-tour.js:.style.width",
     "public/js/customer/features/package-builder.js:.style.width",
-    "public/js/customer/features/package-builder.js:.style.width"
+    "public/js/customer/features/package-builder.js:.style.width",
+    "public/js/shared/refund-chat.js:.style.height",
+    "public/js/shared/refund-chat.js:.style.height",
+    "public/js/shared/refund-chat.js:.style.height"
   ].sort());
   const source = frontendFiles.map(file => fs.readFileSync(file, "utf8")).join("\n");
   assert.doesNotMatch(source, /\.style\.cssText\b/);
@@ -124,13 +133,13 @@ test("9. theme, responsive, checkout, and modal rule families remain present", (
   assert.match(customer, /\.modal-overlay/);
 });
 
-test("10. fulfillment presentation stays external and wired to both views", () => {
+test("10. fulfillment presentation stays external for management only", () => {
   const fulfillment = read("public/css/booking-fulfillment.css");
   assert.match(fulfillment, /\.booking-fulfillment-progress/);
   assert.match(fulfillment, /\.booking-fulfillment-item\.is-complete/);
   assert.match(fulfillment, /@media\s*\(max-width:/);
   assert.match(read("public/admin.html"), /\.\/css\/booking-fulfillment\.css/);
-  assert.match(read("public/verify-booking.html"), /\/css\/booking-fulfillment\.css/);
+  assert.doesNotMatch(read("public/verify-booking.html"), /\/css\/booking-fulfillment\.css/);
 });
 
 test("11. important declarations are limited to the documented compatibility exceptions", () => {
@@ -139,8 +148,10 @@ test("11. important declarations are limited to the documented compatibility exc
     return count ? [[path.relative(root, file).replaceAll("\\", "/"), count]] : [];
   });
   assert.deepEqual(findings, [
+    ["public/css/admin-print.css", 2],
     ["public/css/admin.css", 8],
-    ["public/css/style.css", 1]
+    ["public/css/style.css", 1],
+    ["public/css/verify-booking.css", 1]
   ]);
 });
 

@@ -518,14 +518,7 @@ async function syncServicePhotographyChildren(
   const existingCoverage =
     await transactionQuery(
       connection,
-      "SELECT * FROM service_coverage_types WHERE service_id = ? FOR UPDATE",
-      [serviceId]
-    );
-
-  const existingDeliverables =
-    await transactionQuery(
-      connection,
-      "SELECT * FROM service_deliverables WHERE service_id = ? FOR UPDATE",
+      "SELECT * FROM service_coverage_types WHERE service_id = ? ORDER BY id ASC FOR UPDATE",
       [serviceId]
     );
 
@@ -625,6 +618,13 @@ async function syncServicePhotographyChildren(
       );
     }
   }
+
+  const existingDeliverables =
+    await transactionQuery(
+      connection,
+      "SELECT * FROM service_deliverables WHERE service_id = ? ORDER BY id ASC FOR UPDATE",
+      [serviceId]
+    );
 
   const deliverableIds =
     new Set();

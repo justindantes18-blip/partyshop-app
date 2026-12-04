@@ -1,4 +1,5 @@
 require("dotenv").config();
+require("./src/config/auth-production").validateProductionAuthConfiguration();
 const {
   DEBUG,
   logServerError
@@ -6,11 +7,9 @@ const {
 
 const {
   normalizeDateOnly,
-  localDateString,
   eachDateInclusive,
   normalizeTimeOnly,
-  validateEventStartDateTime,
-  addDaysToDateOnly
+  validateEventStartDateTime
 } = require(
   "./src/utils/shared/date-time"
 );
@@ -184,6 +183,10 @@ const OPENAI_MODEL =
   process.env.OPENAI_MODEL ||
   "gpt-4.1-mini";
 
+const OPENAI_TRANSCRIBE_MODEL =
+  process.env.OPENAI_TRANSCRIBE_MODEL ||
+  "gpt-4o-mini-transcribe";
+
 const OPENAI_BUSINESS_INSIGHTS_MODEL =
   process.env.OPENAI_BUSINESS_INSIGHTS_MODEL ||
   OPENAI_MODEL;
@@ -346,6 +349,13 @@ const {
 );
 
 const {
+  configurePaidCheckoutReconciliation,
+  expireStaleRentalCheckoutHolds
+} = require(
+  "./src/services/booking/rental-checkout-holds"
+);
+
+const {
   createCheckoutAttemptService
 } = require(
   "./src/services/checkout/checkout-attempts"
@@ -391,6 +401,12 @@ const {
   buildTrustedBookingInventoryItems
 } = require(
   "./src/services/booking/trusted-booking-inventory"
+);
+
+const {
+  createTrustedBookingManifestResolver
+} = require(
+  "./src/services/booking/trusted-booking-manifest"
 );
 
 const {
@@ -490,6 +506,61 @@ const {
   createOpenAiRuntime
 } = require(
   "./src/services/ai/runtime/openai-runtime"
+);
+
+const {
+  createBookingConflictAi
+} = require(
+  "./src/services/ai/booking-conflicts/booking-conflict-ai"
+);
+
+const {
+  createBookingServiceTimingEstimator
+} = require(
+  "./src/services/ai/booking-timing/booking-service-timing-estimator"
+);
+
+const {
+  createBookingServiceTimingAnalysis
+} = require(
+  "./src/services/booking/booking-service-timing"
+);
+
+const {
+  createBookingConflictEvidenceService
+} = require(
+  "./src/services/booking/booking-conflict-evidence"
+);
+
+const {
+  createServiceTeamSchedulingEvidenceService
+} = require(
+  "./src/services/booking/service-team-scheduling-evidence"
+);
+
+const {
+  createBookingOperationalReviewEvidenceService
+} = require(
+  "./src/services/booking/booking-operational-review-evidence"
+);
+
+const {
+  createServiceTeamReservationService,
+  releaseServiceTeamReservationsInTransaction
+} = require(
+  "./src/services/booking/service-team-reservations"
+);
+
+const {
+  createCustomerFlexibleAvailabilityService
+} = require(
+  "./src/services/booking/customer-flexible-availability"
+);
+
+const {
+  createBookingConflictAnalysis
+} = require(
+  "./src/services/booking/booking-conflict-analysis"
 );
 
 const {
@@ -593,7 +664,8 @@ const {
 } = require("./src/middleware/errors");
 
 const {
-  createAiRateLimiters
+  createAiRateLimiters,
+  createCustomerAvailabilityLimiter
 } = require(
   "./src/middleware/rate-limit"
 );
@@ -651,6 +723,12 @@ const {
 );
 
 const {
+  accountManagementRoutes
+} = require(
+  "./src/routes/admin/account-management-routes"
+);
+
+const {
   adminSalesOrderRoutes
 } = require(
   "./src/routes/admin/admin-sales-order-routes"
@@ -691,9 +769,21 @@ const {
 );
 
 const {
+  createAdminMediaCaptionRoutes
+} = require(
+  "./src/routes/ai/media-caption/admin-media-caption-routes"
+);
+
+const {
   createWorkspaceService
 } = require(
   "./src/services/ai/workspace/workspace-service"
+);
+
+const {
+  createMediaCaptionGenerator
+} = require(
+  "./src/services/ai/media-caption/media-caption-generator"
 );
 
 const {
@@ -733,6 +823,12 @@ const {
 );
 
 const {
+  createPsgcRoutes
+} = require(
+  "./src/routes/location/psgc-routes"
+);
+
+const {
   createBookingCreateRoutes
 } = require(
   "./src/routes/booking/booking-create-routes"
@@ -760,6 +856,54 @@ const {
   bookingDateRoutes
 } = require(
   "./src/routes/booking/booking-date-routes"
+);
+
+const {
+  createCustomerAvailabilityRoutes
+} = require(
+  "./src/routes/booking/customer-availability-routes"
+);
+
+const {
+  createBookingConflictRoutes
+} = require(
+  "./src/routes/booking/booking-conflict-routes"
+);
+
+const {
+  createBookingServiceTimingRoutes
+} = require(
+  "./src/routes/booking/booking-service-timing-routes"
+);
+
+const {
+  createBookingVenueRoutingRoutes
+} = require(
+  "./src/routes/booking/booking-venue-routing-routes"
+);
+
+const {
+  createOpenRouteServiceProvider
+} = require(
+  "./src/services/routing/openrouteservice-provider"
+);
+
+const {
+  createRoutingService
+} = require(
+  "./src/services/routing/routing-service"
+);
+
+const {
+  createVenueGeocodingService
+} = require(
+  "./src/services/location/venue-geocoding-service"
+);
+
+const {
+  createBookingVenueRoutingAnalysis
+} = require(
+  "./src/services/booking/booking-venue-routing"
 );
 
 const {
@@ -871,6 +1015,12 @@ const {
 );
 
 const {
+  createServiceTeamRoutes
+} = require(
+  "./src/routes/services/service-team-routes"
+);
+
+const {
   createPackageCatalogRoutes
 } = require(
   "./src/routes/packages/package-catalog-routes"
@@ -943,6 +1093,12 @@ const {
 );
 
 const {
+  createCheckoutAttemptResolutionRoutes
+} = require(
+  "./src/routes/checkout/checkout-attempt-resolution-routes"
+);
+
+const {
   createCombinedCheckoutPrepareRoutes
 } = require(
   "./src/routes/checkout/combined-checkout-prepare-routes"
@@ -967,6 +1123,12 @@ const {
 );
 
 const {
+  createCustomerChatbotTranscriptionRoutes
+} = require(
+  "./src/routes/ai/chatbot/customer-chatbot-transcription-routes"
+);
+
+const {
   createCustomerBudgetEstimatorRoutes
 } = require(
   "./src/routes/ai/budget-estimator/customer-budget-estimator-routes"
@@ -976,6 +1138,36 @@ const {
   developmentRoutes
 } = require(
   "./src/routes/system/development"
+);
+
+const {
+  createMediaUploadRoutes
+} = require(
+  "./src/routes/media/media-upload-routes"
+);
+
+const {
+  createCustomerMediaRoutes
+} = require(
+  "./src/routes/media/customer-media-routes"
+);
+
+const {
+  createVideoProjectRoutes
+} = require(
+  "./src/routes/video-studio/video-project-routes"
+);
+
+const {
+  createVideoOriginalUploadRoutes
+} = require(
+  "./src/routes/video-studio/video-original-upload-routes"
+);
+
+const {
+  createVideoProcessingRoutes
+} = require(
+  "./src/routes/video-studio/video-processing-routes"
 );
 
 const {
@@ -1007,6 +1199,12 @@ const {
   "./src/routes/notifications/notification-routes"
 );
 
+const {
+  createRealtimeRoutes
+} = require(
+  "./src/routes/realtime/realtime-routes"
+);
+
 const app = express();
 app.disable("x-powered-by");
 
@@ -1030,6 +1228,7 @@ const {
 const {
   ensurePackageEnhancements,
   ensureServicesTable,
+  verifySchedulingMetadataSchema,
   verifyCateringEnhancementSchema
 } = createCatalogSchemaSetup({
   verifyRequiredSchemaStructures
@@ -1045,6 +1244,18 @@ let servicesTableError = null;
 const servicesTableReady = ensureServicesTable().catch((err) => {
   logServerError("verify services schema", err);
   servicesTableError = err;
+});
+
+let schedulingMetadataError = null;
+const schedulingMetadataReady = (async () => {
+  await servicesTableReady;
+  if (servicesTableError) throw servicesTableError;
+  await verifySchedulingMetadataSchema();
+})().catch((err) => {
+  if (err !== servicesTableError) {
+    logServerError("verify scheduling metadata schema", err);
+  }
+  schedulingMetadataError = err;
 });
 
 async function ensureCateringEnhancements() {
@@ -1119,8 +1330,24 @@ const checkoutStorageReady =
 
     sales_orders: [
       "checkout_group_id"
+    ],
+
+    customization_request_drafts: [
+      "customer_id",
+      "booking_id",
+      "sales_order_id",
+      "inventory_id",
+      "service_id",
+      "line_key",
+      "custom_request_id"
     ]
-  }, "Checkout storage")
+  }, "Checkout storage");
+
+void checkoutStorageReady.catch((err) => {
+  checkoutGroupStorageError = err;
+  checkoutAttemptStorageError = err;
+  paymongoWebhookStorageError = err;
+});
 
 const checkoutGroupStorageReady = checkoutStorageReady;
 const checkoutAttemptStorageReady = checkoutStorageReady;
@@ -1160,16 +1387,51 @@ app.use("/api", authEntryRoutes);
 
 app.use("/api", passkeyRoutes);
 
+app.use("/api", createRealtimeRoutes());
+
+app.use(
+  "/api",
+  createMediaUploadRoutes()
+);
+
+app.use(
+  "/api",
+  createCustomerMediaRoutes()
+);
+
+app.use(
+  "/api",
+  createVideoProjectRoutes()
+);
+
+app.use(
+  "/api",
+  createVideoOriginalUploadRoutes()
+);
+
+app.use(
+  "/api",
+  createVideoProcessingRoutes()
+);
+
 const {
   aiChatLimiter,
+  aiTranscriptionLimiter,
+  aiTranscriptionBurstLimiter,
   aiBudgetEstimateLimiter,
   aiPackageBuilderLimiter,
   aiPackageAvailabilityLimiter,
   aiPackageModificationLimiter,
   aiPackageConfigurationLimiter,
   aiBusinessInsightsLimiter,
-  aiWorkspaceLimiter
+  aiBookingConflictLimiter,
+  routingAnalysisLimiter,
+  aiWorkspaceLimiter,
+  aiMediaCaptionLimiter
 } = createAiRateLimiters();
+
+const customerAvailabilityLimiter =
+  createCustomerAvailabilityLimiter();
 
 function trimAiText(value, maxLength, fallback = "") {
   return String(value ?? fallback).trim().slice(0, maxLength);
@@ -1236,6 +1498,8 @@ app.use("/api", authPasswordRoutes);
 app.use("/api", profileRoutes);
 
 app.use("/api", shopSettingsRoutes);
+
+app.use("/api", createPsgcRoutes());
 
 app.use("/api", adminDashboardRoutes);
 
@@ -1328,11 +1592,80 @@ const validateTrustedServiceAddons =
     normalizeServiceCategory
   });
 
+const resolveTrustedBookingManifest =
+  createTrustedBookingManifestResolver({
+    query: dbQuery,
+    packageLoader: loadTrustedPackageComponents,
+    inventoryResolver: buildTrustedBookingInventoryItems,
+    validateStructuredServiceSelections,
+    validateTrustedServiceAddons
+  });
+
+const routingProviderName = String(
+  process.env.ROUTING_PROVIDER || ""
+).trim().toLowerCase();
+
+const geocodingProviderName = String(
+  process.env.GEOCODING_PROVIDER || ""
+).trim().toLowerCase();
+
+const venueRoutingProvider =
+  routingProviderName === "openrouteservice"
+    ? createOpenRouteServiceProvider({
+        apiKey: process.env.ORS_API_KEY
+      })
+    : null;
+
+/*
+ * Geocoding and road routing are separate advisory dependencies. ORS can
+ * remain enabled for directions while venue geocoding safely stays
+ * unavailable unless a geocoder is explicitly configured.
+ */
+const venueGeocodingProvider =
+  geocodingProviderName === "openrouteservice"
+    ? createOpenRouteServiceProvider({
+        apiKey: process.env.ORS_API_KEY
+      })
+    : null;
+
+const venueGeocodingService =
+  createVenueGeocodingService({
+    provider: venueGeocodingProvider
+  });
+
+const roadRoutingService =
+  createRoutingService({
+    provider: venueRoutingProvider,
+    shopLatitude: process.env.SHOP_LATITUDE,
+    shopLongitude: process.env.SHOP_LONGITUDE
+  });
+
+const serviceTeamReservations =
+  createServiceTeamReservationService();
+
+const previewCustomerFlexibleAvailability =
+  createCustomerFlexibleAvailabilityService({
+    resolveTrustedBookingManifest,
+    serviceTeamReservations
+  });
+
+const customerAvailabilityRoutes =
+  createCustomerAvailabilityRoutes({
+    requireCustomer,
+    availabilityLimiter: customerAvailabilityLimiter,
+    validateSubmittedBookingSelectionIdentity,
+    previewCustomerFlexibleAvailability,
+    isAiCheckoutDraftRequest,
+    deriveTrustedAiCheckoutPayload,
+    logServerError
+  });
+
+app.use("/api", customerAvailabilityRoutes);
+
 const revalidatePreparedBookingCheckout =
   createPreparedBookingCheckoutRevalidator({
     parseBookingJsonValue,
-    validateStructuredServiceSelections,
-    validateTrustedServiceAddons
+    serviceTeamReservations
   });
 
 const bookingCreateRoutes =
@@ -1372,6 +1705,7 @@ const bookingCreateRoutes =
     buildTrustedBookingInventoryItems,
     validateStructuredServiceSelections,
     validateTrustedServiceAddons,
+    resolveTrustedBookingManifest,
     calculateTrustedNonHostBookingAmount,
     computeRequiredPayment,
     normalizeServiceCategory,
@@ -1379,6 +1713,7 @@ const bookingCreateRoutes =
     readCheckoutAttemptForUpdate,
     createBookingQrToken,
     saveBookingServiceSelections,
+    serviceTeamReservations,
     createStructuredServiceBookingRequests,
     logInventoryMovement
   });
@@ -1388,7 +1723,8 @@ app.use("/api", bookingCreateRoutes);
 const bookingCancellationRoutes =
   createBookingCancellationRoutes({
     createNotification,
-    restoreBookingSaleProducts
+    restoreBookingSaleProducts,
+    releaseServiceTeamReservationsInTransaction
   });
 
 app.use("/api", bookingCancellationRoutes);
@@ -1403,7 +1739,8 @@ app.use("/api", bookingVerificationRoutes);
 
 const bookingFulfillmentRoutes =
   createBookingFulfillmentRoutes({
-    logAdminActivity
+    logAdminActivity,
+    notificationWriter: createNotification
   });
 
 app.use("/api", bookingFulfillmentRoutes);
@@ -1412,7 +1749,8 @@ const bookingDeliveryRoutes =
   createBookingDeliveryRoutes({
     createQrActionError,
     logInventoryMovement,
-    logAdminActivity
+    logAdminActivity,
+    notificationWriter: createNotification
   });
 
 app.use("/api", bookingDeliveryRoutes);
@@ -1429,7 +1767,8 @@ const bookingReturnRoutes =
   createBookingReturnRoutes({
     createQrActionError,
     logInventoryMovement,
-    logAdminActivity
+    logAdminActivity,
+    notificationWriter: createNotification
   });
 
 app.use("/api", bookingReturnRoutes);
@@ -1452,7 +1791,8 @@ const createBookingInTransaction =
   createBookingInTransactionFactory({
     normalizeServiceCategory,
     createBookingQrToken,
-    saveBookingServiceSelections
+    saveBookingServiceSelections,
+    serviceTeamReservations
   });
 
 const finalizeCombinedCheckoutPayment =
@@ -1462,6 +1802,14 @@ const finalizeCombinedCheckoutPayment =
     getCheckoutGroupStorageError:
       () => checkoutGroupStorageError
   });
+
+configurePaidCheckoutReconciliation({
+  finalizeBookingPayment,
+  finalizeCombinedCheckoutPayment
+});
+require('./src/services/inventory/product-hold-reconciliation').configureProductHoldReconciliation({
+  finalizeBookingPayment, finalizeCombinedCheckoutPayment, finalizeSalesOrderPayment
+});
 
 const combinedCheckoutPrepareRoutes =
   createCombinedCheckoutPrepareRoutes({
@@ -1499,6 +1847,7 @@ const combinedCheckoutPrepareRoutes =
     buildTrustedBookingInventoryItems,
     validateStructuredServiceSelections,
     validateTrustedServiceAddons,
+    resolveTrustedBookingManifest,
     calculateTrustedNonHostBookingAmount,
 
     validateTrustedSalesItems,
@@ -1537,6 +1886,13 @@ app.use(createCombinedCheckoutStatusRoutes({
     checkoutGroupStorageReady,
     getCheckoutGroupStorageError:
       () => checkoutGroupStorageError
+  })
+);
+
+app.use(createCheckoutAttemptResolutionRoutes({
+    finalizeCombinedCheckoutPayment,
+    finalizeSalesOrderPayment,
+    finalizeBookingPayment
   })
 );
 
@@ -1633,6 +1989,14 @@ const serviceCatalogRoutes =
       get error() {
         return cateringEnhancementsError;
       }
+    },
+
+    schedulingSetup: {
+      ready: schedulingMetadataReady,
+
+      get error() {
+        return schedulingMetadataError;
+      }
     }
   });
 
@@ -1658,10 +2022,31 @@ const serviceWriteRoutes =
       get error() {
         return cateringEnhancementsError;
       }
+    },
+
+    schedulingSetup: {
+      ready: schedulingMetadataReady,
+
+      get error() {
+        return schedulingMetadataError;
+      }
     }
   });
 
 app.use("/api", serviceWriteRoutes);
+
+app.use(
+  "/api",
+  createServiceTeamRoutes({
+    schedulingSetup: {
+      ready: schedulingMetadataReady,
+
+      get error() {
+        return schedulingMetadataError;
+      }
+    }
+  })
+);
 
 const serviceDeleteRoutes =
   createServiceDeleteRoutes({
@@ -1685,6 +2070,8 @@ const serviceDeleteRoutes =
 app.use( "/api", serviceDeleteRoutes);
 
 app.use("/api", customerManagementRoutes);
+
+app.use("/api", accountManagementRoutes);
 
 const packageCatalogRoutes =
   createPackageCatalogRoutes({
@@ -1797,6 +2184,8 @@ app.use("/api", customerSalesOrderRoutes);
 app.use("/api", adminSalesRoutes);
 
 app.use("/api", adminTransactionCollectionRoutes);
+app.use('/api', require('./src/routes/checkout/refund-routes').refundRoutes);
+app.use('/api', require('./src/routes/checkout/refund-conversation-routes').refundConversationRoutes);
 
 app.use("/api", salesOrderReceiptRoutes);
 
@@ -1806,6 +2195,7 @@ app.use("/api", adminActivityRoutes);
 
 const {
   callOpenAI,
+  transcribeAudio,
   createAiCacheKey,
   readAiResponseCache,
   writeAiResponseCache,
@@ -1821,6 +2211,128 @@ const {
   outputCostPer1M:
     OPENAI_OUTPUT_COST_PER_1M
 });
+
+
+
+const {
+  estimateServices: estimateBookingServiceTiming
+} = createBookingServiceTimingEstimator({
+  aiEnabled: AI_ENABLED,
+  model: OPENAI_MODEL,
+  callOpenAI,
+  extractJsonObjectFromText,
+  runAiSingleFlight
+});
+
+const {
+  analyzeBooking: analyzeBookingServiceTiming
+} = createBookingServiceTimingAnalysis({
+  estimateServices: estimateBookingServiceTiming
+});
+
+app.use(
+  "/api",
+  createBookingServiceTimingRoutes({
+    analyzeBooking: analyzeBookingServiceTiming,
+    aiRateLimiter: aiBookingConflictLimiter
+  })
+);
+
+const {
+  analyzeBookingVenue,
+  analyzeBookingVenueAdvisory
+} = createBookingVenueRoutingAnalysis({
+  geocodingService: venueGeocodingService,
+  routingService: roadRoutingService
+});
+
+app.use(
+  "/api",
+  createBookingVenueRoutingRoutes({
+    analyzeBookingVenue,
+    rateLimiter: routingAnalysisLimiter
+  })
+);
+
+/*
+ * FINAL BOOKING CONFLICT RUNTIME
+ *
+ * Conflict dependencies are initialized only
+ * after Booking Service timing and routing are
+ * available.
+ */
+
+const loadBookingConflictEvidence =
+  createBookingConflictEvidenceService({
+    routingService:
+      roadRoutingService
+  });
+
+const loadAuthoritativeServiceTeamSchedulingEvidence =
+  createServiceTeamSchedulingEvidenceService();
+
+const loadServiceTeamSchedulingEvidence =
+  createBookingOperationalReviewEvidenceService({
+    loadSchedule:
+      loadAuthoritativeServiceTeamSchedulingEvidence,
+
+    routingService:
+      roadRoutingService
+  });
+
+const {
+  refreshBookingConflictEvidence
+} = createBookingConflictAnalysis({
+  loadEvidence:
+    loadBookingConflictEvidence,
+
+  analyzeBookingTiming:
+    analyzeBookingServiceTiming,
+
+  analyzeBookingVenue:
+    analyzeBookingVenue,
+
+  loadServiceTeamSchedulingEvidence:
+    loadServiceTeamSchedulingEvidence
+});
+
+const {
+  analyzeConflictEvidenceResponse
+} = createBookingConflictAi({
+  aiEnabled:
+    AI_ENABLED,
+
+  bookingConflictModel:
+    OPENAI_MODEL,
+
+  callOpenAI,
+
+  extractJsonObjectFromText,
+
+  runAiSingleFlight
+});
+
+const bookingConflictRoutes =
+  createBookingConflictRoutes({
+    loadEvidence:
+      loadBookingConflictEvidence,
+
+    loadServiceTeamSchedulingEvidence,
+
+    refreshEvidence:
+      refreshBookingConflictEvidence,
+
+    analyzeEvidence:
+      analyzeConflictEvidenceResponse,
+
+    aiRateLimiter:
+      aiBookingConflictLimiter
+  });
+
+app.use(
+  "/api",
+  bookingConflictRoutes
+);
 
 const {
   sanitizeBusinessInsightRisksForAi,
@@ -1888,7 +2400,25 @@ const aiWorkspaceRoutes =
   createAiWorkspaceRoutes({
     aiEnabled: AI_ENABLED,
     aiWorkspaceLimiter,
-    answerWorkspaceQuestion
+    aiTranscriptionLimiter,
+    aiTranscriptionBurstLimiter,
+    answerWorkspaceQuestion,
+    transcribeAudio,
+    transcriptionModel:
+      OPENAI_TRANSCRIBE_MODEL
+  });
+
+const mediaCaptionGenerator =
+  createMediaCaptionGenerator({
+    aiEnabled: AI_ENABLED,
+    callOpenAI,
+    imageModel: OPENAI_MODEL
+  });
+
+const adminMediaCaptionRoutes =
+  createAdminMediaCaptionRoutes({
+    limiter: aiMediaCaptionLimiter,
+    generator: mediaCaptionGenerator
   });
 
 const {
@@ -1906,6 +2436,21 @@ const customerChatbotRoutes =
   });
 
 app.use("/api", customerChatbotRoutes);
+
+const customerChatbotTranscriptionRoutes =
+  createCustomerChatbotTranscriptionRoutes({
+    aiEnabled: AI_ENABLED,
+    aiTranscriptionLimiter,
+    aiTranscriptionBurstLimiter,
+    transcribeAudio,
+    transcriptionModel:
+      OPENAI_TRANSCRIBE_MODEL
+  });
+
+app.use(
+  "/api",
+  customerChatbotTranscriptionRoutes
+);
 
 const {
   AI_BUILDER_PLAN_TTL_MS,
@@ -1930,7 +2475,8 @@ const {
   buildAiBuilderRecommendedResponseData,
   safeAiConfigurationError,
   normalizeAiBuilderAvailabilityRequest,
-  buildAiBuilderRequirementAvailability,
+  buildAiBuilderRequirementCompatibility,
+  buildAiBuilderRequirementAvailability,
   buildTrustedRequestedFallbackSelection,
   getTrustedAiBuilderComponentAlternatives,
   resolveTrustedAiBuilderCandidateChanges
@@ -1969,6 +2515,8 @@ app.use("/api", adminBusinessInsightSnapshotRoutes);
 
 app.use("/api", aiWorkspaceRoutes);
 
+app.use("/api", adminMediaCaptionRoutes);
+
 const {
   loadAiBuilderConfigurationManifest,
   getAiBuilderSessionConfiguration,
@@ -1995,7 +2543,10 @@ const aiPackageBuilderPlanRoutes =
     normalizeAiBuilderRequest,
     normalizeAiBuilderAvailabilityRequest,
     loadAiBuilderCandidates,
+    buildAiBuilderRequirementCompatibility,
     buildAiBuilderRequirementAvailability,
+    serviceTeamReservations,
+    previewCustomerFlexibleAvailability,
     buildTrustedRequestedFallbackSelection,
     resolveTrustedAiBuilderCandidateChanges,
     generateAiBuilderStage,
@@ -2060,6 +2611,7 @@ const aiPackageBuilderConfigurationCompositionRoutes =
     loadAiBuilderConfigurationManifest,
     validateTrustedAiConfiguration,
     deriveTrustedAiCheckoutPayload,
+    previewCustomerFlexibleAvailability,
     safeAiConfigurationError
   });
 
@@ -2089,6 +2641,7 @@ async function deriveTrustedAiCheckoutPayload(req, body) {
   const bookingItems = [];
   const salesItems = [];
   const structuredServices = [];
+  const customizationRequests = [];
   const bookingSummaryNames = [];
   let packageId = null;
   for (const component of refreshed.components) {
@@ -2110,6 +2663,12 @@ async function deriveTrustedAiCheckoutPayload(req, body) {
       const itemType = component.kind === "rental" ? "for_rent" : component.kind === "shop_item" ? "for_sale" : String(config.item_type || "for_rent").toLowerCase();
       const line = {
         inventory_id: Number(component.id),
+        package_id: component.kind === "package_item_addon"
+          ? Number(component.package_id || packageId)
+          : null,
+        package_item_id: component.kind === "package_item_addon"
+          ? Number(component.package_item_id || 0) || null
+          : null,
         variant_id: variantId,
         qty: quantity,
         item_name: component.name,
@@ -2121,9 +2680,19 @@ async function deriveTrustedAiCheckoutPayload(req, body) {
         billing_unit_label: String(config.billing_unit_label || "items"),
         price_unit: String(config.price_unit || "per item"),
         pieces_per_pack: Number(config.pieces_per_pack || 0) || null,
-        capacity_per_set: Number(config.capacity_per_set || 0) || null
+        capacity_per_set: Number(config.capacity_per_set || 0) || null,
+        source_component_kind: component.kind
       };
       if (itemType === "for_sale") salesItems.push(line); else { bookingItems.push(line); if (!packageId) bookingSummaryNames.push(component.name); }
+      if (config.customization_available === true && String(saved.customizationMessage || "").trim()) {
+        customizationRequests.push({
+          inventory_id: Number(component.id),
+          variant_id: variantId,
+          message: String(saved.customizationMessage || "").trim(),
+          _trusted_reference_image: String(saved.referencePath || "").startsWith("/uploads/") ? saved.referencePath : null,
+          transaction_kind: itemType === "for_sale" ? "sale" : "booking"
+        });
+      }
       continue;
     }
     if (!["service", "package_service", "package_service_addon"].includes(component.kind)) continue;
@@ -2142,6 +2711,14 @@ async function deriveTrustedAiCheckoutPayload(req, body) {
     for (const deliverableId of deliverableIds) { const deliverable = (config.deliverables || []).find(row => Number(row.id) === deliverableId); if (normalizeDatabaseFlag(deliverable?.is_optional_addon) && !normalizeDatabaseFlag(deliverable?.is_included)) configuredTotal += Number(deliverable.addon_price_override ?? deliverable.addon_price ?? 0); }
     structuredServices.push({ service_id: Number(component.id), _package_service: ["package_service", "package_service_addon"].includes(component.kind), serving_style_id: styleId, dish_groups: (config.dish_category_rules || []).map(rule => ({ category_name: rule.category_name, dishes: dishIds.filter(id => (config.dishes || []).some(dish => Number(dish.id) === id && String(dish.dish_category || "Other").toLowerCase() === String(rule.category_name || "Other").toLowerCase())).map(dish_id => ({ dish_id })) })), groups: optionGroups.map(group => ({ group_id: Number(group.id), selected_options: optionIds.filter(id => (group.options || []).some(option => Number(option.id) === id)).map(option_id => ({ option_id })) })), coverage_type_id: Number(saved.coverageTypeId || 0) || null, optional_deliverables: deliverableIds.map(deliverable_id => ({ deliverable_id })), duration_hours: saved.durationHours, customer_notes: saved.customizationMessage || "" });
     structuredServices[structuredServices.length - 1]._reference_path = saved.referencePath || "";
+    if (config.customization_available === true && String(saved.customizationMessage || "").trim()) {
+      customizationRequests.push({
+        service_id: Number(component.id),
+        message: String(saved.customizationMessage || "").trim(),
+        _trusted_reference_image: String(saved.referencePath || "").startsWith("/uploads/") ? saved.referencePath : null,
+        transaction_kind: "booking"
+      });
+    }
   }
   if (!packageId) {
     for (const component of refreshed.components) {
@@ -2154,7 +2731,7 @@ async function deriveTrustedAiCheckoutPayload(req, body) {
   configuredTotal = freshValidation.configuredTotal;
   const packageName = packageId ? refreshed.packageName : null;
   const bookingName = packageName || [...new Set(bookingSummaryNames.filter(Boolean))].join(", ").slice(0, 255) || "Event Booking";
-  return { ...trusted, packageId, packageName, bookingName, bookingItems, salesItems, structuredServices, configuredTotal, eventType: trusted.plan.request.eventType, eventDate: trusted.plan.request.eventDate, guestCount: trusted.plan.request.guestCount, cateringPax: trusted.plan.request.cateringPax };
+  return { ...trusted, packageId, packageName, bookingName, bookingItems, salesItems, structuredServices, customizationRequests, configuredTotal, eventType: trusted.plan.request.eventType, eventDate: trusted.plan.request.eventDate, eventEndDate: trusted.plan.request.eventEndDate, eventStartTime: trusted.plan.request.eventStartTime, eventEndTime: trusted.plan.request.eventEndTime, guestCount: trusted.plan.request.guestCount, cateringPax: trusted.plan.request.cateringPax };
 }
 
 app.use(pageRoutes); 
@@ -2164,7 +2741,10 @@ app.use(globalErrorHandler);
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+Promise.all([
+  require("./db").ready,
+  require("./src/config/session-store").sessionStoreReady
+]).then(() => app.listen(PORT, () => {
   if (DEBUG) {
     console.log(
       `Server running on port ${PORT}`
@@ -2172,4 +2752,14 @@ app.listen(PORT, () => {
   }
 
   scheduleAiRetentionCleanup();
+  const reconcileProducts = () => require('./src/services/inventory/product-hold-reconciliation')
+    .reconcileProductHolds().catch(error => logServerError('reconcile product stock holds', error));
+  reconcileProducts();
+  setInterval(reconcileProducts, 60000).unref();
+  expireStaleRentalCheckoutHolds().catch(error =>
+    logServerError("reconcile stale checkout holds at startup", error)
+  );
+})).catch(error => {
+  console.error("Server startup failed: database or session store is unavailable.", error?.code || "UNKNOWN_ERROR");
+  process.exit(1);
 });

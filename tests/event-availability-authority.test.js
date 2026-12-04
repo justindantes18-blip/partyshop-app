@@ -85,7 +85,7 @@ test("7. Package save retains included-Service event coverage validation", () =>
 });
 
 test("8. AI Builder filters Services through authoritative Service compatibility", () => {
-  assert.match(aiBuilderSource, /const serviceSupportsBuilderEvent = service => serviceSupportsEvent\(\{/);
+  assert.match(aiBuilderSource, /const serviceSupportsBuilderEvent = service => !hasEventType \|\| serviceSupportsEvent\(\{/);
   assert.match(aiBuilderSource, /event_types: supportedEventTypesByService\.get/);
   assert.match(aiBuilderSource, /if \(!serviceSupportsBuilderEvent\(row\)\) return false/);
 });
@@ -94,7 +94,7 @@ test("9. AI Builder cannot recommend an incompatible Package", async () => {
   const restricted = { applies_to_all_events: false, event_types: ["Birthday"] };
   assert.equal(packageSupportsEvent(restricted, "Debut"), false);
   assert.equal(packageSupportsEvent({ applies_to_all_events: true, event_types: [] }, "Debut"), true);
-  assert.match(aiBuilderSource, /if \(!packageSupportsEvent\(\{ \.\.\.row, event_types: eventTypesByPackage\.get\(id\) \|\| \[\] \}, eventType\)\) return false/);
+  assert.match(aiBuilderSource, /if \(hasEventType && !packageSupportsEvent\(\{ \.\.\.row, event_types: eventTypesByPackage\.get\(id\) \|\| \[\] \}, eventType\)\) return false/);
 
   const queryModulePath = require.resolve("../src/database/query");
   const coreModulePath = require.resolve("../src/services/ai/package-builder/ai-package-builder-core");

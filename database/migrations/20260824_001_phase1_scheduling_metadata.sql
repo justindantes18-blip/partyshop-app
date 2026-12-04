@@ -1,0 +1,8 @@
+-- OBSOLETE / NO-OP
+--
+-- The Phase 1 database was finalized and applied manually. This repository
+-- must not create or alter scheduling tables at application startup, and this
+-- file intentionally contains no executable SQL.
+--
+-- Runtime compatibility is enforced with read-only schema verification in
+-- src/services/schema/catalog-schema-setup.js.

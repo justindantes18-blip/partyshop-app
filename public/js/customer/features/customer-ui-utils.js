@@ -22,13 +22,50 @@
       : new Date(Number.NaN);
   }
 
-  function formatTimestamp(value = "") {
-    if (!value) return "";
-    const timestamp = new Date(String(value).replace(" ", "T"));
-    return Number.isNaN(timestamp.getTime())
-      ? ""
-      : timestamp.toLocaleString("en-PH");
+function formatTimestamp(value = "") {
+  if (!value) return "";
+
+  const sharedFormatter =
+    globalThis.PartyShopBusinessTime
+      ?.formatDateTime;
+
+  if (
+    typeof sharedFormatter ===
+    "function"
+  ) {
+    return sharedFormatter(value);
   }
+
+  const raw =
+    String(value || "").trim();
+
+  const sqlTimestampWithoutZone =
+    /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?$/;
+
+  const normalized =
+    sqlTimestampWithoutZone.test(raw)
+      ? `${raw.replace(" ", "T")}Z`
+      : raw;
+
+  const timestamp =
+    new Date(normalized);
+
+  return Number.isNaN(
+    timestamp.getTime()
+  )
+    ? ""
+    : timestamp.toLocaleString(
+        "en-PH",
+        {
+          timeZone: "Asia/Manila",
+          year: "numeric",
+          month: "short",
+          day: "2-digit",
+          hour: "numeric",
+          minute: "2-digit"
+        }
+      );
+}
 
   function toLocalDateValue(year, zeroBasedMonth, day) {
     return `${String(year).padStart(4, "0")}-${String(zeroBasedMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
@@ -56,6 +93,65 @@
       const minutes = index * 30;
       return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
     });
+  }
+
+  function validateEventDateTimeRange({
+    startDate = "",
+    startTime = "",
+    endDate = "",
+    endTime = ""
+  } = {}) {
+    const normalizedStartTime = normalizeTimeValue(startTime);
+    const normalizedEndTime = normalizeTimeValue(endTime);
+
+    if (!parseLocalDateParts(startDate) || !normalizedStartTime) {
+      return { ok: false, field: "start", message: "Select the event start date and time." };
+    }
+
+    if (!parseLocalDateParts(endDate) || !normalizedEndTime) {
+      return { ok: false, field: "end", message: "Select the event end date and time." };
+    }
+
+    if (
+      endDate < startDate ||
+      (endDate === startDate && normalizedEndTime <= normalizedStartTime)
+    ) {
+      return {
+        ok: false,
+        field: "end",
+        message: "Event end date and time must be later than the event start date and time."
+      };
+    }
+
+    return { ok: true, field: "", message: "" };
+  }
+
+  function deriveEventEndDateTime({ startDate = "", startTime = "", durationHours = 0 } = {}) {
+    const parts = parseLocalDateParts(startDate);
+    const normalizedStartTime = normalizeTimeValue(startTime);
+    const duration = Number(durationHours);
+    if (!parts || !normalizedStartTime || !Number.isFinite(duration) || duration <= 0) return null;
+    const [hour, minute] = normalizedStartTime.split(":").map(Number);
+    const start = new Date(Date.UTC(parts.year, parts.month, parts.day, hour, minute));
+    const end = new Date(start.getTime() + Math.round(duration * 60) * 60000);
+    return {
+      endDate: `${end.getUTCFullYear()}-${String(end.getUTCMonth() + 1).padStart(2, "0")}-${String(end.getUTCDate()).padStart(2, "0")}`,
+      endTime: `${String(end.getUTCHours()).padStart(2, "0")}:${String(end.getUTCMinutes()).padStart(2, "0")}`
+    };
+  }
+
+  function isReturnableRentalInventory(item = {}) {
+    if (!item || typeof item !== "object") return false;
+    const itemTypes = [item.item_type, item.configuration?.item_type]
+      .map(value => String(value || "").trim().toLowerCase());
+    if (itemTypes.some(itemType => ["for_rent", "event_addon"].includes(itemType))) return true;
+    return [item.rawItems, item.includedItems]
+      .filter(Array.isArray)
+      .some(items => items.some(isReturnableRentalInventory));
+  }
+
+  function hasReturnableRentalInventory(items = []) {
+    return (Array.isArray(items) ? items : []).some(isReturnableRentalInventory);
   }
 
   function getChoiceInstruction(minimum = 0, maximum = 0) {
@@ -103,5 +199,11 @@
     return { minimum: min, maximum: max, text };
   }
 
-  return { TIME_PICKER_VISIBLE_ROWS, parseLocalDateParts, parseLocalDate, formatTimestamp, toLocalDateValue, isDateUnavailable, normalizeTimeValue, getHalfHourTimeOptions, getChoiceInstruction, getChoiceGroupState, getDurationRange };
+  function getCanonicalDuration({ minimum = null, maximum = null, configured = null } = {}) {
+    return normalizePositiveDurationLimit(maximum)
+      ?? normalizePositiveDurationLimit(configured)
+      ?? normalizePositiveDurationLimit(minimum);
+  }
+
+  return { TIME_PICKER_VISIBLE_ROWS, parseLocalDateParts, parseLocalDate, formatTimestamp, toLocalDateValue, isDateUnavailable, normalizeTimeValue, getHalfHourTimeOptions, validateEventDateTimeRange, deriveEventEndDateTime, isReturnableRentalInventory, hasReturnableRentalInventory, getChoiceInstruction, getChoiceGroupState, getDurationRange, getCanonicalDuration };
 });

@@ -2,13 +2,13 @@
 
 
 
-// ============================================================
-// YU'S PARTY SHOP v3 — FULL SIMULATION + CHATBOT + CONFIRM
-// ============================================================
 
-// -- VIEW STATE ----------------------------------------------
+
+
+
+
 let chartInstances={};
-// -- VIEW SWITCHING ------------------------------------------
+
 function switchView(view, section){
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
 
@@ -489,6 +489,55 @@ carousel.querySelectorAll("[data-carousel-move]").forEach(control => {
   startGuestCategoryCarouselAutoplay();
 }
 
+function initGuestEventShowcase() {
+  const showcase = document.querySelector(".lp-use-case-grid");
+  if (!showcase || showcase.dataset.eventShowcaseReady === "true") return;
+  showcase.dataset.eventShowcaseReady = "true";
+
+  let expandedCard = null;
+
+  const setCardExpanded = (card, isExpanded) => {
+    if (!card) return;
+    const title = card.querySelector("h3")?.textContent?.trim() || "event";
+    const control = card.querySelector(".lp-use-case-expand");
+    card.classList.toggle("is-expanded", isExpanded);
+    control?.setAttribute("aria-expanded", String(isExpanded));
+    control?.setAttribute(
+      "aria-label",
+      `${isExpanded ? "Collapse" : "Show full"} description for ${title}`
+    );
+  };
+
+  const collapseExpandedCard = () => {
+    setCardExpanded(expandedCard, false);
+    expandedCard = null;
+    showcase.classList.remove("has-expanded-card");
+  };
+
+  showcase.addEventListener("click", event => {
+    const card = event.target.closest("[data-event-card]");
+    if (!card || !showcase.contains(card)) return;
+
+    if (card === expandedCard) {
+      collapseExpandedCard();
+      return;
+    }
+
+    setCardExpanded(expandedCard, false);
+    expandedCard = card;
+    setCardExpanded(expandedCard, true);
+    showcase.classList.add("has-expanded-card");
+  });
+
+  document.addEventListener("click", event => {
+    if (expandedCard && !showcase.contains(event.target)) collapseExpandedCard();
+  });
+
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && expandedCard) collapseExpandedCard();
+  });
+}
+
 function showSection(view, sec) {
   if (view !== 'guest') return;
 
@@ -542,9 +591,7 @@ function checkAvailability(){
   const msg=document.getElementById('avail-msg');
   if(!msg)return;
   msg.hidden=false;
-  const booked=DB.bookings().map(b=>b.date);
-  msg.innerHTML=booked.includes(d)? `<span class="avail-no"><span class="material-symbols-rounded">event_busy</span> Fully Booked on this date. Please choose another.</span>`
-  : d ? `<span class="avail-ok"><span class="material-symbols-rounded">check_circle</span> Date is available!</span>` : '';
+  msg.innerHTML=d ? `<span class="avail-checking"><span class="material-symbols-rounded">schedule</span> Availability will be checked after you choose your event start and end time.</span>` : '';
 }
 
 function buildCheckoutServiceLine(item = {}) {
@@ -561,27 +608,53 @@ function buildTrustedCheckoutSubmissionLines(
   composition,
   {
     selectedAddons = getSelectedCheckoutAddons(),
-    additionalStructuredServices = []
+    additionalStructuredServices = [],
+    selectedVariants = {}
   } = {}
 ) {
   const bookingItems = Array.isArray(composition?.bookingItems) ? composition.bookingItems : [];
   const saleItems = Array.isArray(composition?.saleItems) ? composition.saleItems : [];
   const addons = Array.isArray(selectedAddons) ? selectedAddons : [];
-  const bookingInventoryItems = buildBookingCheckoutItems([...bookingItems, ...addons]);
-  const bookingPhysicalAddons = [
-    ...(Array.isArray(composition?.eventAddonItems) ? composition.eventAddonItems : []),
-    ...addons
-  ]
+  const bookingInventoryItems = normalizeCustomerCart([...bookingItems, ...addons])
     .filter(item =>
-      String(item.item_type || "").toLowerCase() === "event_addon" &&
+      String(item.item_type || "").toLowerCase() === "for_rent" &&
       positiveCartInteger(item.inventory_id) &&
       positiveCartInteger(item.qty)
     )
     .map(item => ({
       inventory_id: positiveCartInteger(item.inventory_id),
-      variant_id: positiveCartInteger(item.variant_id) || null,
+      variant_id: positiveCartInteger(
+        item.variant_id || selectedVariants?.[item.inventory_id]?.variant_id
+      ) || null,
+      package_id: positiveCartInteger(item.source_package_id || item.package_id) || null,
+      package_item_id: positiveCartInteger(item.package_item_id) || null,
       qty: positiveCartInteger(item.qty),
-      item_type: "event_addon"
+      item_type: "for_rent"
+    }));
+  const bookingPhysicalAddons = [
+    ...(Array.isArray(composition?.eventAddonItems) ? composition.eventAddonItems : []),
+    ...addons
+  ]
+    .filter(item =>
+      (
+        String(item.item_type || "").toLowerCase() === "event_addon" ||
+        (
+          String(item.item_type || "").toLowerCase() === "for_sale" &&
+          positiveCartInteger(item.package_item_id)
+        )
+      ) &&
+      positiveCartInteger(item.inventory_id) &&
+      positiveCartInteger(item.qty)
+    )
+    .map(item => ({
+      inventory_id: positiveCartInteger(item.inventory_id),
+      variant_id: positiveCartInteger(
+        item.variant_id || selectedVariants?.[item.inventory_id]?.variant_id
+      ) || null,
+      package_id: positiveCartInteger(item.source_package_id || item.package_id) || null,
+      package_item_id: positiveCartInteger(item.package_item_id) || null,
+      qty: positiveCartInteger(item.qty),
+      item_type: String(item.item_type || "").toLowerCase()
     }));
   const serviceCandidates = [
     ...(Array.isArray(composition?.serviceItems) ? composition.serviceItems : []),
@@ -626,23 +699,285 @@ function buildTrustedCheckoutSubmissionLines(
     bookingServiceAddons: [...serviceAddonLinesById.values()],
     primaryServiceIds: [...primaryServiceIds],
     structuredServices: [...structuredById.values()],
-    salesOrderItems: buildSalesCheckoutItems(saleItems)
+    salesOrderItems: buildSalesCheckoutItems(
+      saleItems.filter(item => !positiveCartInteger(item.package_item_id))
+    )
   };
 }
+
+let customerAvailabilityPreviewIdleMessage =
+  "Choose your event start and end time to check availability.";
+
+function buildCustomerAvailabilityPreviewRequest() {
+  const cart = getActiveCheckoutCart();
+  const composition = getCheckoutComposition(cart);
+  const hasAiCheckoutDraft = Boolean(window.aiCheckoutDraft?.id);
+  if (
+    !composition.hasBookingItems ||
+    (isRentalOnlyCart(cart) && !hasAiCheckoutDraft)
+  ) return null;
+
+  const eventDate = dateOnly(document.getElementById("cco-date")?.value);
+  const eventEndDate = dateOnly(document.getElementById("cco-end-date")?.value) || eventDate;
+  const eventStartTime = document.getElementById("cco-start-time")?.value || "";
+  const eventEndTime = document.getElementById("cco-end-time")?.value || "";
+  const eventType = document.getElementById("cco-event-type")?.value || "";
+  const venueValidation = validateCheckoutStructuredVenue();
+  if (!eventDate || !eventEndDate) {
+    customerAvailabilityPreviewIdleMessage =
+      "Choose your event start and end date to continue the availability check.";
+    return null;
+  }
+  if (!eventStartTime || !eventEndTime) {
+    customerAvailabilityPreviewIdleMessage =
+      "Choose your event start and end time to check availability.";
+    return null;
+  }
+  const scheduleCheck = CustomerUiUtils.validateEventDateTimeRange({
+    startDate: eventDate,
+    startTime: eventStartTime,
+    endDate: eventEndDate,
+    endTime: eventEndTime
+  });
+  if (!scheduleCheck.ok) {
+    customerAvailabilityPreviewIdleMessage =
+      scheduleCheck.message;
+    return null;
+  }
+
+  const packageConfig = getActiveDirectPackageBooking()
+    ? collectCheckoutPackageConfiguration()
+    : emptyCheckoutPackageConfiguration();
+  if (packageConfig.missing?.length) {
+    customerAvailabilityPreviewIdleMessage =
+      "Complete your Package choices to continue the availability check.";
+    return null;
+  }
+
+  const referenceEvidence = [];
+  const packageStructuredServices = (packageConfig.structuredServices || []).map(service => {
+    const trustedEntry = { ...service };
+    const file = packageConfig.structuredFiles[Number(service.reference_image_index)];
+    if (file) {
+      trustedEntry.reference_image_index = referenceEvidence.length;
+      referenceEvidence.push({ name: file.name });
+    }
+    return trustedEntry;
+  });
+  const physicalReferenceSelections = (packageConfig.referenceImages || []).map(reference => {
+    const trustedEntry = { ...reference };
+    const file = packageConfig.structuredFiles[Number(reference.reference_image_index)];
+    if (file) {
+      trustedEntry.reference_image_index = referenceEvidence.length;
+      referenceEvidence.push({ name: file.name });
+    }
+    return trustedEntry;
+  });
+  const selectedAddons = getSelectedCheckoutAddons();
+  const submissionLines = buildTrustedCheckoutSubmissionLines(composition, {
+    selectedAddons,
+    additionalStructuredServices: packageStructuredServices,
+    selectedVariants: packageConfig.selectedVariants
+  });
+  const packageServiceIds = new Set(
+    packageStructuredServices.map(service => positiveCartInteger(service.service_id)).filter(Boolean)
+  );
+  submissionLines.structuredServices.forEach(service => {
+    if (packageServiceIds.has(positiveCartInteger(service.service_id))) return;
+    const file = hostReferenceFiles.get(Number(service.service_id));
+    if (!file) return;
+    service.reference_image_index = referenceEvidence.length;
+    referenceEvidence.push({ name: file.name });
+  });
+  const catering = validateCheckoutCateringGuests();
+  if (!catering.ok) {
+    customerAvailabilityPreviewIdleMessage =
+      "Complete the required service choices to continue the availability check.";
+    return null;
+  }
+  const packageCartItem = cart.find(item => item.type === "package" || Number(item.package_id || 0));
+  customerAvailabilityPreviewIdleMessage =
+    "Choose your event start and end time to check availability.";
+
+  return {
+    ...(window.aiCheckoutDraft ? {
+      checkout_source: "ai_checkout_draft",
+      ai_checkout_draft_id: window.aiCheckoutDraft.id,
+      ai_checkout_draft_version: window.aiCheckoutDraft.version
+    } : {}),
+    booking: {
+      package_id: packageCartItem?.package_id || null,
+      event_type: eventType,
+      event_date: eventDate,
+      event_end_date: eventEndDate,
+      event_start_time: eventStartTime,
+      event_end_time: eventEndTime,
+      guest_count: catering.value,
+      ...(venueValidation.ok ? venueValidation.venue : {}),
+      booking_items: submissionLines.bookingInventoryItems,
+      event_addons: [
+        ...submissionLines.bookingPhysicalAddons,
+        ...submissionLines.bookingServiceAddons
+      ],
+      primary_service_ids: submissionLines.primaryServiceIds,
+      structured_services: submissionLines.structuredServices,
+      selected_variants: packageConfig.selectedVariants,
+      reference_images: physicalReferenceSelections,
+      reference_evidence: referenceEvidence
+    }
+  };
+}
+
+let customerAvailabilityPreviewTimer = null;
+let customerAvailabilityPreviewController = null;
+let customerAvailabilityPreviewSequence = 0;
+
+function customerAvailabilityPreviewTitle() {
+  return window.aiCheckoutDraft ? "Custom Package Availability" : "Service Availability";
+}
+
+function renderCustomerAvailabilityPreview(result = null, state = "idle") {
+  const panel = document.getElementById("cco-schedule-preview");
+  if (!panel) return;
+  const title = customerAvailabilityPreviewTitle();
+  if (state === "idle") {
+    panel.dataset.status = "idle";
+    panel.innerHTML = `<strong>${escHtml(title)}</strong><span>${escHtml(customerAvailabilityPreviewIdleMessage)}</span>`;
+    return;
+  }
+  if (state === "checking") {
+    panel.dataset.status = "checking";
+    panel.innerHTML = `<strong>Checking ${escHtml(title)}...</strong><span>Service schedule and rental items are checked separately.</span>`;
+    return;
+  }
+  const service = result?.service_schedule || {};
+  const rentals = result?.rental_items || {};
+  const status = String(result?.status || "UNABLE_TO_VERIFY");
+  panel.dataset.status = status.toLowerCase();
+  const serviceClass = service.can_proceed ? "is-clear" : "is-blocked";
+  const rentalClass = rentals.available ? "is-clear" : "is-blocked";
+  panel.innerHTML = `
+    <div class="checkout-availability-preview-head"><strong>${escHtml(title)}: ${result?.can_proceed ? "Available" : result?.retryable || ["SYSTEM_UNAVAILABLE", "UNABLE_TO_VERIFY"].includes(status) ? "Schedule needs attention" : "Unavailable"}</strong><small>We'll check availability again when you continue.</small></div>
+    <div class="checkout-availability-dimensions">
+      <div class="${serviceClass}"><span>Service Availability</span><strong>${escHtml(service.required ? (service.status === "PREPARATION_REQUIRED" ? "Available with preparation" : service.can_proceed ? "Available" : "Unavailable") : "Not required")}</strong><small>${escHtml(service.message || "")}</small></div>
+      <div class="${rentalClass}"><span>Rental Items</span><strong>${escHtml(rentals.required ? rentals.available ? "Available" : "Unavailable" : "Not required")}</strong><small>${escHtml(rentals.message || "")}</small></div>
+    </div>${result?.retryable || ["SYSTEM_UNAVAILABLE", "UNABLE_TO_VERIFY"].includes(status) ? '<button type="button" class="btn btn-outline btn-sm" data-csp-click="retryCustomerFlexibleAvailabilityPreview">Check again</button>' : ""}`;
+}
+
+async function runCustomerFlexibleAvailabilityPreview({ immediate = false } = {}) {
+  if (customerAvailabilityPreviewTimer) {
+    clearTimeout(customerAvailabilityPreviewTimer);
+    customerAvailabilityPreviewTimer = null;
+  }
+  const request = buildCustomerAvailabilityPreviewRequest();
+  if (!request) {
+    renderCustomerAvailabilityPreview(null, "idle");
+    return null;
+  }
+  customerAvailabilityPreviewController?.abort();
+  const controller = new AbortController();
+  customerAvailabilityPreviewController = controller;
+  const sequence = ++customerAvailabilityPreviewSequence;
+  renderCustomerAvailabilityPreview(null, "checking");
+  try {
+    const response = await fetch("/api/booking-availability-preview", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+      signal: controller.signal
+    });
+    const result = await response.json().catch(() => ({}));
+    if (sequence !== customerAvailabilityPreviewSequence) return null;
+    if (!response.ok && !result.status) throw new Error("Schedule check is temporarily unavailable.");
+    renderCustomerAvailabilityPreview(result, "complete");
+    return result;
+  } catch (error) {
+    if (error?.name === "AbortError") return null;
+    if (sequence !== customerAvailabilityPreviewSequence) return null;
+    const result = {
+      status: "SYSTEM_UNAVAILABLE",
+      can_proceed: false,
+      service_schedule: { required: true, status: "SYSTEM_UNAVAILABLE", can_proceed: false, message: "Schedule check is temporarily unavailable. Please try again." },
+      rental_items: { required: false, available: true, message: "No rental items selected." }
+    };
+    renderCustomerAvailabilityPreview(result, "complete");
+    return result;
+  } finally {
+    if (customerAvailabilityPreviewController === controller) customerAvailabilityPreviewController = null;
+  }
+}
+
+function aiCheckoutRentalPreviewAllowsCheckout(schedulingPreview) {
+  return Boolean(window.aiCheckoutDraft?.id) &&
+    schedulingPreview?.can_proceed === true &&
+    (
+      schedulingPreview?.rental_items?.required !== true ||
+      schedulingPreview?.rental_items?.available === true
+    );
+}
+
+function queueCustomerFlexibleAvailabilityPreview() {
+  if (customerAvailabilityPreviewTimer) {
+    clearTimeout(customerAvailabilityPreviewTimer);
+    customerAvailabilityPreviewTimer = null;
+  }
+  customerAvailabilityPreviewController?.abort();
+  customerAvailabilityPreviewSequence += 1;
+  if (!buildCustomerAvailabilityPreviewRequest()) {
+    renderCustomerAvailabilityPreview(null, "idle");
+    return;
+  }
+  renderCustomerAvailabilityPreview(null, "checking");
+  customerAvailabilityPreviewTimer = setTimeout(() => {
+    customerAvailabilityPreviewTimer = null;
+    runCustomerFlexibleAvailabilityPreview();
+  }, 750);
+}
+
+window.retryCustomerFlexibleAvailabilityPreview = () =>
+  runCustomerFlexibleAvailabilityPreview({ immediate: true });
+
+function customerAvailabilityInputNeedsPreview(input) {
+  if (!input?.closest?.(".party-checkout-page")) return false;
+  return [
+    "cco-date", "cco-end-date", "cco-start-time", "cco-end-time",
+    "cco-event-type", "cco-venue-name", "cco-venue-house-unit",
+    "cco-venue-street", "cco-venue-barangay", "cco-venue-city",
+    "cco-venue-province"
+  ].includes(input.id) || Boolean(input.closest(
+    ".js-package-structured-service, #cco-addon-panel, #cco-catering-guests-group, #checkout-package-config"
+  ));
+}
+
+document.addEventListener("input", event => {
+  if (customerAvailabilityInputNeedsPreview(event.target)) {
+    queueCustomerFlexibleAvailabilityPreview();
+  }
+});
+document.addEventListener("change", event => {
+  if (customerAvailabilityInputNeedsPreview(event.target)) {
+    queueCustomerFlexibleAvailabilityPreview();
+  }
+});
 
 async function completeBookingCheckoutFromCustomerPage() {
   const cart = getActiveCheckoutCart();
   const composition = getCheckoutComposition(cart);
   const rentalOnly = isRentalOnlyCart(cart);
+  const hasAiCheckoutDraft = Boolean(window.aiCheckoutDraft?.id);
 
   const date = dateOnly(document.getElementById("cco-date")?.value);
   const selectedEndDate = dateOnly(document.getElementById("cco-end-date")?.value);
   const endDate = selectedEndDate || date;
   const eventStartTime = document.getElementById("cco-start-time")?.value || "";
+  const eventEndTime = document.getElementById("cco-end-time")?.value || "";
+  const rentalReturnMethod = getSelectedRentalReturnMethod();
   const eventType = document.getElementById("cco-event-type")?.value || "";
   const cateringGuestsValidation = validateCheckoutCateringGuests();
   const guestCount = cateringGuestsValidation.value;
-  const venueAddress = document.getElementById("cco-venue-address")?.value?.trim() || "";
+  const venueDetails = getCheckoutStructuredVenueValues();
+  const venueAddress = venueDetails.venue_address;
   const notes = document.getElementById("cco-notes")?.value?.trim() || "";
 
   if (!cart.length) {
@@ -673,8 +1008,8 @@ async function completeBookingCheckoutFromCustomerPage() {
     return;
   }
 
-  if (rentalOnly && !selectedEndDate) {
-    showCheckoutValidationError("Please select a rental end date.", "cco-end-date");
+  if (!selectedEndDate) {
+    showCheckoutValidationError("Please select an event end date.", "cco-end-date");
     return;
   }
 
@@ -692,42 +1027,20 @@ async function completeBookingCheckoutFromCustomerPage() {
     showCheckoutValidationError(eventTimeCheck.message, "cco-start-time");
     return;
   }
-
-if (!rentalOnly) {
-  const bookedSet =
-    typeof window
-      .getUnavailableEventDateSet ===
-      "function"
-      ? await window
-          .getUnavailableEventDateSet({
-            force: true
-          })
-      : buildBookedDateSet(
-          DB.bookings()
-        );
-
-  const requestedDates =
-    dateListInclusive(
-      date,
-      endDate
-    );
-
-  const blockedDates =
-    requestedDates.filter(
-      requestedDate =>
-        bookedSet.has(
-          requestedDate
-        )
-    );
-
-  if (blockedDates.length) {
-    showToast(
-      "error",
-      `Some selected dates are unavailable: ${blockedDates.join(", ")}`
-    );
+  const scheduleCheck = CustomerUiUtils.validateEventDateTimeRange({
+    startDate: date,
+    startTime: eventStartTime,
+    endDate,
+    endTime: eventEndTime
+  });
+  if (!scheduleCheck.ok) {
+    showCheckoutValidationError(scheduleCheck.message, "cco-end-time");
     return;
   }
-}
+  if (composition.hasRentals && !rentalReturnMethod) {
+    showCheckoutValidationError("Choose Return to Store or Staff Pickup.", "rental-return-options");
+    return;
+  }
 
   if (isPastBookingDate(date)) {
     showToast("error", "Past dates are not allowed. Please choose today or a future date.");
@@ -741,7 +1054,11 @@ if (!rentalOnly) {
     return;
   }
 
-  if (rentalOnly && document.getElementById("cco-avail-msg")?.dataset.available !== "1") {
+  if (
+    rentalOnly &&
+    !hasAiCheckoutDraft &&
+    document.getElementById("cco-avail-msg")?.dataset.available !== "1"
+  ) {
     showCheckoutValidationError("Please choose an available rental date range.", "cco-date");
     return;
   }
@@ -761,9 +1078,24 @@ if (!rentalOnly) {
     }
     return trustedEntry;
   });
+  const packagePhysicalReferences = (packageConfig.referenceImages || []).map(reference => {
+    const trustedEntry = { ...reference };
+    const file = packageConfig.structuredFiles[Number(reference.reference_image_index)];
+    if (file) {
+      trustedEntry.reference_image_index = hostFiles.length;
+      hostFiles.push(file);
+    }
+    return trustedEntry;
+  });
+  const packageBookingCustomizationRequests = remapPackageCustomizationRequestsForSubmission(
+    packageConfig.bookingCustomizationRequests,
+    packageConfig.structuredFiles,
+    hostFiles
+  );
   const submissionLines = buildTrustedCheckoutSubmissionLines(composition, {
     selectedAddons,
-    additionalStructuredServices: packageStructuredServices
+    additionalStructuredServices: packageStructuredServices,
+    selectedVariants: packageConfig.selectedVariants
   });
   const packageServiceIds = new Set(packageStructuredServices.map(service => positiveCartInteger(service.service_id)).filter(Boolean));
   const structuredServices = submissionLines.structuredServices;
@@ -793,13 +1125,22 @@ if (!rentalOnly) {
     service.reference_image_index = hostFiles.length;
     hostFiles.push(file);
   });
+  const customizationDrafts = collectCustomizationRequestsForCheckout(
+    [...composition.bookingItems, ...selectedAddons.filter(item => String(item.item_type || "").toLowerCase() !== "for_sale")],
+    hostFiles
+  );
+  if (!customizationDrafts.ok) {
+    showCustomAlert(customizationDrafts.message, "Check Customization Request");
+    return;
+  }
   if (!cateringGuestsValidation.ok) {
-    showCustomAlert(cateringGuestsValidation.message, "Check Catering Guest Count");
+    showCustomAlert(cateringGuestsValidation.message, "Check Catering Pax");
     return;
   }
 
-  if (!venueAddress) {
-    showCheckoutValidationError("Please enter the event venue/address.", "cco-venue-address");
+  const venueValidation = validateCheckoutStructuredVenue();
+  if (!venueValidation.ok) {
+    showCheckoutValidationError(venueValidation.message, venueValidation.fieldId);
     return;
   }
 
@@ -827,7 +1168,7 @@ if (!rentalOnly) {
     ? `${itemNames} | Venue: ${venueAddress} | Notes: ${notes}`.substring(0, 255)
     : `${itemNames} | Venue: ${venueAddress}`.substring(0, 255);
 
-  const agreedTerms = Boolean(document.getElementById("cco-agree-terms")?.checked);
+  const agreedTerms = checkoutWizardState.termsAccepted === true;
   const agreedPartial = agreedTerms;
   if (!agreedTerms) {
     showCheckoutValidationError(`Please confirm: ${getCheckoutAgreementCopy("booking")}`, "cco-agree-terms");
@@ -840,6 +1181,7 @@ if (!rentalOnly) {
     ...submissionLines.bookingServiceAddons
   ];
   const hasPreparedBookingLines = Boolean(
+    hasAiCheckoutDraft ||
     packageCartItem ||
     bookingItems.length ||
     submittedEventAddons.length ||
@@ -852,12 +1194,32 @@ if (!rentalOnly) {
     );
     return;
   }
+  let schedulingPreview = null;
+  if (!rentalOnly || hasAiCheckoutDraft) {
+    schedulingPreview = await runCustomerFlexibleAvailabilityPreview({ immediate: true });
+    if (!schedulingPreview?.can_proceed) {
+      showCustomAlert(
+        schedulingPreview?.service_schedule?.message || "The selected schedule cannot be verified. Please review the availability check and try again.",
+        "Schedule Needs Attention"
+      );
+      return;
+    }
+  }
+  const aiRentalAvailabilityVerified =
+    aiCheckoutRentalPreviewAllowsCheckout(schedulingPreview);
+  if (hasAiCheckoutDraft && !aiRentalAvailabilityVerified) {
+    showCustomAlert(
+      schedulingPreview?.rental_items?.message || "We could not verify rental availability. Please try again.",
+      "Availability Check Failed"
+    );
+    return;
+  }
   const finalAvailabilityItems = rentalOnly
     ? buildRentalAvailabilityItems(cart, submissionLines.bookingPhysicalAddons)
     : [...bookingItems, ...submissionLines.bookingPhysicalAddons];
 
-  // Pre-flight availability check before creating the booking
-  if (finalAvailabilityItems.length) {
+
+  if (!aiRentalAvailabilityVerified && finalAvailabilityItems.length) {
     const availabilityMessage = document.getElementById("cco-avail-msg");
     if (rentalOnly && availabilityMessage) {
       rentalAvailabilityRequestId += 1;
@@ -871,6 +1233,7 @@ if (!rentalOnly) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           event_date: date,
+          event_start_time: document.getElementById("cco-start-time")?.value,
           event_end_date: endDate,
           items: finalAvailabilityItems
         })
@@ -910,7 +1273,7 @@ if (!rentalOnly) {
       showCustomAlert("Could not verify item availability. Please try again.", "Availability Check Failed");
       return;
     }
-  } else if (rentalOnly) {
+  } else if (!aiRentalAvailabilityVerified && rentalOnly) {
     showCustomAlert("We could not verify rental availability. Please try again.", "Availability Check Failed");
     return;
   }
@@ -925,11 +1288,13 @@ if (!rentalOnly) {
       event_date: date,
       event_end_date: endDate,
       event_start_time: eventStartTime,
+      event_end_time: eventEndTime,
+      rental_return_method: rentalReturnMethod,
       alternate_contact_phone: document.getElementById("cco-alternate-contact-phone")?.value.trim() || "",
       guest_count: guestCount,
       package_id: packageCartItem?.package_id || null,
       package_name: finalPackageName,
-      venue_address: venueAddress,
+      ...venueDetails,
       notes,
       amount: total,
       payment_option: getSelectedBookingPaymentPlan(),
@@ -938,12 +1303,13 @@ if (!rentalOnly) {
       booking_items: bookingItems,
       event_addons: submittedEventAddons,
       primary_service_ids: submissionLines.primaryServiceIds,
-      customer_selections: { package_id: cart.find(item => item.type === "package")?.package_id || null, selected_addons: submittedEventAddons, selected_variants: packageConfig.selectedVariants, selected_catering_dishes: checkoutCateringDishes, reference_images: packageConfig.referenceImages, service_options: checkoutServiceOptions, structured_services: structuredServices, primary_service_ids: submissionLines.primaryServiceIds },
+      customer_selections: { package_id: cart.find(item => item.type === "package")?.package_id || null, selected_addons: submittedEventAddons, selected_variants: packageConfig.selectedVariants, selected_catering_dishes: checkoutCateringDishes, reference_images: packagePhysicalReferences, service_options: checkoutServiceOptions, structured_services: structuredServices, primary_service_ids: submissionLines.primaryServiceIds },
       selected_variants: packageConfig.selectedVariants,
       selected_catering_dishes: checkoutCateringDishes,
-      reference_images: packageConfig.referenceImages,
+      reference_images: packagePhysicalReferences,
       service_options: checkoutServiceOptions,
-      structured_services: structuredServices
+      structured_services: structuredServices,
+      customization_requests: [...packageBookingCustomizationRequests, ...customizationDrafts.requests]
     };
     const bookingForm = new FormData();
     Object.entries(bookingPayload).forEach(([key, value]) => bookingForm.append(key, typeof value === "object" ? JSON.stringify(value) : String(value ?? "")));
@@ -956,7 +1322,7 @@ if (!rentalOnly) {
     const data = await parseCheckoutApiResponse(response);
 
     if (!response.ok || data.invalidResponse) {
-      handleCheckoutApiFailure(response, data);
+      handleCheckoutApiFailure(response, data, "booking");
       if (rentalOnly) syncCustomerCheckoutPaymentState();
       return;
     }
@@ -964,12 +1330,22 @@ if (!rentalOnly) {
       handleAlreadyPaidCheckout(data);
       return;
     }
-    if (canRedirectToPreparedCheckout(data, "booking")) {
+    const expectedBookingPaymentNow = getCheckoutPaymentBreakdown({
+      bookingSubtotal: total,
+      salesSubtotal: 0,
+      paymentPlan: getSelectedBookingPaymentPlan()
+    }).requiredPaymentNow;
+    if (canRedirectToPreparedCheckout(data, "booking", { expectedPaymentNow: expectedBookingPaymentNow })) {
       savePendingCustomerCheckout({ mode: "booking", booking_id: data.booking_id, booking_code: data.booking_code, checkout_url: data.checkout_url, checkout_attempt_key: checkoutWizardState.attemptKey, trusted_totals: data.trusted_totals });
       window.location.href = data.checkout_url;
       return;
     }
+    if (data.amountMismatch) {
+      showCustomAlert("The payment amount returned by the server differs from your reviewed booking summary. Redirection to PayMongo was blocked so you can review the updated total safely.", "Review Payment Amount");
+      return;
+    }
 
+    savePendingCustomerCheckout({ mode: "booking", booking_id: data.booking_id, booking_code: data.booking_code, trusted_totals: data.trusted_totals });
     const payRes = await fetch("/api/paymongo/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -985,7 +1361,7 @@ if (!rentalOnly) {
     const payData = await parseCheckoutApiResponse(payRes);
 
     if (!payRes.ok || payData.invalidResponse) {
-      handleCheckoutApiFailure(payRes, payData);
+      handleCheckoutApiFailure(payRes, payData, "payment_provider");
       return;
     }
     if (payData.already_paid || payData.completed) {
@@ -993,8 +1369,13 @@ if (!rentalOnly) {
       return;
     }
     const prepared = { ...data, ...payData, booking_id: payData.booking_id || data.booking_id, booking_code: payData.booking_code || data.booking_code };
-    if (!canRedirectToPreparedCheckout(prepared, "booking")) {
-      showCustomAlert("The payment provider did not return a complete checkout session. Please try again.", "Checkout unavailable");
+    if (!canRedirectToPreparedCheckout(prepared, "booking", { expectedPaymentNow: expectedBookingPaymentNow })) {
+      showCustomAlert(
+        prepared.amountMismatch
+          ? "The payment amount returned by the server differs from your reviewed booking summary. Redirection to PayMongo was blocked so you can review the updated total safely."
+          : "The payment provider did not return a complete checkout session. Please try again.",
+        prepared.amountMismatch ? "Review Payment Amount" : "Checkout unavailable"
+      );
       return;
     }
 
@@ -1019,6 +1400,7 @@ async function prepareCombinedCheckoutFromCustomerPage() {
   const composition = getCheckoutComposition(cart);
   const rentalOnly =
   isRentalOnlyCart(cart);
+  const hasAiCheckoutDraft = Boolean(window.aiCheckoutDraft?.id);
   if (composition.mode !== "combined") {
     showToast("error", "This checkout no longer contains both booking and shop items.");
     return;
@@ -1046,18 +1428,21 @@ async function prepareCombinedCheckoutFromCustomerPage() {
   const selectedEndDate = dateOnly(document.getElementById("cco-end-date")?.value);
   const eventEndDate = selectedEndDate || eventDate;
   const eventStartTime = document.getElementById("cco-start-time")?.value || "";
+  const eventEndTime = document.getElementById("cco-end-time")?.value || "";
+  const rentalReturnMethod = getSelectedRentalReturnMethod();
   const eventType = document.getElementById("cco-event-type")?.value || "";
   const cateringGuestsValidation = validateCheckoutCateringGuests();
   const guestCount = cateringGuestsValidation.value;
-  const venueAddress = document.getElementById("cco-venue-address")?.value.trim() || "";
+  const venueDetails = getCheckoutStructuredVenueValues();
+  const venueAddress = venueDetails.venue_address;
   const bookingNotes = document.getElementById("cco-notes")?.value.trim() || "";
 
   if (!eventDate) {
     showCheckoutValidationError("Please select an event start date.", "cco-date");
     return;
   }
-  if (composition.hasRentals && !selectedEndDate) {
-    showCheckoutValidationError("Please select a rental end date.", "cco-end-date");
+  if (!selectedEndDate) {
+    showCheckoutValidationError("Please select an event end date.", "cco-end-date");
     return;
   }
   if (isPastBookingDate(eventDate)) {
@@ -1077,20 +1462,35 @@ async function prepareCombinedCheckoutFromCustomerPage() {
     showCheckoutValidationError(eventTimeCheck.message, "cco-start-time");
     return;
   }
+  const scheduleCheck = CustomerUiUtils.validateEventDateTimeRange({
+    startDate: eventDate,
+    startTime: eventStartTime,
+    endDate: eventEndDate,
+    endTime: eventEndTime
+  });
+  if (!scheduleCheck.ok) {
+    showCheckoutValidationError(scheduleCheck.message, "cco-end-time");
+    return;
+  }
+  if (composition.hasRentals && !rentalReturnMethod) {
+    showCheckoutValidationError("Choose Return to Store or Staff Pickup.", "rental-return-options");
+    return;
+  }
   const eventTypeValidation = validateCheckoutSupportedEventTypeSelection(eventType);
   if (!eventTypeValidation.ok) {
     showCheckoutValidationError(eventTypeValidation.message, "cco-event-type");
     showCustomAlert(eventTypeValidation.message, "Check Event Type");
     return;
   }
-  if (!venueAddress) {
-    showCheckoutValidationError("Please enter the event venue/address.", "cco-venue-address");
+  const venueValidation = validateCheckoutStructuredVenue();
+  if (!venueValidation.ok) {
+    showCheckoutValidationError(venueValidation.message, venueValidation.fieldId);
     return;
   }
 
   const selectedAddons = getSelectedCheckoutAddons();
   if (!cateringGuestsValidation.ok) {
-    showCustomAlert(cateringGuestsValidation.message, "Check Catering Guest Count");
+    showCustomAlert(cateringGuestsValidation.message, "Check Catering Pax");
     return;
   }
 
@@ -1129,65 +1529,93 @@ async function prepareCombinedCheckoutFromCustomerPage() {
     return;
   }
 
-  const agreedTerms = document.getElementById("cco-agree-terms")?.checked || false;
+  const agreedTerms = checkoutWizardState.termsAccepted === true;
   if (!agreedTerms) {
     showCheckoutValidationError(`Please confirm: ${getCheckoutAgreementCopy("combined")}`, "cco-agree-terms");
     return;
   }
 
-  if (composition.hasRentals && document.getElementById("cco-avail-msg")?.dataset.available !== "1") {
+  if (
+    composition.hasRentals &&
+    !hasAiCheckoutDraft &&
+    document.getElementById("cco-avail-msg")?.dataset.available !== "1"
+  ) {
     showCheckoutValidationError("Please choose an available rental date range.", "cco-date");
     return;
   }
-if (!rentalOnly) {
-  const bookedDates =
-    typeof window
-      .getUnavailableEventDateSet ===
-      "function"
-      ? await window
-          .getUnavailableEventDateSet({
-            force: true
-          })
-      : buildBookedDateSet(
-          DB.bookings()
-        );
-
-  const blockedDates =
-    dateListInclusive(
-      eventDate,
-      eventEndDate
-    ).filter(
-      date =>
-        bookedDates.has(date)
-    );
-
-  if (blockedDates.length) {
-    showToast(
-      "error",
-      `Some selected dates are unavailable: ${blockedDates.join(", ")}`
-    );
-    return;
-  }
-}
-
   const bookingSubtotal = getBookingCartSubtotal(composition.bookingItems);
   const salesSubtotal = getBookingCartSubtotal(composition.saleItems);
   const additionalCharges = getCheckoutAddonsTotal(selectedAddons);
   const payment = getCheckoutPaymentBreakdown({ bookingSubtotal, salesSubtotal, additionalCharges });
-  const submissionLines = buildTrustedCheckoutSubmissionLines(composition, { selectedAddons });
+  const packageConfigValidation = getActiveDirectPackageBooking()
+    ? validateCheckoutPackageConfiguration()
+    : { ok: true, config: emptyCheckoutPackageConfiguration() };
+  if (!packageConfigValidation.ok) return;
+  const packageConfig = packageConfigValidation.config;
+  const combinedReferenceFiles = [];
+  const packageStructuredServices = (packageConfig.structuredServices || []).map(service => {
+    const trustedEntry = { ...service };
+    const file = packageConfig.structuredFiles[Number(service.reference_image_index)];
+    if (file) {
+      trustedEntry.reference_image_index = combinedReferenceFiles.length;
+      combinedReferenceFiles.push(file);
+    }
+    return trustedEntry;
+  });
+  const packagePhysicalReferences = (packageConfig.referenceImages || []).map(reference => {
+    const trustedEntry = { ...reference };
+    const file = packageConfig.structuredFiles[Number(reference.reference_image_index)];
+    if (file) {
+      trustedEntry.reference_image_index = combinedReferenceFiles.length;
+      combinedReferenceFiles.push(file);
+    }
+    return trustedEntry;
+  });
+  const packageBookingCustomizationRequests = remapPackageCustomizationRequestsForSubmission(
+    packageConfig.bookingCustomizationRequests,
+    packageConfig.structuredFiles,
+    combinedReferenceFiles
+  );
+  const packageSalesCustomizationRequests = remapPackageCustomizationRequestsForSubmission(
+    packageConfig.salesCustomizationRequests,
+    packageConfig.structuredFiles,
+    combinedReferenceFiles
+  );
+  const submissionLines = buildTrustedCheckoutSubmissionLines(composition, {
+    selectedAddons,
+    additionalStructuredServices: packageStructuredServices,
+    selectedVariants: packageConfig.selectedVariants
+  });
   const bookingItems = submissionLines.bookingInventoryItems;
   const submittedEventAddons = [
     ...submissionLines.bookingPhysicalAddons,
     ...submissionLines.bookingServiceAddons
   ];
   const structuredServices = submissionLines.structuredServices;
-  const combinedReferenceFiles = [];
+  const packageServiceIds = new Set(packageStructuredServices.map(service => positiveCartInteger(service.service_id)).filter(Boolean));
   structuredServices.forEach(service => {
+    if (packageServiceIds.has(positiveCartInteger(service.service_id))) return;
     const file = hostReferenceFiles.get(Number(service.service_id));
     if (!file) return;
     service.reference_image_index = combinedReferenceFiles.length;
     combinedReferenceFiles.push(file);
   });
+  const bookingCustomizationDrafts = collectCustomizationRequestsForCheckout(
+    [...composition.bookingItems, ...getSelectedCheckoutAddons().filter(item => String(item.item_type || "").toLowerCase() !== "for_sale")],
+    combinedReferenceFiles
+  );
+  if (!bookingCustomizationDrafts.ok) {
+    showCustomAlert(bookingCustomizationDrafts.message, "Check Customization Request");
+    return;
+  }
+  const salesCustomizationDrafts = collectCustomizationRequestsForCheckout(
+    composition.saleItems,
+    combinedReferenceFiles
+  );
+  if (!salesCustomizationDrafts.ok) {
+    showCustomAlert(salesCustomizationDrafts.message, "Check Customization Request");
+    return;
+  }
   const orderItems = submissionLines.salesOrderItems;
   const hasPreparedBookingLines = Boolean(
     window.aiCheckoutDraft?.id ||
@@ -1195,7 +1623,8 @@ if (!rentalOnly) {
     submittedEventAddons.length ||
     structuredServices.length
   );
-  const rentalsPrepared = !composition.hasRentals ||
+  const rentalsPrepared = hasAiCheckoutDraft ||
+    !composition.hasRentals ||
     bookingItems.length >= composition.rentalItems.length;
   const preparedServiceIds = new Set([
     ...submissionLines.bookingServiceAddons.map(item => positiveCartInteger(item.service_id)),
@@ -1212,7 +1641,29 @@ if (!rentalOnly) {
     return;
   }
 
-  if (composition.hasRentals) {
+
+  let schedulingPreview = null;
+  if (!rentalOnly || hasAiCheckoutDraft) {
+    schedulingPreview = await runCustomerFlexibleAvailabilityPreview({ immediate: true });
+    if (!schedulingPreview?.can_proceed) {
+      showCustomAlert(
+        schedulingPreview?.service_schedule?.message || "The selected schedule cannot be verified. Please review the availability check and try again.",
+        "Schedule Needs Attention"
+      );
+      return;
+    }
+  }
+  const aiRentalAvailabilityVerified =
+    aiCheckoutRentalPreviewAllowsCheckout(schedulingPreview);
+  if (hasAiCheckoutDraft && !aiRentalAvailabilityVerified) {
+    showCustomAlert(
+      schedulingPreview?.rental_items?.message || "We could not verify rental availability. Please try again.",
+      "Availability Check Failed"
+    );
+    return;
+  }
+
+  if (composition.hasRentals && !aiRentalAvailabilityVerified) {
     const availabilityMessage = document.getElementById("cco-avail-msg");
     const availabilityItems = [...bookingItems, ...submissionLines.bookingPhysicalAddons];
     if (!availabilityItems.length) {
@@ -1229,7 +1680,7 @@ if (!rentalOnly) {
       const availabilityResponse = await fetch("/api/check-availability", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ event_date: eventDate, event_end_date: eventEndDate, items: availabilityItems })
+        body: JSON.stringify({ event_date: eventDate, event_start_time: document.getElementById("cco-start-time")?.value, event_end_date: eventEndDate, items: availabilityItems })
       });
       const availabilityData = await availabilityResponse.json();
       if (!availabilityResponse.ok || availabilityData.available !== true) {
@@ -1270,15 +1721,21 @@ if (!rentalOnly) {
       event_date: eventDate,
       event_end_date: eventEndDate,
       event_start_time: eventStartTime,
+      event_end_time: eventEndTime,
+      rental_return_method: rentalReturnMethod,
       alternate_contact_phone: document.getElementById("cco-alternate-contact-phone")?.value.trim() || "",
       event_type: eventType,
+      package_id: getActiveDirectPackageBooking()?.package_id || null,
       guest_count: guestCount,
-      venue_address: venueAddress,
+      ...venueDetails,
       notes: bookingNotes,
       booking_items: bookingItems,
       event_addons: submittedEventAddons,
       primary_service_ids: submissionLines.primaryServiceIds,
-      structured_services: structuredServices
+      structured_services: structuredServices,
+      selected_variants: packageConfig.selectedVariants,
+      reference_images: packagePhysicalReferences,
+      customization_requests: [...packageBookingCustomizationRequests, ...bookingCustomizationDrafts.requests]
     },
     sale_order: {
       fulfillment_method: fulfillmentMethod,
@@ -1287,7 +1744,8 @@ if (!rentalOnly) {
       contact_phone: contactPhone,
       delivery_address: deliveryAddress,
       notes: orderNotes,
-      order_items: orderItems
+      order_items: orderItems,
+      customization_requests: [...packageSalesCustomizationRequests, ...salesCustomizationDrafts.requests]
     },
     payment: {
       option: getSelectedBookingPaymentPlan(),
@@ -1316,7 +1774,7 @@ if (!rentalOnly) {
     });
     const data = await parseCheckoutApiResponse(response);
     if (!response.ok || data.invalidResponse) {
-      handleCheckoutApiFailure(response, data);
+      handleCheckoutApiFailure(response, data, "combined");
       syncCustomerCheckoutPaymentState();
       return;
     }
@@ -1324,7 +1782,7 @@ if (!rentalOnly) {
       handleAlreadyPaidCheckout(data);
       return;
     }
-    if (canRedirectToPreparedCheckout(data, "combined")) {
+    if (canRedirectToPreparedCheckout(data, "combined", { expectedPaymentNow: payment.requiredPaymentNow })) {
       savePendingCustomerCheckout({
         mode: "combined",
         checkout_group_id: data.checkout_group_id,
@@ -1340,7 +1798,12 @@ if (!rentalOnly) {
       window.location.href = data.checkout_url;
       return;
     }
-    showCustomAlert("The payment provider did not return a complete checkout session. Please try again.", "Checkout unavailable");
+    showCustomAlert(
+      data.amountMismatch
+        ? "The payment amount returned by the server differs from your reviewed checkout summary. Redirection to PayMongo was blocked so you can review the updated total safely."
+        : "The payment provider did not return a complete checkout session. Please try again.",
+      data.amountMismatch ? "Review Payment Amount" : "Checkout unavailable"
+    );
   } catch (error) {
     console.error("Combined checkout preparation failed:", error);
     showCustomAlert("Combined checkout is not available right now. Please try again later.", "Checkout Unavailable");
@@ -1354,6 +1817,9 @@ function customerCompleteCheckoutFromCustomerPage() {
   if (customerCheckoutSubmissionPromise) return customerCheckoutSubmissionPromise;
   if (!validateCheckoutWizardStep(getCheckoutWizardFinalStep())) return;
   customerCheckoutSubmissionPromise = (async () => {
+    checkoutWizardState.termsAccepted = false;
+    if (!await requestCheckoutPaymentConsent()) return;
+    checkoutWizardState.termsAccepted = true;
     checkoutWizardState.isSubmitting = true;
     const submitButton = document.querySelector(".js-place-customer-booking");
     const submitLabel = submitButton?.querySelector(".checkout-submit-label");
@@ -1365,11 +1831,14 @@ function customerCompleteCheckoutFromCustomerPage() {
 
     try {
       refreshCheckoutAttemptForCurrentSelection();
+      if (await reconcileCheckoutBeforePayment()) return;
+      savePendingCustomerCheckout();
       if (composition.mode === "combined") await prepareCombinedCheckoutFromCustomerPage();
       else if (composition.mode === "sale") await completeSalesCheckoutFromCustomerPage();
       else await completeBookingCheckoutFromCustomerPage();
     } finally {
       checkoutWizardState.isSubmitting = false;
+      checkoutWizardState.termsAccepted = false;
       const restoreSubmissionButton = () => {
         if (submitButton && document.contains(submitButton)) submitButton.disabled = false;
         if (submitLabel && document.contains(submitLabel)) submitLabel.textContent = "Continue to Payment";
@@ -1441,21 +1910,22 @@ async function completeSalesCheckoutFromCustomerPage() {
     return;
   }
 
-  const agreedTerms = document.getElementById("cco-agree-terms")?.checked || false;
+  const agreedTerms = checkoutWizardState.termsAccepted === true;
   if (!agreedTerms) {
     showCheckoutValidationError(`Please confirm: ${getCheckoutAgreementCopy("sale")}`, "cco-agree-terms");
     return;
   }
 
   const orderItems = buildSalesCheckoutItems(composition.saleItems);
+  const customizationFiles = [];
+  const customizationDrafts = collectCustomizationRequestsForCheckout(composition.saleItems, customizationFiles);
+  if (!customizationDrafts.ok) {
+    showCustomAlert(customizationDrafts.message, "Check Customization Request");
+    return;
+  }
 
   try {
-    const orderRes = await fetch("/api/sales-orders", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
+    const salePayload = {
         checkout_source: window.aiCheckoutDraft ? "ai_checkout_draft" : resolveActiveCheckoutSelection().source,
         ai_checkout_draft_id: window.aiCheckoutDraft?.id || null,
         ai_checkout_draft_version: window.aiCheckoutDraft?.version || null,
@@ -1468,26 +1938,43 @@ async function completeSalesCheckoutFromCustomerPage() {
         contact_phone: contactPhone,
         agreed_terms: true,
         notes,
-        order_items: orderItems
-      })
+        order_items: orderItems,
+        customization_requests: customizationDrafts.requests
+      };
+    const saleForm = new FormData();
+    Object.entries(salePayload).forEach(([key, value]) => saleForm.append(key, typeof value === "object" ? JSON.stringify(value) : String(value ?? "")));
+    customizationFiles.forEach(file => saleForm.append("host_reference_images", file, file.name));
+    const orderRes = await fetch("/api/sales-orders", {
+      method: "POST",
+      body: saleForm
     });
 
     const orderData = await parseCheckoutApiResponse(orderRes);
 
     if (!orderRes.ok || orderData.invalidResponse) {
-      handleCheckoutApiFailure(orderRes, orderData);
+      handleCheckoutApiFailure(orderRes, orderData, "sales_order");
       return;
     }
     if (orderData.already_paid || orderData.completed) {
       handleAlreadyPaidCheckout(orderData);
       return;
     }
-    if (canRedirectToPreparedCheckout(orderData, "sale")) {
+    const expectedSalePaymentNow = getCheckoutPaymentBreakdown({
+      bookingSubtotal: 0,
+      salesSubtotal: getBookingCartSubtotal(composition.saleItems),
+      paymentPlan: "full"
+    }).requiredPaymentNow;
+    if (canRedirectToPreparedCheckout(orderData, "sale", { expectedPaymentNow: expectedSalePaymentNow })) {
       savePendingCustomerCheckout({ mode: "sale", sales_order_id: orderData.sales_order_id || orderData.order_id, order_code: orderData.order_code, checkout_url: orderData.checkout_url, checkout_attempt_key: checkoutWizardState.attemptKey, trusted_totals: orderData.trusted_totals });
       window.location.href = orderData.checkout_url;
       return;
     }
+    if (orderData.amountMismatch) {
+      showCustomAlert("The payment amount returned by the server differs from your reviewed order summary. Redirection to PayMongo was blocked so you can review the updated total safely.", "Review Payment Amount");
+      return;
+    }
 
+    savePendingCustomerCheckout({ mode: "sale", sales_order_id: orderData.sales_order_id || orderData.order_id, order_code: orderData.order_code, trusted_totals: orderData.trusted_totals });
     const payRes = await fetch("/api/paymongo/sales-checkout", {
       method: "POST",
       headers: {
@@ -1502,7 +1989,7 @@ async function completeSalesCheckoutFromCustomerPage() {
     const payData = await parseCheckoutApiResponse(payRes);
 
     if (!payRes.ok || payData.invalidResponse) {
-      handleCheckoutApiFailure(payRes, payData);
+      handleCheckoutApiFailure(payRes, payData, "payment_provider");
       return;
     }
     if (payData.already_paid || payData.completed) {
@@ -1510,8 +1997,13 @@ async function completeSalesCheckoutFromCustomerPage() {
       return;
     }
     const prepared = { ...orderData, ...payData, sales_order_id: payData.sales_order_id || orderData.sales_order_id || orderData.order_id, order_code: payData.order_code || orderData.order_code };
-    if (!canRedirectToPreparedCheckout(prepared, "sale")) {
-      showCustomAlert("The payment provider did not return a complete checkout session. Please try again.", "Checkout unavailable");
+    if (!canRedirectToPreparedCheckout(prepared, "sale", { expectedPaymentNow: expectedSalePaymentNow })) {
+      showCustomAlert(
+        prepared.amountMismatch
+          ? "The payment amount returned by the server differs from your reviewed order summary. Redirection to PayMongo was blocked so you can review the updated total safely."
+          : "The payment provider did not return a complete checkout session. Please try again.",
+        prepared.amountMismatch ? "Review Payment Amount" : "Checkout unavailable"
+      );
       return;
     }
 
@@ -1658,10 +2150,14 @@ function custBudget() {
         <div class="customer-ai-section-heading"><span>1</span><div><h3>Event Basics</h3><p>Define the event, schedule, audience, and target budget.</p></div></div>
         <div class="custom-builder-grid">
           <div class="form-group"><label class="form-label is-required" for="cpb-event-type">Event Type<span class="sr-only"> required</span></label><select id="cpb-event-type" class="form-input js-event-type-select" data-other-input="cpb-event-type-other" required aria-required="true" aria-describedby="cpb-planning-input-error"><option value="">Select event type</option><option value="Birthday">Birthday</option><option value="Wedding">Wedding</option><option value="Debut">Debut</option><option value="Corporate">Corporate</option><option value="Christening / Baptism">Christening / Baptism</option><option value="Kids Party">Kids Party</option><option value="Graduation">Graduation</option><option value="Anniversary">Anniversary</option><option value="Others">Others</option></select></div>
-          <div class="form-group ai-other-event-field customer-floating-field is-hidden" id="cpb-event-type-other-wrap"><input id="cpb-event-type-other" class="form-input" placeholder=" "><label for="cpb-event-type-other">Specify event type</label></div>
-          <div class="form-group"><label class="form-label is-required" for="cpb-event-date-trigger">Event Date<span class="sr-only"> required</span></label>${renderCheckoutDateControl("cpb-event-date", "", { required: true, minDate: getTodayLocalDateString() })}<small class="checkout-date-help">Choose today or a future local calendar date.</small></div>
-          <div class="form-group customer-floating-field"><input id="cpb-guest-count" type="number" min="1" max="10000" class="form-input" placeholder=" " aria-describedby="cpb-guest-count-error"><label for="cpb-guest-count">Guest Count (Optional)</label><small id="cpb-guest-count-error" class="cpb-inline-error" role="alert" hidden></small></div>
+          <div class="form-group"><label class="form-label" for="cpb-guest-count">Guest Count (Optional)</label><input id="cpb-guest-count" type="number" min="1" max="10000" class="form-input" inputmode="numeric" aria-describedby="cpb-guest-count-error"><small id="cpb-guest-count-error" class="cpb-inline-error" role="alert" hidden></small></div>
+          <div class="form-group ai-other-event-field customer-floating-field is-hidden party-form-full" id="cpb-event-type-other-wrap"><input id="cpb-event-type-other" class="form-input" placeholder=" "><label for="cpb-event-type-other">Specify event type</label></div>
+          <div class="form-group"><label class="form-label is-required" for="cpb-event-date-trigger">Start Date<span class="sr-only"> required</span></label>${renderCheckoutDateControl("cpb-event-date", "", { required: true, minDate: getTodayLocalDateString() })}<small class="checkout-date-help">Choose today or a future local calendar date.</small></div>
+          <div class="form-group"><label class="form-label is-required" for="cpb-event-end-date-trigger">End Date<span class="sr-only"> required</span></label>${renderCheckoutDateControl("cpb-event-end-date", "", { required: true, minDate: getTodayLocalDateString() })}<small class="checkout-date-help">Use the same date for a same-day event.</small></div>
+          <div class="form-group"><label class="form-label is-required" for="cpb-event-start-time-trigger">Event Start Time<span class="sr-only"> required</span></label>${renderCustomerTimeControl({ inputId: "cpb-event-start-time", slotId: "cpb-event-start-time-slot", customId: "cpb-event-start-time-custom" })}</div>
+          <div class="form-group"><label class="form-label is-required" for="cpb-event-end-time-trigger">Event End Time<span class="sr-only"> required</span></label>${renderCustomerTimeControl({ inputId: "cpb-event-end-time", slotId: "cpb-event-end-time-slot", customId: "cpb-event-end-time-custom" })}</div>
           <div class="form-group customer-floating-field"><input id="cpb-budget" type="number" min="1" max="10000000" step="0.01" class="form-input" placeholder=" " required aria-required="true" aria-describedby="cpb-budget-error"><label for="cpb-budget">Target Budget (PHP)<span class="required-marker" aria-hidden="true">*</span><span class="sr-only">required</span></label><small id="cpb-budget-error" class="cpb-inline-error" role="alert" hidden></small></div>
+          <small id="cpb-schedule-error" class="cpb-inline-error party-form-full" role="alert" hidden></small>
         </div>
       </div>
 
@@ -1713,7 +2209,7 @@ function custBudget() {
       </div>
 
       <div class="customer-ai-action-region">
-        <div><strong>Build Your Package</strong><p>Get one practical package with trusted quantities, pricing, and clear budget adjustments.</p></div>
+        <div><strong>Build Your Package</strong><p>Get one practical package with current quantities, pricing, and clear budget adjustments.</p></div>
         <div class="custom-builder-actions">
           <button class="btn btn-primary" id="cpb-generate-btn" type="button" data-csp-click="buildCustomPackageFromAI"><span class="material-symbols-rounded">auto_awesome</span>Build My Package</button>
           <button class="btn btn-outline" type="button" data-csp-click="clearCustomPackageBuilder">Clear</button>
@@ -1754,11 +2250,11 @@ async function beginPackageBooking(id) {
 
 
 function getTodayLocalDateString() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  if (window.BusinessAvailability?.timing()) return window.BusinessAvailability.timing().today;
+  return globalThis
+    .PartyShopBusinessTime
+    ?.dateKey?.(new Date()) ||
+    "";
 }
 
 function syncCheckoutDateRange() {
@@ -1789,6 +2285,10 @@ function syncCheckoutDateRange() {
     endInput.value = start;
   }
 
+  if (typeof syncCheckoutDerivedEventEnd === "function") {
+    syncCheckoutDerivedEventEnd();
+  }
+
   if (typeof refreshCheckoutDateControl === "function") {
     refreshCheckoutDateControl(startInput);
     refreshCheckoutDateControl(endInput);
@@ -1800,7 +2300,7 @@ function syncCheckoutDateRange() {
 
 
 
-// -- UI HELPERS ------------------------------------------------
+
 const customerDialogFocusReturn = new WeakMap();
 const customerDialogStack = [];
 
@@ -1866,7 +2366,12 @@ function showToast(type, msg){
   const signature = `${normalizedType}:${message}`;
   if ([...container.children].some(toast => toast.dataset.signature === signature)) return;
   const icons = { success: "check_circle", error: "error", warning: "warning", info: "info" };
-  const titles = { success: "Success", error: "Something went wrong", warning: "Please check", info: "Notice" };
+  const titles = {
+  success: "Success",
+  error: "Error",
+  warning: "Please check",
+  info: "Notice"
+  };
   const duration = normalizedType === "warning" || normalizedType === "error" ? 6000 : 4500;
   const el = document.createElement("div");
   el.className = `toast-item ${normalizedType} is-entering`;
@@ -2118,11 +2623,10 @@ document.addEventListener("click", (event) => {
     return;
   }
 
-  const customRequestBtn = event.target.closest(".js-send-custom-item-request");
-if (customRequestBtn) {
-  sendCustomItemRequest();
-  return;
-}
+  if (event.target.closest(".js-clear-customization-reference")) {
+    clearCustomizationDraftReference();
+    return;
+  }
 
   const addSelectedBtn = event.target.closest(".js-add-selected-product-to-cart");
   if (addSelectedBtn) {
@@ -2316,22 +2820,6 @@ document.addEventListener("click", (event) => {
     return;
   }
 
-  if (event.target.closest(".js-edit-custom-package")) {
-    const configuration = window.customPackageBuilderConfiguration;
-    window.customPackageCheckoutResumeDetails = {
-      endDate: document.getElementById("cco-end-date")?.value || "",
-      time: document.getElementById("cco-start-time")?.value || "",
-      address: document.getElementById("cco-venue-address")?.value || ""
-    };
-    window.aiCheckoutDraft = null;
-    custNav("budget");
-    switchCustomerAiTab("builder");
-    if (configuration && typeof window.renderCustomPackageConfigurationWorkspace === "function") {
-      window.renderCustomPackageConfigurationWorkspace(configuration);
-    }
-    return;
-  }
-
   if (event.target.closest(".js-change-shop-fulfillment")) {
     setCombinedShopFulfillmentLinked(false);
     document.getElementById("sale-independent-fulfillment")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -2427,6 +2915,15 @@ document.addEventListener("click", (event) => {
       if (isService) openServiceDetailModal(inventoryId, { stage: "booking", scope: "customer", cartItem: item });
       else openProductDetailModal(inventoryId, { serviceStage: "overview", cartItem: item });
     }
+    return;
+  }
+
+  const packageCustomizationEdit = event.target.closest(".js-edit-package-customization");
+  if (packageCustomizationEdit) {
+    const key = packageCustomizationEdit.dataset.packageCustomizationKey || "";
+    const section = document.querySelector(`[data-package-customization="${CSS.escape(key)}"]`);
+    section?.scrollIntoView({ behavior: "smooth", block: "center" });
+    section?.querySelector("[data-package-customization-message]")?.focus({ preventScroll: true });
     return;
   }
 
@@ -2573,9 +3070,21 @@ const CHECKOUT_ATTEMPT_FIELD_SELECTOR = [
   "#cco-start-time",
   "#cco-start-time-slot",
   "#cco-start-time-custom",
+  "#cco-end-time",
+  "#cco-end-time-slot",
+  "#cco-end-time-custom",
+  "input[name='rental-return-method']",
   "#cco-event-type",
-  "#cco-venue-address",
-  "#cco-catering-guests",
+  "#cco-venue-name",
+  "#cco-venue-house-unit",
+  "#cco-venue-street",
+  "#cco-venue-province",
+  "#cco-venue-province-code",
+  "#cco-venue-city",
+  "#cco-venue-city-code",
+  "#cco-venue-barangay",
+  "#cco-venue-barangay-code",
+  "#cco-catering-guests-group",
   "#cco-notes",
   "#sale-fulfillment",
   "#sale-pickup-date",
@@ -2597,7 +3106,23 @@ const CHECKOUT_ATTEMPT_FIELD_SELECTOR = [
 ].join(", ");
 
 document.addEventListener("input", (event) => {
-  const productQtyInput = event.target.closest(".js-product-detail-qty-input");
+  if (event.target?.id === "custom-chat-input") {
+    setCustomerCustomRequestMessageError("");
+  }
+
+  const packageCustomization = event.target.closest("[data-package-customization]");
+  if (packageCustomization && event.target.matches("[data-package-customization-message]")) {
+    const key = packageCustomization.dataset.packageCustomization || "";
+    const previous = getPackageCustomizationDrafts()[key] || {};
+    savePackageCustomizationDraft(key, {
+      message: event.target.value,
+      reference_name: customizationReferenceFiles.get(key)?.name || previous.reference_name || ""
+    });
+  }
+
+  const productQtyInput = event.target.closest(
+    ".js-product-detail-qty-input"
+  );
 
   if (productQtyInput) {
     const item = productDetailState.item;
@@ -2605,25 +3130,58 @@ document.addEventListener("input", (event) => {
 
     if (!item) return;
 
-    const stock = getProductDetailStock(item, variant);
-    productDetailState.qty = normalizeProductDetailQty(productQtyInput.value, stock);
+    const stock = getProductDetailStock(
+      item,
+      variant
+    );
+
+    productDetailState.qty =
+      normalizeProductDetailQty(
+        productQtyInput.value,
+        stock
+      );
+
     return;
   }
 
   if (event.target.closest(".party-checkout-page")) {
     captureCheckoutEventTimeInput(event.target);
+    captureCheckoutVenueInput(event.target);
     captureCheckoutShopFulfillmentInput(event.target);
     clearCheckoutFieldError(event.target);
-    if (event.target.id === "cco-event-type") checkoutWizardState.eventType = event.target.value;
-    if (event.target.matches(CHECKOUT_ATTEMPT_FIELD_SELECTOR)) markCheckoutAttemptForReview();
+
+    if (event.target.id === "cco-event-type") {
+      checkoutWizardState.eventType =
+        event.target.value;
+    }
+
+    if (
+      event.target.matches(
+        CHECKOUT_ATTEMPT_FIELD_SELECTOR
+      )
+    ) {
+      markCheckoutAttemptForReview();
+    }
+
     syncCustomerCheckoutPaymentState();
   }
 });
 
 document.addEventListener("change", (event) => {
-  if (event.target.matches("#cco-date, #cco-start-time, #cco-start-time-slot, #cco-start-time-custom, #cco-venue-address")) {
+  if (event.target.matches("#cco-date, #cco-end-date, #cco-start-time, #cco-start-time-slot, #cco-start-time-custom, #cco-end-time, #cco-end-time-slot, #cco-end-time-custom, [id^='cco-venue-']")) {
     captureCheckoutEventTimeInput(event.target);
+    captureCheckoutVenueInput(event.target);
     captureCheckoutShopFulfillmentInput(event.target);
+  }
+
+  if (event.target.id === "cco-end-date" && isRentalOnlyCart()) {
+    const startDate = document.getElementById("cco-date")?.value || "";
+    const endDate = event.target.value || "";
+    const startTime = document.getElementById("cco-start-time")?.value || "";
+    const endTime = document.getElementById("cco-end-time")?.value || "";
+    if (startDate && endDate > startDate && startTime && !endTime) {
+      setCheckoutEventTimeControlValue("cco-end-time", startTime);
+    }
   }
 
   if (event.target.matches('input[name="checkout-booking-payment-plan"]')) {
@@ -2655,6 +3213,9 @@ document.addEventListener("change", (event) => {
     if (event.target.id === "cco-event-type") checkoutWizardState.eventType = event.target.value;
     markCheckoutAttemptForReview();
     clearCheckoutFieldError(event.target);
+    if (event.target.matches('input[name="rental-return-method"]')) {
+      clearCheckoutFieldError(document.getElementById("rental-return-options"));
+    }
     syncCustomerCheckoutPaymentState();
   }
 
@@ -2664,6 +3225,47 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("change", async (event) => {
+  if (event.target.matches("[data-package-customization-reference]")) {
+    const section = event.target.closest("[data-package-customization]");
+    const key = section?.dataset.packageCustomization || "";
+    const file = event.target.files?.[0] || null;
+    const error = hostReferenceFileError(file);
+    if (error) {
+      event.target.value = "";
+      showToast("error", error);
+      return;
+    }
+    if (file) customizationReferenceFiles.set(key, file);
+    const previous = getPackageCustomizationDrafts()[key] || {};
+    savePackageCustomizationDraft(key, {
+      message: section?.querySelector("[data-package-customization-message]")?.value || previous.message || "",
+      reference_name: file?.name || previous.reference_name || ""
+    });
+    const label = section?.querySelector("[data-package-customization-file-name]");
+    if (label) label.textContent = file?.name || "";
+    markCheckoutAttemptForReview();
+    renderCheckoutFinalReview();
+    return;
+  }
+
+  if (event.target.id === "custom-item-image") {
+    const file = event.target.files?.[0] || null;
+    const error = hostReferenceFileError(file);
+    if (error) {
+      event.target.value = "";
+      showToast("error", error);
+      return;
+    }
+    productDetailState.customizationReferenceCleared = false;
+    const reference = document.querySelector("[data-customization-reference]");
+    if (reference && file) {
+      reference.hidden = false;
+      const name = reference.querySelector("span:not(.material-symbols-rounded)");
+      if (name) name.textContent = file.name;
+    }
+    return;
+  }
+
   const productQtyInput = event.target.closest(".js-product-detail-qty-input");
 
   if (productQtyInput) {
@@ -2683,13 +3285,13 @@ document.addEventListener("change", async (event) => {
   }
 });
 
-// -- NUMERIC INPUT GUARD ---------------------------------------
+
 document.addEventListener('keypress',function(e){
   if(['mb-amt','mi-qty','mi-price','mpkg-price','rs-amt'].includes(e.target.id)&&!/[\d.]/.test(e.key))e.preventDefault();
   if(['mc-phone','cs-phone'].includes(e.target.id)&&!/[\d+\-\s]/.test(e.key))e.preventDefault();
 });
 
-// -- AUTH: SIGN UP ---------------------------------------------
+
 function getCustomAlertType(title = "") {
   const value = String(title || "").toLowerCase();
 
@@ -2715,7 +3317,8 @@ function showCustomAlert(message, title = "Notice", allowHtml = false, extraClas
   alertEl.classList.remove(
     "customer-receipt-alert",
     "sales-receipt-alert",
-    "customer-booking-detail-alert"
+    "customer-booking-detail-alert",
+    "customer-cancel-alert"
   );
 
   if (actionsEl) {
@@ -2738,7 +3341,11 @@ function showCustomAlert(message, title = "Notice", allowHtml = false, extraClas
     msgEl.textContent = message;
   }
 
-  const isCancelBookingPrompt = allowHtml && title === "Cancel Booking";
+  const isCancelBookingPrompt = allowHtml && (
+    title === "Request Booking Cancellation"
+    || title === "Cancel Booking"
+    || extraClass === "customer-cancel-alert"
+  );
 
   if (actionsEl && isCancelBookingPrompt) {
     actionsEl.classList.add("is-hidden");
@@ -2754,8 +3361,12 @@ function showCustomAlert(message, title = "Notice", allowHtml = false, extraClas
     alertEl.classList.add(extraClass);
   }
 
+  const cancelReasonField = isCancelBookingPrompt ? msgEl.querySelector("#cancel-booking-reason") : null;
   const documentScroll = msgEl.querySelector(".customer-document-modal__scroll");
-  activateCustomerDialog(alertEl, documentScroll || okBtn || document.getElementById("custom-alert-close-btn"));
+  activateCustomerDialog(
+    alertEl,
+    cancelReasonField || documentScroll || okBtn || document.getElementById("custom-alert-close-btn")
+  );
   syncTransactionalChatbotVisibility();
 }
 
@@ -2766,7 +3377,7 @@ function closeCustomAlert() {
   if (!alertEl) return;
 
   deactivateCustomerDialog(alertEl);
-  alertEl.classList.remove("customer-receipt-alert", "sales-receipt-alert", "customer-booking-detail-alert");
+  alertEl.classList.remove("customer-receipt-alert", "sales-receipt-alert", "customer-booking-detail-alert", "customer-cancel-alert");
 
   if (actionsEl) {
     actionsEl.classList.remove("is-hidden");
@@ -2786,6 +3397,7 @@ document.addEventListener("keydown", event => {
   const confirmEl = document.getElementById("confirm-modal");
   const cartEl = document.getElementById("cart-sidebar");
   const packageDetailModal = document.getElementById("customer-package-detail-modal");
+  const customerMediaLightbox = document.getElementById("customer-media-lightbox");
   const stackedModal = [...customerDialogStack].reverse().find(dialog => dialog?.classList.contains("open"));
   const modal = stackedModal || (imageViewer?.classList.contains("open") ? imageViewer
     : productDetailModal?.classList.contains("open") ? productDetailModal
@@ -2819,6 +3431,8 @@ document.addEventListener("keydown", event => {
   }
   if (modal === imageViewer && event.key === "ArrowLeft") { event.preventDefault(); moveServiceImageViewer(-1); return; }
   if (modal === imageViewer && event.key === "ArrowRight") { event.preventDefault(); moveServiceImageViewer(1); return; }
+  if (modal === customerMediaLightbox && event.key === "ArrowLeft") { event.preventDefault(); stepCustomerMediaPhoto(-1); return; }
+  if (modal === customerMediaLightbox && event.key === "ArrowRight") { event.preventDefault(); stepCustomerMediaPhoto(1); return; }
   if (modal === productDetailModal && productDetailState.serviceStage === "overview" && event.key === "ArrowLeft") { event.preventDefault(); moveProductDetailGallery(-1); return; }
   if (modal === productDetailModal && productDetailState.serviceStage === "overview" && event.key === "ArrowRight") { event.preventDefault(); moveProductDetailGallery(1); return; }
   if (event.key === "Escape") {
@@ -2826,6 +3440,7 @@ document.addEventListener("keydown", event => {
     if (modal === imageViewer) closeServiceImageViewer();
     else if (modal === productDetailModal) closeProductDetailModal();
     else if (modal === packageDetailModal) closeCustomerPackageDetail();
+    else if (modal === customerMediaLightbox) closeCustomerMediaLightbox();
     else if (modal === confirmEl) closeConfirm();
     else if (modal === cartEl) closeCartPanel();
     else closeCustomAlert();
@@ -2849,8 +3464,21 @@ let customMessageState = {
 let customerCustomRequestTargetId = 0;
 let customRequestMessageSendPromise = null;
 let customerCustomRequestPreviewUrl = "";
+let customerCustomRequestLastFetchSucceeded = false;
 
 const CUSTOMER_CUSTOM_REQUEST_IMAGE_ACCEPT = "image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif";
+
+function resetCustomerCustomRequestState() {
+  cleanupCustomerCustomRequestAttachment();
+  customMessageState = {
+    customer: [],
+    activeRequest: null,
+    activeRole: "customer"
+  };
+  customerCustomRequestTargetId = 0;
+  customerCustomRequestLastFetchSucceeded = false;
+  updateCustomerMessageBadge([]);
+}
 
 function getRequestStatusClass(status = "") {
   const s = String(status || "pending").toLowerCase();
@@ -2979,6 +3607,7 @@ function customerCustomRequestDetailItems(request = {}) {
     ["Event Type", request.event_type],
     ["Event Date", request.event_date ? formatCustomerDate(request.event_date, { month: "long", day: "numeric", year: "numeric" }) : ""],
     ["Status", String(request.status || "pending").toLowerCase() === "reviewed" ? "In Review" : request.status || "Pending"],
+    ["Staff Reply", request.staff_reply],
     ["Created", request.created_at ? `${PartyShopBusinessTime.formatDate(request.created_at)} ${formatCustomRequestShortTime(request.created_at)}` : ""]
   ].filter(([, value]) => String(value || "").trim());
 }
@@ -2997,7 +3626,49 @@ function renderCustomerCustomRequestWorkspace(request = {}) {
     <section class="customer-custom-request-section customer-custom-request-conversation">
       <div class="custom-message-body" id="custom-message-body"><div class="custom-message-note">Loading conversation...</div></div>
       <div id="customer-custom-request-attachment-preview" class="customer-custom-request-attachment-preview" hidden></div>
-      <div class="custom-message-actions customer-custom-request-composer"><label class="chat-image-btn" title="Attach image"><span class="material-symbols-rounded">image</span><span class="sr-only">Attach image</span><input type="file" id="custom-chat-image" accept="${CUSTOMER_CUSTOM_REQUEST_IMAGE_ACCEPT}" data-csp-change="previewCustomerCustomRequestAttachment" data-csp-arg-0="" data-csp-arg-0-kind="element" hidden></label><textarea id="custom-chat-input" class="form-input" rows="1" maxlength="2000" placeholder="Message PartyShop..." aria-label="Message PartyShop"></textarea><button type="button" class="custom-send-btn" id="customer-custom-request-send" data-csp-click="sendCustomChatMessage" aria-label="Send message"><span class="material-symbols-rounded">send</span></button></div>
+      <div class="custom-message-actions customer-custom-request-composer">
+        <label class="chat-image-btn" title="Attach image">
+          <span class="material-symbols-rounded">image</span>
+          <span class="sr-only">Attach image</span>
+
+          <input
+            type="file"
+            id="custom-chat-image"
+            accept="${CUSTOMER_CUSTOM_REQUEST_IMAGE_ACCEPT}"
+            data-csp-change="previewCustomerCustomRequestAttachment"
+            data-csp-arg-0=""
+            data-csp-arg-0-kind="element"
+            hidden
+          >
+        </label>
+
+        <textarea
+          id="custom-chat-input"
+          class="form-input"
+          rows="1"
+          maxlength="2000"
+          placeholder="Message PartyShop..."
+          aria-label="Message PartyShop"
+        ></textarea>
+
+        <button
+          type="button"
+          class="custom-send-btn"
+          id="customer-custom-request-send"
+          data-csp-click="sendCustomChatMessage"
+          aria-label="Send message"
+        >
+          <span class="material-symbols-rounded">send</span>
+        </button>
+
+        <div
+          id="customer-custom-request-message-error"
+          class="custom-request-message-error"
+          role="alert"
+          aria-live="assertive"
+          hidden
+        ></div>
+      </div>
     </section>
     <aside class="customer-custom-request-info" id="customer-custom-request-info" aria-hidden="true" aria-label="Request information"><div class="customer-custom-request-info__head"><div><span>Request Information</span><h3>${escHtml(customerCustomRequestCode(request))}</h3></div><button type="button" data-csp-click="closeCustomerCustomRequestInfo" aria-label="Close request information"><span class="material-symbols-rounded">close</span></button></div><div class="customer-custom-request-info__body">${details.map(([label, value]) => `<div><small>${escHtml(label)}</small><strong>${escHtml(value)}</strong></div>`).join("")}${referenceImage ? `<section><small>Reference Image</small><button type="button" class="customer-custom-request-info-image" data-csp-click="openReferenceImageViewer" data-csp-arg-0="${escHtml(referenceImage)}" data-csp-arg-0-kind="string"><img src="${escHtml(referenceImage)}" alt="Request reference image" loading="lazy"></button></section>` : ""}</div></aside>`;
 }
@@ -3025,6 +3696,9 @@ async function loadCustomerRequestsPage() {
   await fetchCustomRequests();
   renderCustomerCustomRequestList();
   updateCustomerMessageBadge();
+  if (customerCustomRequestLastFetchSucceeded) {
+    globalThis.CustomerRealtimeInvalidation?.clear("requests");
+  }
   if (customerCustomRequestTargetId) {
     await openCustomRequestPanel(customerCustomRequestTargetId);
   }
@@ -3032,6 +3706,7 @@ async function loadCustomerRequestsPage() {
 
 async function fetchCustomRequests() {
   try {
+    customerCustomRequestLastFetchSucceeded = false;
     if (!getLoggedInCustomer()) return [];
 
     const res = await fetch("/api/custom-item-requests/mine", {
@@ -3042,16 +3717,18 @@ async function fetchCustomRequests() {
     if (!res.ok) {
       if (handleCustomerUnauthorizedResponse(res)) return [];
       console.error("Custom request fetch failed:", data);
-      return [];
+      return customMessageState.customer || [];
     }
 
     customMessageState.customer =
       Array.isArray(data) ? data : [];
+    customerCustomRequestLastFetchSucceeded = true;
 
     return customMessageState.customer;
   } catch (error) {
+    customerCustomRequestLastFetchSucceeded = false;
     console.error("Custom request fetch error:", error);
-    return [];
+    return customMessageState.customer || [];
   }
 }
 
@@ -3290,13 +3967,20 @@ function minimizeCustomRequestPanel() {
 
 
 
-async function loadCustomChatMessages() {
+async function loadCustomChatMessages({ preserveScroll = false } = {}) {
   const req = customMessageState.activeRequest;
   const role = customMessageState.activeRole;
   if (!req) return;
 
   const body = document.getElementById("custom-message-body");
   if (!body) return;
+  const scrollState = preserveScroll
+    ? {
+        nearBottom:
+          body.scrollHeight - body.clientHeight - body.scrollTop <= 96,
+        scrollTop: body.scrollTop
+      }
+    : null;
 
   try {
     const res = await fetch(`/api/custom-item-requests/${encodeURIComponent(req.id)}/messages`);
@@ -3365,7 +4049,7 @@ async function loadCustomChatMessages() {
       `;
     }).join("");
 
-    scrollCustomerCustomRequestHistoryToBottom(body);
+    restoreCustomerCustomRequestHistoryScroll(body, scrollState);
   } catch (error) {
     console.error("Load custom messages error:", error);
     body.innerHTML = `<div class="custom-message-note">Unable to connect to server.</div>`;
@@ -3383,27 +4067,162 @@ function scrollCustomerCustomRequestHistoryToBottom(history) {
   });
 }
 
+function restoreCustomerCustomRequestHistoryScroll(history, state = null) {
+  if (!state || state.nearBottom) {
+    scrollCustomerCustomRequestHistoryToBottom(history);
+    return;
+  }
+
+  const restore = () => {
+    history.scrollTop = state.scrollTop;
+  };
+  requestAnimationFrame(restore);
+  history.querySelectorAll("img").forEach((image) => {
+    if (!image.complete) image.addEventListener("load", restore, { once: true });
+  });
+}
+
+function syncCustomerCustomRequestStatus(request = {}) {
+  const status = String(request.status || "pending");
+  const statusElement = document.querySelector(
+    "#customer-custom-request-workspace .customer-custom-request-workspace__header .request-status"
+  );
+  if (!statusElement) return;
+  statusElement.className =
+    `request-status request-status-${getRequestStatusClass(status)}`;
+  statusElement.textContent =
+    status.toLowerCase() === "reviewed" ? "In Review" : status;
+
+  const identity = document.querySelector(
+    "#customer-custom-request-workspace .customer-custom-request-identity p"
+  );
+  if (identity) {
+    const item = request.item_name || request.request_type || request.event_type || "Custom Request";
+    identity.textContent = `${item} · Custom Request ${customerCustomRequestCode(request)}`;
+  }
+
+  const infoBody = document.querySelector(
+    "#customer-custom-request-workspace .customer-custom-request-info__body"
+  );
+  if (infoBody) {
+    const details = customerCustomRequestDetailItems(request);
+    const referenceImage = safeCustomerUploadUrl(request.reference_image);
+    infoBody.innerHTML = `${details.map(([label, value]) =>
+      `<div><small>${escHtml(label)}</small><strong>${escHtml(value)}</strong></div>`
+    ).join("")}${referenceImage ? `<section><small>Reference Image</small><button type="button" class="customer-custom-request-info-image" data-csp-click="openReferenceImageViewer" data-csp-arg-0="${escHtml(referenceImage)}" data-csp-arg-0-kind="string"><img src="${escHtml(referenceImage)}" alt="Request reference image" loading="lazy"></button></section>` : ""}`;
+  }
+}
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  const pendingCustomRequestIds = new Set();
+  let customRequestResyncRequested = false;
+
+  const scheduleCustomerCustomRequestRealtimeRefresh =
+    globalThis.PartyShopRealtime?.createDebouncedTask(
+      async () => {
+        if (!getLoggedInCustomer() || customerUnauthorizedHandled) return;
+
+        const activeId = Number(customerCustomRequestTargetId || 0);
+        const refreshActive = Boolean(
+          activeId &&
+          (customRequestResyncRequested || pendingCustomRequestIds.has(activeId))
+        );
+        pendingCustomRequestIds.clear();
+        customRequestResyncRequested = false;
+
+        const requests = await fetchCustomRequests();
+        const requestsPageActive =
+          globalThis.CustomerRealtimeInvalidation?.isPageActive("requests");
+        if (requestsPageActive) {
+          renderCustomerCustomRequestList();
+          if (customerCustomRequestLastFetchSucceeded) {
+            globalThis.CustomerRealtimeInvalidation?.clear("requests");
+          }
+        }
+        updateCustomerMessageBadge(requests);
+
+        if (!requestsPageActive || !refreshActive) return;
+        const request = requests.find(item => Number(item.id) === activeId);
+        if (!request || Number(customerCustomRequestTargetId || 0) !== activeId) return;
+
+        customMessageState.activeRequest = request;
+        syncCustomerCustomRequestStatus(request);
+        await loadCustomChatMessages({ preserveScroll: true });
+      },
+      220
+    ) || (() => {});
+
+  document.addEventListener("partyshop:realtime", event => {
+    const type = String(event.detail?.type || "");
+    if (!type.startsWith("custom_request.")) return;
+    const requestId = Number(event.detail?.payload?.requestId || 0);
+    if (requestId) pendingCustomRequestIds.add(requestId);
+    globalThis.CustomerRealtimeInvalidation?.mark("requests");
+    scheduleCustomerCustomRequestRealtimeRefresh();
+  });
+
+  document.addEventListener("partyshop:realtime-resync", () => {
+    customRequestResyncRequested = true;
+    globalThis.CustomerRealtimeInvalidation?.mark("requests");
+    scheduleCustomerCustomRequestRealtimeRefresh();
+  });
+}
+
+function setCustomerCustomRequestMessageError(message = "") {
+  const errorBox = document.getElementById(
+    "customer-custom-request-message-error"
+  );
+
+  if (!errorBox) return;
+
+  const text = String(message || "").trim();
+
+  errorBox.textContent = text;
+  errorBox.hidden = !text;
+}
+
+
+
 async function sendCustomChatMessage() {
   if (customRequestMessageSendPromise) return customRequestMessageSendPromise;
+
   const req = customMessageState.activeRequest;
 
   if (!req) return;
 
-  const input = document.getElementById("custom-chat-input");
-  const imageInput = document.getElementById("custom-chat-image");
+  const input =
+    document.getElementById("custom-chat-input");
 
-  const message = input?.value.trim() || "";
-  const imageFile = imageInput?.files?.[0] || null;
+  const imageInput =
+    document.getElementById("custom-chat-image");
+
+  const message =
+    input?.value.trim() || "";
+
+  const imageFile =
+    imageInput?.files?.[0] || null;
 
   if (!message && !imageFile) {
-    showToast("error", "Please type a message or attach an image.");
+    setCustomerCustomRequestMessageError(
+      "Please type a message or attach an image."
+    );
+
+    input?.focus();
     return;
   }
 
   if (!getLoggedInCustomer()) {
-    showToast("error", "Please log in first.");
+    setCustomerCustomRequestMessageError(
+      "Please log in before sending a message."
+    );
+
     return;
   }
+
+  setCustomerCustomRequestMessageError("");
 
   const formData = new FormData();
 
@@ -3413,54 +4232,95 @@ async function sendCustomChatMessage() {
     formData.append("image", imageFile);
   }
 
-  const sendButton = document.getElementById("customer-custom-request-send");
-  if (sendButton) sendButton.disabled = true;
+  const sendButton =
+    document.getElementById(
+      "customer-custom-request-send"
+    );
 
-  customRequestMessageSendPromise = (async () => {
-    try {
-      const res = await fetch(
-        `/api/custom-item-requests/${encodeURIComponent(req.id)}/messages`,
-        {
-          method: "POST",
-          body: formData
-        }
-      );
+  if (sendButton) {
+    sendButton.disabled = true;
+  }
 
-      const data = await res.json();
+  customRequestMessageSendPromise =
+    (async () => {
+      let sent = false;
 
-      if (!res.ok) {
-        if (handleCustomerUnauthorizedResponse(res)) {
+      try {
+        const res = await fetch(
+          `/api/custom-item-requests/${encodeURIComponent(req.id)}/messages`,
+          {
+            method: "POST",
+            body: formData
+          }
+        );
+
+        const data =
+          await res.json().catch(() => ({}));
+
+        if (!res.ok) {
+          if (
+            handleCustomerUnauthorizedResponse(res)
+          ) {
+            return;
+          }
+
+          setCustomerCustomRequestMessageError(
+            data.message ||
+            data.error ||
+            "Unable to send message. Please try again."
+          );
+
           return;
         }
 
-        showToast(
-          "error",
-          data.message ||
-            data.error ||
-            "Failed to send message."
+
+
+
+        sent = true;
+
+        if (input) {
+          input.value = "";
+        }
+
+        cleanupCustomerCustomRequestAttachment();
+
+        setCustomerCustomRequestMessageError("");
+
+
+        try {
+          await loadCustomChatMessages();
+          await fetchCustomRequests();
+
+          renderCustomerCustomRequestList();
+          updateCustomerMessageBadge();
+        } catch (refreshError) {
+          console.error(
+            "Refresh custom chat after send failed:",
+            refreshError
+          );
+        }
+      } catch (error) {
+        console.error(
+          "Send custom chat error:",
+          error
         );
-        return;
+
+        if (!sent) {
+          setCustomerCustomRequestMessageError(
+            "Unable to send message. Check your connection and try again."
+          );
+        }
+      } finally {
+        customRequestMessageSendPromise = null;
+
+        if (
+          sendButton &&
+          document.contains(sendButton)
+        ) {
+          sendButton.disabled = false;
+        }
       }
-
-      if (input) input.value = "";
-      cleanupCustomerCustomRequestAttachment();
-
-      await loadCustomChatMessages();
-      await fetchCustomRequests();
-      renderCustomerCustomRequestList();
-      updateCustomerMessageBadge();
-    } catch (error) {
-      console.error("Send custom chat error:", error);
-
-      showToast(
-        "error",
-        "Unable to connect to server."
-      );
-    } finally {
-      customRequestMessageSendPromise = null;
-      if (sendButton) sendButton.disabled = false;
-    }
-  })();
+    })();
 
   return customRequestMessageSendPromise;
 }
@@ -3476,15 +4336,26 @@ function makeLocalDateTime(dateValue = "", timeValue = "") {
 
   if (!date || !time) return null;
 
-  const result = new Date(`${date}T${time}:00`);
+  const result =
+  new Date(
+    `${date}T${time}:00+08:00`
+  );
   return Number.isNaN(result.getTime()) ? null : result;
 }
 
 function getNextAllowedHourDateTime() {
-  const now = new Date();
-  const next = new Date(now);
+  const next = new Date();
 
-  next.setHours(now.getHours() + 1, 0, 0, 0);
+  next.setUTCMinutes(
+    0,
+    0,
+    0
+  );
+
+  next.setUTCHours(
+    next.getUTCHours() + 1
+  );
+
   return next;
 }
 
@@ -3794,12 +4665,13 @@ function syncCustomerRequiredFields(root = document) {
   root.querySelectorAll("label:not(.is-required) [data-auto-required-marker], legend:not(.is-required) [data-auto-required-marker]").forEach(marker => marker.remove());
 }
 
-// -- INIT ------------------------------------------------------
+
 (function init(){
   DB.init();
   renderHomeProducts();
   initGuestScrollReveal();
   initGuestCategoryCarousel();
+  initGuestEventShowcase();
   if (!openRequestedAuthViewFromUrl()) {
     switchView("guest", "home");
   }

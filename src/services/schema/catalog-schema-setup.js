@@ -23,9 +23,32 @@ async function ensureServicesTable() {
   await verifyRequiredSchemaStructures({
     services: [
       "id", "service_name", "category", "price", "status", "min_pax",
-      "max_pax", "dishes_included", "customer_options_schema", "ai_builder_enabled"
+      "max_pax", "dishes_included", "customer_options_schema", "ai_builder_enabled",
+      "preparation_minutes", "setup_minutes"
     ]
   }, "Services");
+}
+async function verifySchedulingMetadataSchema() {
+  await verifyRequiredSchemaStructures({
+    service_teams: [
+      "id", "team_code", "team_name", "available_team_count",
+      "is_active", "created_at", "updated_at"
+    ],
+    service_team_assignments: [
+      "id", "service_id", "service_team_id", "is_active",
+      "created_at", "updated_at"
+    ],
+    booking_service_team_snapshots: [
+      "id", "booking_id", "service_team_id",
+      "team_code_snapshot", "team_name_snapshot", "captured_at"
+    ],
+    service_team_reservations: [
+      "id", "booking_id", "service_team_id", "checkout_attempt_id",
+      "checkout_group_id", "reservation_status", "hold_expires_at",
+      "created_at", "updated_at"
+    ],
+    shop_settings: ["id", "minimum_turnaround_minutes"]
+  }, "Scheduling metadata");
 }
 async function verifyCateringEnhancementSchema() {
   await verifyRequiredSchemaStructures({
@@ -73,6 +96,7 @@ async function verifyCateringEnhancementSchema() {
   return {
     ensurePackageEnhancements,
     ensureServicesTable,
+    verifySchedulingMetadataSchema,
     verifyCateringEnhancementSchema
   };
 }

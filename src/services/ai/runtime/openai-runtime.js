@@ -1,4 +1,7 @@
 const OpenAI = require("openai");
+const {
+  toFile
+} = require("openai");
 const crypto = require("crypto");
 
 const {
@@ -107,6 +110,10 @@ async function callOpenAI(
         2000
     };
 
+    if (Array.isArray(options.input)) {
+      requestBody.input = options.input;
+    }
+
     const instructions =
       String(options.instructions || "")
         .trim()
@@ -194,6 +201,133 @@ async function callOpenAI(
       timedOut
         ? "OpenAI request timeout"
         : "request OpenAI completion",
+      error
+    );
+
+    return null;
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
+}
+
+async function transcribeAudio({
+  buffer,
+  mimeType,
+  extension,
+  model,
+  actor,
+  feature =
+    "customer_chatbot_transcription"
+} = {}) {
+  if (!aiEnabled) {
+    return null;
+  }
+
+  if (!process.env.OPENAI_API_KEY) {
+    console.error(
+      "Missing OPENAI_API_KEY in .env"
+    );
+
+    return null;
+  }
+
+  if (!Buffer.isBuffer(buffer) || !buffer.length) {
+    return null;
+  }
+
+  const startedAt = Date.now();
+  const trustedModel = String(
+    model ||
+    "gpt-4o-mini-transcribe"
+  )
+    .trim()
+    .slice(0, 100);
+
+  const trustedExtension = String(
+    extension || "webm"
+  )
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(0, 8) || "webm";
+
+  const trustedActor =
+    normalizeAiRequestActor(actor);
+
+  const trustedFeature =
+    resolveAiFeatureKey(feature);
+
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(
+    () => controller.abort(),
+    60000
+  );
+
+  try {
+    const file = await toFile(
+      buffer,
+      `speech-${crypto.randomUUID()}.${trustedExtension}`,
+      {
+        type: String(
+          mimeType || "application/octet-stream"
+        )
+          .trim()
+          .slice(0, 100)
+      }
+    );
+
+    const response =
+      await openai.audio.transcriptions.create(
+        {
+          file,
+          model: trustedModel,
+          response_format: "json"
+        },
+        {
+          signal: controller.signal
+        }
+      );
+
+    await recordAiUsage({
+      ...trustedActor,
+      feature: trustedFeature,
+      model: trustedModel,
+      usage: response?.usage || {},
+      durationMs:
+        Date.now() - startedAt,
+      status: "success",
+      requestId:
+        response?._request_id ||
+        response?.request_id ||
+        null
+    });
+
+    return String(
+      response?.text || ""
+    ).trim() || null;
+  } catch (error) {
+    const timedOut =
+      controller.signal.aborted;
+
+    await recordAiUsage({
+      ...trustedActor,
+      feature: trustedFeature,
+      model: trustedModel,
+      usage: {},
+      durationMs:
+        Date.now() - startedAt,
+      status: "failed",
+      errorCode:
+        timedOut
+          ? "AI_TRANSCRIPTION_TIMEOUT"
+          : error?.code ||
+            error?.name ||
+            "AI_TRANSCRIPTION_FAILED"
+    });
+
+    logServerError(
+      timedOut
+        ? "OpenAI transcription timeout"
+        : "request OpenAI transcription",
       error
     );
 
@@ -496,6 +630,7 @@ function extractJsonObjectFromText(text = "") {
 
   return {
     callOpenAI,
+    transcribeAudio,
     createAiCacheKey,
     readAiResponseCache,
     writeAiResponseCache,

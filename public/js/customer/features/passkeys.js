@@ -93,11 +93,7 @@ async function signInWithPasskey() {
       return;
     }
 
-    /*
-     * Keep this directly inside the user's
-     * button-click flow so browsers can
-     * display their native authenticator UI.
-     */
+
     const authenticationResponse =
       await window
         .SimpleWebAuthnBrowser
@@ -190,9 +186,64 @@ const customerPasskeyDeleteSubmitting = new Set();
 
 let customerPasskeyReauthSubmitting = false;
 let customerPasskeyReauthContinuation = null;
+let customerPasskeyReauthRequiresExplicitContinue = false;
+
+function setCustomerPasskeyReauthStep(
+  identityConfirmed = false,
+  message = ""
+) {
+  const title = document.getElementById(
+    "customer-passkey-reauth-title"
+  );
+  const description = document.getElementById(
+    "customer-passkey-reauth-message"
+  );
+  const form = document.getElementById(
+    "customer-passkey-reauth-form"
+  );
+  const confirmed = document.getElementById(
+    "customer-passkey-reauth-confirmed"
+  );
+  const continueButton = document.getElementById(
+    "customer-passkey-reauth-continue"
+  );
+
+  if (title) {
+    title.textContent = identityConfirmed
+      ? "Identity Confirmed"
+      : "Confirm Your Identity";
+  }
+
+  if (description) {
+    description.textContent = identityConfirmed
+      ? "Your identity has been confirmed. Continue to add a Passkey to this device. Use Face ID, Touch ID, or your device passcode when prompted."
+      : (
+          message ||
+          "Enter your current password before making changes to your Passkeys."
+        );
+  }
+
+  if (form) {
+    form.hidden = identityConfirmed;
+  }
+
+  if (confirmed) {
+    confirmed.hidden = !identityConfirmed;
+  }
+
+  if (continueButton) {
+    continueButton.disabled = false;
+    continueButton.textContent =
+      "Continue to Add Passkey";
+  }
+}
 
 function openCustomerPasskeyReauth(
-  continuation
+  continuation,
+  {
+    requireExplicitContinue = false,
+    message = ""
+  } = {}
 ) {
   const modal =
     document.getElementById(
@@ -222,6 +273,13 @@ function openCustomerPasskeyReauth(
     typeof continuation === "function"
       ? continuation
       : null;
+  customerPasskeyReauthRequiresExplicitContinue =
+    Boolean(requireExplicitContinue);
+
+  setCustomerPasskeyReauthStep(
+    false,
+    message
+  );
 
   passwordInput.value = "";
 
@@ -268,6 +326,10 @@ function closeCustomerPasskeyReauth() {
 
   customerPasskeyReauthContinuation =
     null;
+  customerPasskeyReauthRequiresExplicitContinue =
+    false;
+
+  setCustomerPasskeyReauthStep(false);
 
   deactivateCustomerDialog(modal);
 }
@@ -379,10 +441,7 @@ async function submitCustomerPasskeyReauth() {
         .catch(() => ({}));
 
         if (!response.ok) {
-        /*
-        * An incorrect current password is not
-        * the same as an expired login session.
-        */
+
         if (
             response.status === 401 &&
             data.code ===
@@ -400,10 +459,7 @@ async function submitCustomerPasskeyReauth() {
             return;
         }
 
-        /*
-        * Any other 401 may mean the customer's
-        * authenticated session has expired.
-        */
+
         if (
             typeof handleCustomerUnauthorizedResponse ===
             "function" &&
@@ -425,15 +481,22 @@ async function submitCustomerPasskeyReauth() {
         return;
         }
 
+    if (passwordInput) {
+      passwordInput.value = "";
+    }
+
+    if (
+      customerPasskeyReauthRequiresExplicitContinue
+    ) {
+      setCustomerPasskeyReauthStep(true);
+      return;
+    }
+
     const continuation =
       customerPasskeyReauthContinuation;
 
     customerPasskeyReauthContinuation =
       null;
-
-    if (passwordInput) {
-      passwordInput.value = "";
-    }
 
     deactivateCustomerDialog(
       modal,
@@ -483,19 +546,12 @@ function formatCustomerPasskeyDate(value) {
     return "Never";
   }
 
-  const date = new Date(value);
+  const formatted =
+    globalThis.PartyShopBusinessTime
+      ?.formatDateTime?.(value);
 
-  if (Number.isNaN(date.getTime())) {
-    return "Unavailable";
-  }
-
-  return date.toLocaleString([], {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit"
-  });
+  return formatted ||
+    "Unavailable";
 }
 
 function getCustomerPasskeyDeviceLabel(passkey = {}) {
@@ -761,17 +817,36 @@ function getCustomerPasskeyDefaultLabel() {
   return "My Device";
 }
 
-async function addCustomerPasskey() {
+function customerPasskeyRegistrationErrorMessage(
+  error
+) {
+  const name = String(error?.name || "");
+
+  if (name === "NotAllowedError") {
+    return "Passkey setup was cancelled or could not start. Please try again.";
+  }
+
+  if (name === "InvalidStateError") {
+    return "A Passkey for this account may already exist on this device.";
+  }
+
+  if (name === "NotSupportedError") {
+    return "Passkeys are not supported by this browser or device.";
+  }
+
+  if (name === "SecurityError") {
+    return "Passkey setup could not verify this website. Please reopen the secure site and try again.";
+  }
+
+  return "Unable to add the Passkey right now.";
+}
+
+function addCustomerPasskey() {
   if (
     customerPasskeyRegistrationSubmitting
   ) {
     return;
   }
-
-  const button =
-    document.getElementById(
-      "customer-add-passkey"
-    );
 
   if (
     !window.isSecureContext ||
@@ -782,20 +857,56 @@ async function addCustomerPasskey() {
       .startRegistration !== "function"
   ) {
     showCustomAlert(
-      "Passkeys are not available in this browser or connection.",
+      "Passkeys are not supported by this browser or device.",
       "Passkeys"
     );
 
     return;
   }
 
+  openCustomerPasskeyReauth(
+    null,
+    {
+      requireExplicitContinue: true
+    }
+  );
+}
+
+async function continueCustomerPasskeyRegistration() {
+  if (
+    customerPasskeyRegistrationSubmitting
+  ) {
+    return;
+  }
+
+  if (
+    !window.isSecureContext ||
+    !window.PublicKeyCredential ||
+    !window.SimpleWebAuthnBrowser ||
+    typeof window
+      .SimpleWebAuthnBrowser
+      .startRegistration !== "function"
+  ) {
+    showCustomAlert(
+      "Passkeys are not supported by this browser or device.",
+      "Passkeys"
+    );
+
+    return;
+  }
+
+  const registrationButton =
+    document.getElementById(
+      "customer-passkey-reauth-continue"
+    );
+
   customerPasskeyRegistrationSubmitting =
     true;
 
-  if (button) {
-    button.disabled = true;
+  if (registrationButton) {
+    registrationButton.disabled = true;
 
-    button.innerHTML = `
+    registrationButton.innerHTML = `
       <span class="material-symbols-rounded">
         progress_activity
       </span>
@@ -835,7 +946,12 @@ async function addCustomerPasskey() {
             )
             ) {
             openCustomerPasskeyReauth(
-                () => addCustomerPasskey()
+                null,
+                {
+                  requireExplicitContinue: true,
+                  message:
+                    "Confirm your identity again before adding a Passkey."
+                }
             );
 
             return;
@@ -897,8 +1013,9 @@ async function addCustomerPasskey() {
 
     if (!verificationResponse.ok) {
       showCustomAlert(
-        data.message ||
-          "Passkey registration could not be verified.",
+        verificationResponse.status === 409
+          ? "A Passkey for this account may already exist on this device."
+          : "Passkey setup could not be verified. Please try again.",
         "Passkeys"
       );
 
@@ -910,28 +1027,23 @@ async function addCustomerPasskey() {
       "Passkey added successfully."
     );
 
+    closeCustomerPasskeyReauth();
+
     await loadCustomerPasskeys();
 
   } catch (error) {
     console.warn(
-      "Customer Passkey registration cancelled or failed:",
-      error
+      "Customer Passkey registration failed:",
+      {
+        name: String(error?.name || "Error"),
+        message: String(error?.message || "")
+      }
     );
 
-    if (
-      String(error?.name || "") ===
-      "NotAllowedError"
-    ) {
-      showToast(
-        "info",
-        "Passkey setup was cancelled."
-      );
-
-      return;
-    }
-
     showCustomAlert(
-      "Unable to add the Passkey right now.",
+      customerPasskeyRegistrationErrorMessage(
+        error
+      ),
       "Passkeys"
     );
 
@@ -939,15 +1051,11 @@ async function addCustomerPasskey() {
     customerPasskeyRegistrationSubmitting =
       false;
 
-    if (button) {
-      button.disabled = false;
+    if (registrationButton) {
+      registrationButton.disabled = false;
 
-      button.innerHTML = `
-        <span class="material-symbols-rounded">
-          add
-        </span>
-        Add Passkey
-      `;
+      registrationButton.textContent =
+        "Continue to Add Passkey";
     }
   }
 }
@@ -968,11 +1076,7 @@ async function removeCustomerPasskey(
     return;
   }
 
-  /*
-   * Removing a Passkey is a sensitive action.
-   * Always require current-password confirmation
-   * before sending the DELETE request.
-   */
+
   if (!identityConfirmed) {
     openCustomerPasskeyReauth(
       () =>
@@ -1079,3 +1183,21 @@ document.addEventListener(
     submitCustomerPasskeyReauth();
   }
 );
+
+document
+  .getElementById(
+    "customer-passkey-reauth-continue"
+  )
+  ?.addEventListener(
+    "click",
+    continueCustomerPasskeyRegistration
+  );
+
+document
+  .getElementById(
+    "customer-passkey-reauth-confirmed-cancel"
+  )
+  ?.addEventListener(
+    "click",
+    closeCustomerPasskeyReauth
+  );

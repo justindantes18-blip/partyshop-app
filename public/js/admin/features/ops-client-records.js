@@ -1,4 +1,4 @@
-// Shared operational customer records, drawer, and history presentation.
+
 
 async function loadCustomers() {
   const data = await fetchFirstAvailable([API.customers], []);

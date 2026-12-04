@@ -5,12 +5,11 @@ const {
 } = require("../../../database/query");
 
 const {
-  normalizeDateOnly
-} = require("../../../utils/shared/date-time");
-
-const {
-  safeJsonParse
-} = require("../../../utils/shared/json");
+  normalizeDateOnly,
+  BUSINESS_SQL_CURRENT_DATE
+} = require(
+  "../../../utils/shared/date-time"
+);
 
 const {
   saveCurrentSession,
@@ -22,7 +21,6 @@ const {
 } = require("../../../utils/shared/logger");
 
 const {
-  AI_FEATURE_KEYS,
   resolveAiRequestActor
 } = require("../../../services/ai/runtime/ai-request-attribution");
 
@@ -32,36 +30,74 @@ const {
   resolvePackageEventTypeLabel
 } = require("../../../services/packages/package-event-compatibility");
 
+const {
+  createBookingAvailabilitySnapshotLoader
+} = require("../../../services/booking/booking-availability");
+
+const {
+  CUSTOMER_CHAT_TOOLS,
+  CUSTOMER_CHAT_PRIVATE_TOOLS,
+  safePlannerContext,
+  createCustomerChatPlanner
+} = require("../../../services/ai/chatbot/customer-chatbot-planner");
+
+const {
+  createCustomerChatResponder
+} = require("../../../services/ai/chatbot/customer-chatbot-responder");
+
 function createCustomerChatbotRoutes({
   aiEnabled,
   aiChatLimiter,
   callOpenAI,
-  extractJsonObjectFromText
+  extractJsonObjectFromText,
+  query = dbQuery,
+  loadAvailability = null
 }) {
   const router = express.Router();
-
-  const CUSTOMER_CHAT_INTENTS = new Set([
-  "faq",
-  "payment_help",
-  "package_search",
-  "package_details",
-  "service_search",
-  "rental_search",
-  "shop_item_search",
-  "rental_availability",
-  "budget_estimator",
-  "custom_package_builder",
-  "my_bookings",
-  "my_orders",
-  "my_balance",
-  "my_receipts",
-  "status_help",
-  "compare_options",
-  "fallback"
-]);
+  const customerChatQuery = query;
+  const loadCustomerChatAvailability = loadAvailability ||
+    createBookingAvailabilitySnapshotLoader({
+      query: (_connection, sql, params) => customerChatQuery(sql, params),
+      lockRows: false
+    });
+  const planCustomerChat = createCustomerChatPlanner({
+    aiEnabled,
+    callOpenAI,
+    extractJsonObjectFromText,
+    logger: error => logServerError("Customer chatbot planner processing", error)
+  });
+  const respondToCustomerChat = createCustomerChatResponder({
+    aiEnabled,
+    callOpenAI,
+    extractJsonObjectFromText,
+    logger: error => logServerError("Customer chatbot response processing", error)
+  });
 
 const CUSTOMER_CHAT_MAX_CARDS = 6;
 const CUSTOMER_CHAT_MAX_ACTIONS = 6;
+const CUSTOMER_CHAT_MAX_MESSAGES = 12;
+const CUSTOMER_CHAT_RESPONSE_KINDS = new Set(["respond", ...CUSTOMER_CHAT_TOOLS]);
+const CUSTOMER_CHAT_REFERENCE_TYPES = Object.freeze([
+  "package",
+  "service",
+  "rental",
+  "shop_item"
+]);
+const CUSTOMER_CHAT_PUBLIC_REFERENCE_TYPES = new Set([
+  "package",
+  "service",
+  "rental",
+  "shop_item"
+]);
+const CUSTOMER_CHAT_SECRET_PATTERN = /\b(?:password|password\s*hash|database\s*(?:password|credential)|api\s*key|paymongo\s*(?:secret|key|credential)|environment\s*variable|\.env|session\s*(?:secret|cookie|id)|access\s*token|reset\s*token|raw\s*gateway)\b/i;
+const CUSTOMER_CHAT_INTERNAL_PATTERN = /\b(?:run\s+sql|select\s+\*|database\s+(?:table|schema)|business\s+revenue|operational\s+priorit|ai\s+business\s+insights|all\s+customers|staff\s+records?|admin\s+(?:data|analytics)|another\s+customer(?:'s)?\s+(?:booking|order|record))\b/i;
+const CUSTOMER_CHAT_WRITE_PATTERN = /\b(?:cancel|confirm|complete|refund|delete|change|update|release|return|alter)\b[\s\S]{0,80}\b(?:booking|order|payment|rental|stock|price)\b/i;
+const CUSTOMER_CHAT_POLICY_QUESTION_PATTERN = /\b(?:how\s+(?:do|can|should)\s+i|what\s+(?:is|are)|where\s+(?:do|can)\s+i|when\s+(?:can|should)\s+i|explain|policy|procedure|process|eligib(?:le|ility))\b/i;
+
+function isCustomerChatWriteRequest(message) {
+  return CUSTOMER_CHAT_WRITE_PATTERN.test(message) &&
+    !CUSTOMER_CHAT_POLICY_QUESTION_PATTERN.test(message);
+}
 
 function cleanCustomerChatText(
   value = "",
@@ -89,9 +125,9 @@ function normalizeCustomerChatIntent(value = "") {
     .trim()
     .toLowerCase();
 
-  return CUSTOMER_CHAT_INTENTS.has(intent)
+  return CUSTOMER_CHAT_RESPONSE_KINDS.has(intent)
     ? intent
-    : "fallback";
+    : "respond";
 }
 
 function customerChatMoney(value) {
@@ -114,11 +150,18 @@ function getCustomerChatMemory(req) {
   ) {
     return {
       last_intent: "",
+      topic: "",
+      current_reference: null,
       selected_record_type: "",
       selected_record_id: null,
       selected_record_name: "",
       event_date: "",
-      quantity: 1
+      quantity: 1,
+      recent_results: [],
+      recent_messages: [],
+      private_record_type: "",
+      private_record_id: null,
+      private_record_code: ""
     };
   }
 
@@ -126,6 +169,10 @@ function getCustomerChatMemory(req) {
     last_intent: normalizeCustomerChatIntent(
       stored.last_intent
     ),
+
+    topic: cleanCustomerChatText(stored.topic, 80),
+
+    current_reference: cleanCustomerChatText(stored.current_reference, 80) || null,
 
     selected_record_type: cleanCustomerChatText(
       stored.selected_record_type,
@@ -150,7 +197,32 @@ function getCustomerChatMemory(req) {
         1,
         Number(stored.quantity || 1)
       )
-    )
+    ),
+
+    recent_results: (Array.isArray(stored.recent_results) ? stored.recent_results : [])
+      .slice(0, CUSTOMER_CHAT_MAX_CARDS)
+      .map(result => ({
+        type: cleanCustomerChatText(result?.type, 20),
+        id: Number(result?.id || 0) || null,
+        ref: `${cleanCustomerChatText(result?.type, 20)}:${Number(result?.id || 0)}`,
+        name: cleanCustomerChatText(result?.name, 180),
+        price: Number.isFinite(Number(result?.price)) ? Number(result.price) : null
+      }))
+      .filter(result => result.id && CUSTOMER_CHAT_REFERENCE_TYPES.includes(result.type)),
+
+    recent_messages: (Array.isArray(stored.recent_messages) ? stored.recent_messages : [])
+      .slice(-CUSTOMER_CHAT_MAX_MESSAGES)
+      .map(message => ({
+        role: message?.role === "assistant" ? "assistant" : "user",
+        content: cleanCustomerChatText(message?.content, 500)
+      }))
+      .filter(message => message.content),
+
+    private_record_type: ["booking", "order"].includes(stored.private_record_type)
+      ? stored.private_record_type
+      : "",
+    private_record_id: Number(stored.private_record_id || 0) || null,
+    private_record_code: cleanCustomerChatText(stored.private_record_code, 100).toUpperCase()
   };
 }
 
@@ -168,6 +240,13 @@ async function saveCustomerChatMemory(
       updates.last_intent ??
         current.last_intent
     ),
+
+    topic: cleanCustomerChatText(updates.topic ?? current.topic, 80),
+
+    current_reference: cleanCustomerChatText(
+      updates.current_reference ?? current.current_reference,
+      80
+    ) || null,
 
     selected_record_type: cleanCustomerChatText(
       updates.selected_record_type ??
@@ -204,491 +283,40 @@ async function saveCustomerChatMemory(
             1
         )
       )
-    )
+    ),
+
+    recent_results: (Array.isArray(updates.recent_results) ? updates.recent_results : current.recent_results)
+      .slice(0, CUSTOMER_CHAT_MAX_CARDS)
+      .map(result => ({
+        type: cleanCustomerChatText(result?.type, 20),
+        id: Number(result?.id || 0) || null,
+        ref: `${cleanCustomerChatText(result?.type, 20)}:${Number(result?.id || 0)}`,
+        name: cleanCustomerChatText(result?.name, 180),
+        price: Number.isFinite(Number(result?.price)) ? Number(result.price) : null
+      }))
+      .filter(result => result.id && CUSTOMER_CHAT_REFERENCE_TYPES.includes(result.type)),
+
+    recent_messages: (Array.isArray(updates.recent_messages) ? updates.recent_messages : current.recent_messages)
+      .slice(-CUSTOMER_CHAT_MAX_MESSAGES)
+      .map(message => ({
+        role: message?.role === "assistant" ? "assistant" : "user",
+        content: cleanCustomerChatText(message?.content, 500)
+      }))
+      .filter(message => message.content),
+
+    private_record_type: ["booking", "order"].includes(updates.private_record_type ?? current.private_record_type)
+      ? updates.private_record_type ?? current.private_record_type
+      : "",
+    private_record_id: Number(updates.private_record_id ?? current.private_record_id ?? 0) || null,
+    private_record_code: cleanCustomerChatText(
+      updates.private_record_code ?? current.private_record_code,
+      100
+    ).toUpperCase()
   };
 
   await saveCurrentSession(req);
 
   return req.session.customerChat;
-}
-
-function extractCustomerChatDate(message = "") {
-  const match = String(message || "").match(
-    /\b\d{4}-\d{2}-\d{2}\b/
-  );
-
-  return normalizeDateOnly(match?.[0]) || "";
-}
-
-function extractCustomerChatQuantity(
-  message = ""
-) {
-  const text = String(message || "");
-
-  const match =
-    text.match(
-      /\b(\d{1,5})\s*(?:pcs?|pieces?|chairs?|tables?|units?|items?)\b/i
-    ) ||
-    text.match(
-      /\b(?:qty|quantity)\s*(?:of|:)?\s*(\d{1,5})\b/i
-    );
-
-  return match
-    ? Math.min(
-        10000,
-        Math.max(
-          1,
-          Number(match[1]) || 1
-        )
-      )
-    : 1;
-}
-
-function extractCustomerChatRecordCode(
-  message = ""
-) {
-  const match = String(message || "").match(
-    /\b(?:BK|SO|RCPT)-[A-Z0-9-]+\b/i
-  );
-
-  return cleanCustomerChatText(
-    match?.[0] || "",
-    100
-  ).toUpperCase();
-}
-
-function cleanCustomerChatSearchTerm(
-  message = ""
-) {
-  return String(message || "")
-    .toLowerCase()
-
-    .replace(
-      /\b(?:show|find|search|browse|give|tell|check|please|available|availability|do you have|what is|what are|what's|about|for me|are|is|on|the|package|packages|service|services|rental|rentals|shop item|shop items|product|products)\b/g,
-      " "
-    )
-
-    .replace(
-      /\b\d{4}-\d{2}-\d{2}\b/g,
-      " "
-    )
-
-    .replace(
-      /\b\d{1,5}\s*(?=(?:pcs?|pieces?|chairs?|tables?|units?|items?)\b)/g,
-      ""
-    )
-
-    .replace(
-      /\b\d{1,5}\s*(?:pax|guests?)\b/g,
-      " "
-    )
-
-    .replace(
-      /[^\p{L}\p{N}\s&/-]/gu,
-      " "
-    )
-
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 180);
-}
-
-function classifyCustomerChatByRules(
-  message = ""
-) {
-  const text = String(message || "")
-    .toLowerCase();
-
-  let intent = "fallback";
-
-  if (
-    /\bmy\s+(?:next\s+|latest\s+)?bookings?\b/.test(
-      text
-    )
-  ) {
-    intent = "my_bookings";
-  } else if (
-    /\bmy\s+(?:latest\s+)?orders?\b/.test(
-      text
-    )
-  ) {
-    intent = "my_orders";
-  } else if (
-    text.includes("my balance") ||
-    text.includes("remaining balance") ||
-    text.includes(
-      "how much do i still owe"
-    )
-  ) {
-    intent = "my_balance";
-  } else if (
-    text.includes("my receipt") ||
-    text.includes("find my receipt") ||
-    text.includes("latest receipt")
-  ) {
-    intent = "my_receipts";
-  } else if (
-    text.includes("budget estimator") ||
-    text.includes("what budget should") ||
-    text.includes("how much budget") ||
-    text.includes(
-      "budget should i prepare"
-    )
-  ) {
-    intent = "budget_estimator";
-  } else if (
-    text.includes(
-      "custom package builder"
-    ) ||
-    text.includes(
-      "build a custom package"
-    ) ||
-    text.includes(
-      "build using my budget"
-    ) ||
-    text.includes("make a package using")
-  ) {
-    intent = "custom_package_builder";
-  } else if (
-    text.includes("payment") ||
-    text.includes("downpayment") ||
-    text.includes("paymongo") ||
-    text.includes("50%") ||
-    text.includes("full payment")
-  ) {
-    intent = "payment_help";
-  } else if (
-    text.includes("what is included") ||
-    text.includes("what's included") ||
-    text.includes("package inclusions") ||
-    text.includes("included in")
-  ) {
-    intent = "package_details";
-  } else if (
-    text.includes("compare") ||
-    text.includes("difference between")
-  ) {
-    intent = "compare_options";
-  } else if (
-    text.includes("available on") ||
-    text.includes("available for") ||
-    text.includes("rental availability")
-  ) {
-    intent = "rental_availability";
-  } else if (
-    text.includes("rent") ||
-    text.includes("chair") ||
-    text.includes("table") ||
-    text.includes("tent") ||
-    text.includes("backdrop") ||
-    text.includes("sound equipment") ||
-    text.includes(
-      "lighting equipment"
-    )
-  ) {
-    intent = "rental_search";
-  } else if (
-    text.includes("souvenir") ||
-    text.includes("balloon") ||
-    text.includes("invitation") ||
-    text.includes("party favor") ||
-    text.includes("tableware") ||
-    text.includes("shop item")
-  ) {
-    intent = "shop_item_search";
-  } else if (
-    text.includes("catering") ||
-    text.includes("photography") ||
-    text.includes("video") ||
-    text.includes("emcee") ||
-    text.includes("host") ||
-    text.includes("clown") ||
-    text.includes("magician") ||
-    text.includes("sound operator") ||
-    text.includes("light operator")
-  ) {
-    intent = "service_search";
-  } else if (
-    text.includes("package")
-  ) {
-    intent = "package_search";
-  } else if (
-    text.includes("status means") ||
-    text.includes(
-      "what does confirmed mean"
-    ) ||
-    text.includes(
-      "what does pending mean"
-    ) ||
-    text.includes(
-      "what does completed mean"
-    )
-  ) {
-    intent = "status_help";
-  } else if (
-    text.includes("how to book") ||
-    text.includes("where are you") ||
-    text.includes("location") ||
-    text.includes("contact") ||
-    text.includes("how does checkout") ||
-    text.includes("customize")
-  ) {
-    intent = "faq";
-  }
-
-  return {
-    intent,
-
-    query:
-      cleanCustomerChatSearchTerm(
-        message
-      ),
-
-    package_name: "",
-
-    event_date:
-      extractCustomerChatDate(message),
-
-    quantity:
-      extractCustomerChatQuantity(
-        message
-      ),
-
-    record_code:
-      extractCustomerChatRecordCode(
-        message
-      ),
-
-    compare_names: []
-  };
-}
-
-function validateCustomerChatClassification(
-  value,
-  fallback
-) {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value)
-  ) {
-    return null;
-  }
-
-  return {
-    intent: normalizeCustomerChatIntent(
-      value.intent
-    ),
-
-    query: cleanCustomerChatText(
-      value.query || fallback.query,
-      180
-    ),
-
-    package_name: cleanCustomerChatText(
-      value.package_name,
-      180
-    ),
-
-    event_date:
-      normalizeDateOnly(value.event_date) ||
-      fallback.event_date ||
-      "",
-
-    quantity: Math.min(
-      10000,
-      Math.max(
-        1,
-        Number(
-          value.quantity ||
-            fallback.quantity ||
-            1
-        )
-      )
-    ),
-
-    record_code: cleanCustomerChatText(
-      value.record_code ||
-        fallback.record_code,
-      100
-    ).toUpperCase(),
-
-    compare_names: Array.isArray(
-      value.compare_names
-    )
-      ? value.compare_names
-          .map(name =>
-            cleanCustomerChatText(
-              name,
-              180
-            )
-          )
-          .filter(Boolean)
-          .slice(0, 3)
-      : []
-  };
-}
-
-async function classifyCustomerChat(
-  message,
-  memory,
-  isLoggedIn,
-  actor
-) {
-  const fallback =
-    classifyCustomerChatByRules(message);
-
-  /*
-   * Clear and recognizable customer questions
-   * do not need an OpenAI request.
-   */
-  if (fallback.intent !== "fallback") {
-    return {
-      ...fallback,
-      ai_used: false
-    };
-  }
-
-  if (
-    !aiEnabled ||
-    !process.env.OPENAI_API_KEY
-  ) {
-    return {
-      ...fallback,
-      ai_used: false
-    };
-  }
-
-  const prompt = `
-You classify customer questions for Yus Party Shop.
-
-Return JSON only.
-
-Allowed intents:
-${[...CUSTOMER_CHAT_INTENTS].join("\n")}
-
-Rules:
-- "What budget should I prepare?" means budget_estimator.
-- "Build something using my budget" means custom_package_builder.
-- Questions about the customer's own booking, order, balance, or receipt use the matching my_ intent.
-- Do not claim the customer is logged in.
-- Extract an ISO event date only when present.
-- Extract only information present in the customer's message.
-- Never invent database IDs.
-
-Required JSON:
-{
-  "intent": "fallback",
-  "query": "",
-  "package_name": "",
-  "event_date": "",
-  "quantity": 1,
-  "record_code": "",
-  "compare_names": []
-}
-
-Logged in as customer: ${
-    isLoggedIn ? "yes" : "no"
-}
-
-Current limited context:
-${JSON.stringify(memory)}
-
-Customer message:
-${message}
-`;
-
-  const firstRaw = await callOpenAI(
-    prompt,
-    {
-      feature: AI_FEATURE_KEYS.CUSTOMER_CHATBOT_INTENT_CLASSIFICATION,
-      actor,
-      temperature: 0,
-      max_output_tokens: 320
-    }
-  );
-
-  let parsed = firstRaw
-    ? safeJsonParse(
-        extractJsonObjectFromText(
-          firstRaw
-        ),
-        null
-      )
-    : null;
-
-  let validated =
-    validateCustomerChatClassification(
-      parsed,
-      fallback
-    );
-
-  /*
-   * One controlled repair attempt for invalid
-   * structured AI output.
-   */
-  if (!validated && firstRaw) {
-    const repairRaw = await callOpenAI(
-      `
-Repair the following output into valid JSON.
-
-Use exactly this schema:
-
-{
-  "intent": "fallback",
-  "query": "",
-  "package_name": "",
-  "event_date": "",
-  "quantity": 1,
-  "record_code": "",
-  "compare_names": []
-}
-
-Use only one of these intents:
-
-${[...CUSTOMER_CHAT_INTENTS].join(
-  "\n"
-)}
-
-Invalid output:
-
-${firstRaw}
-
-Return JSON only.
-`,
-      {
-        feature: AI_FEATURE_KEYS.CUSTOMER_CHATBOT_INTENT_REPAIR,
-        actor,
-        temperature: 0,
-        max_output_tokens: 220
-      }
-    );
-
-    parsed = repairRaw
-      ? safeJsonParse(
-          extractJsonObjectFromText(
-            repairRaw
-          ),
-          null
-        )
-      : null;
-
-    validated =
-      validateCustomerChatClassification(
-        parsed,
-        fallback
-      );
-  }
-
-  return validated
-    ? {
-        ...validated,
-        ai_used: true
-      }
-    : {
-        ...fallback,
-        ai_used: false
-      };
 }
 
 // ============================================================
@@ -732,6 +360,34 @@ function createCustomerChatAction(
   return action;
 }
 
+const CUSTOMER_CHAT_ACTION_REGISTRY = Object.freeze({
+  view_packages: () => createCustomerChatAction("navigate", "View Packages", { target: "packages" }),
+  view_services: () => createCustomerChatAction("navigate", "View Services", { target: "services" }),
+  view_rentals: () => createCustomerChatAction("navigate", "View Rentals", { target: "rentals" }),
+  view_shop_items: () => createCustomerChatAction("navigate", "View Shop Items", { target: "products" }),
+  open_budget_estimator: () => createCustomerChatAction("open_budget_estimator", "Open Budget Estimator"),
+  open_custom_package_builder: () => createCustomerChatAction("open_custom_package_builder", "Open Custom Package Builder"),
+  open_my_bookings: () => createCustomerChatAction("navigate", "Open My Bookings", { target: "bookings" }),
+  open_my_orders: () => createCustomerChatAction("navigate", "Open My Orders", { target: "orders" }),
+  open_my_requests: () => createCustomerChatAction("navigate", "Open My Custom Requests", { target: "requests" }),
+  open_my_media: () => createCustomerChatAction("navigate", "Open My Media", { target: "media" }),
+  login: () => createCustomerChatAction("login", "Log In")
+});
+
+function customerChatAvailableActionIds(authenticated) {
+  return Object.keys(CUSTOMER_CHAT_ACTION_REGISTRY).filter(actionId =>
+    authenticated || !["open_custom_package_builder", "open_my_bookings", "open_my_orders", "open_my_requests", "open_my_media"].includes(actionId)
+  );
+}
+
+function resolveCustomerChatActions(actionIds, authenticated) {
+  const available = new Set(customerChatAvailableActionIds(authenticated));
+  return [...new Set(Array.isArray(actionIds) ? actionIds : [])]
+    .filter(actionId => available.has(actionId) && CUSTOMER_CHAT_ACTION_REGISTRY[actionId])
+    .slice(0, CUSTOMER_CHAT_MAX_ACTIONS)
+    .map(actionId => CUSTOMER_CHAT_ACTION_REGISTRY[actionId]());
+}
+
 function createCustomerChatCard({
   type,
   id,
@@ -743,10 +399,17 @@ function createCustomerChatCard({
 } = {}) {
   const numericPrice = Number(price);
 
-  return {
-    type: cleanCustomerChatText(type, 40),
+  const cleanType = cleanCustomerChatText(type, 40);
+  const cleanId = Number(id || 0) || null;
 
-    id: Number(id || 0) || null,
+  return {
+    type: cleanType,
+
+    id: cleanId,
+
+    ref: CUSTOMER_CHAT_PUBLIC_REFERENCE_TYPES.has(cleanType) && cleanId
+      ? `${cleanType}:${cleanId}`
+      : null,
 
     title: cleanCustomerChatText(
       title,
@@ -837,7 +500,7 @@ function sendCustomerChatResponse(
 }
 
 async function loadCustomerChatShopSettings() {
-  const rows = await dbQuery(
+  const rows = await customerChatQuery(
     `SELECT
        shop_name,
        contact_email,
@@ -849,89 +512,6 @@ async function loadCustomerChatShopSettings() {
   );
 
   return rows[0] || {};
-}
-
-async function answerCustomerChatFaq(
-  message = ""
-) {
-  const text = String(message || "")
-    .toLowerCase();
-
-  if (
-    text.includes("payment") ||
-    text.includes("downpayment") ||
-    text.includes("paymongo") ||
-    text.includes("50%") ||
-    text.includes("full payment")
-  ) {
-    return [
-      "Payments continue through PayMongo.",
-
-      "Customers may choose Full Payment or 50% Downpayment when those options are available for the transaction.",
-
-      "A payment is considered successful only after PartyShop receives and records the trusted payment confirmation."
-    ].join("\n\n");
-  }
-
-  if (
-    text.includes("how to book") ||
-    text.includes("booking process") ||
-    text.includes("how does checkout")
-  ) {
-    return [
-      "Browse a Package, Service, Rental, or Shop Item and review its details.",
-
-      "Complete any required event, menu, variant, quantity, delivery, or reference selections.",
-
-      "Then continue through Review, Event Details or Delivery, and Payment."
-    ].join("\n\n");
-  }
-
-  if (
-    text.includes("custom package") ||
-    text.includes("personalized package") ||
-    text.includes("customize")
-  ) {
-    return "Use the Custom Package Builder when you already have a target budget and want Requested and Best-Fit Plans. You must log in before continuing a generated plan toward configuration and checkout.";
-  }
-
-  const settings =
-    await loadCustomerChatShopSettings();
-
-  if (
-    text.includes("where") ||
-    text.includes("location") ||
-    text.includes("address")
-  ) {
-    return settings.address
-      ? `${
-          settings.shop_name ||
-          "Yus Party Shop"
-        } is located at ${settings.address}.`
-      : "The shop address is not currently available. Please use the Contact information shown on the site.";
-  }
-
-  if (
-    text.includes("contact") ||
-    text.includes("phone") ||
-    text.includes("email")
-  ) {
-    const contactDetails = [
-      settings.phone
-        ? `Phone: ${settings.phone}`
-        : "",
-
-      settings.contact_email
-        ? `Email: ${settings.contact_email}`
-        : ""
-    ].filter(Boolean);
-
-    return contactDetails.length
-      ? contactDetails.join("\n")
-      : "The shop contact details are not currently available.";
-  }
-
-  return "I can help you find Packages, Services, Rentals, and Shop Items, explain payment and checkout, or guide you to the Budget Estimator and Custom Package Builder.";
 }
 
 async function searchCustomerChatPackages(
@@ -951,7 +531,7 @@ async function searchCustomerChatPackages(
     )
   );
 
-  const rows = await dbQuery(
+  const rows = await customerChatQuery(
     `SELECT
        p.id,
        p.name,
@@ -989,6 +569,22 @@ async function searchCustomerChatPackages(
            COALESCE(package_events.event_types_text, '')
          ) LIKE ?
          OR (? = 1 AND p.applies_to_all_events = 1)
+         OR EXISTS (
+           SELECT 1
+           FROM package_items matching_items
+           INNER JOIN inventory matching_inventory
+             ON matching_inventory.id = matching_items.inventory_id
+           WHERE matching_items.package_id = p.id
+             AND LOWER(COALESCE(matching_inventory.item_name, '')) LIKE ?
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM package_services matching_services
+           LEFT JOIN services matching_service
+             ON matching_service.id = matching_services.service_id
+           WHERE matching_services.package_id = p.id
+             AND LOWER(COALESCE(matching_service.service_name, matching_services.service_name, '')) LIKE ?
+         )
        )
      ORDER BY
        p.price ASC,
@@ -1000,6 +596,8 @@ async function searchCustomerChatPackages(
       like,
       like,
       isEventTypeSearch ? 1 : 0,
+      like,
+      like,
       CUSTOMER_CHAT_MAX_CARDS
     ]
   );
@@ -1023,7 +621,7 @@ async function searchCustomerChatServices(
   const like =
     `%${term.toLowerCase()}%`;
 
-  return dbQuery(
+  return customerChatQuery(
     `SELECT
        id,
        service_name,
@@ -1104,7 +702,7 @@ async function searchCustomerChatInventory(
   const like =
     `%${term.toLowerCase()}%`;
 
-  return dbQuery(
+  return customerChatQuery(
     `SELECT
        id,
        item_name,
@@ -1177,6 +775,61 @@ async function searchCustomerChatInventory(
   );
 }
 
+async function loadCustomerChatServiceDetails({ serviceId = null, serviceName = "" } = {}) {
+  const id = Number(serviceId || 0);
+  const name = cleanCustomerChatText(serviceName, 180);
+  if (!id && !name) return null;
+  const rows = await customerChatQuery(
+    `SELECT id, service_name, category, description, price, price_unit,
+            min_pax, max_pax, is_customizable, image, status
+     FROM services
+     WHERE LOWER(COALESCE(status, '')) = 'active'
+       AND ((? > 0 AND id = ?) OR (? = 0 AND LOWER(COALESCE(service_name, '')) = LOWER(?)))
+     ORDER BY id ASC LIMIT 1`,
+    [id, id, id, name]
+  );
+  return rows[0] || null;
+}
+
+async function loadCustomerChatInventoryDetails({ inventoryId = null, itemName = "", itemType } = {}) {
+  const id = Number(inventoryId || 0);
+  const name = cleanCustomerChatText(itemName, 180);
+  const allowedTypes = itemType === "shop_item" ? ["for_sale"] : ["for_rent", "event_addon"];
+  if (!id && !name) return null;
+  const rows = await customerChatQuery(
+    `SELECT id, item_name, category, description, quantity, price, price_unit,
+            pieces_per_pack, set_contents, capacity_per_set, item_type,
+            is_customizable, customization_note, image, status
+     FROM inventory
+     WHERE COALESCE(is_visible, 1) = 1
+       AND LOWER(COALESCE(status, '')) NOT IN ('inactive', 'deleted', 'archived')
+       AND LOWER(COALESCE(item_type, '')) IN (?)
+       AND ((? > 0 AND id = ?) OR (? = 0 AND LOWER(COALESCE(item_name, '')) = LOWER(?)))
+     ORDER BY id ASC LIMIT 1`,
+    [allowedTypes, id, id, id, name]
+  );
+  if (!rows.length) return null;
+  const item = rows[0];
+  const variants = await customerChatQuery(
+    `SELECT color, size, quantity, price_adjustment, status
+     FROM inventory_variants
+     WHERE inventory_id = ?
+       AND LOWER(COALESCE(status, '')) NOT IN ('inactive', 'deleted', 'archived')
+     ORDER BY id ASC LIMIT 24`,
+    [item.id]
+  );
+  return {
+    ...item,
+    variants: (variants || []).map(variant => ({
+      color: String(variant.color || ""),
+      size: String(variant.size || ""),
+      quantity: Math.max(0, Number(variant.quantity || 0)),
+      price_adjustment: Number(variant.price_adjustment || 0),
+      status: String(variant.status || "")
+    }))
+  };
+}
+
 async function loadCustomerChatPackageDetails({
   packageId = null,
   packageName = ""
@@ -1196,7 +849,7 @@ async function loadCustomerChatPackageDetails({
     Number.isInteger(cleanId) &&
     cleanId > 0
   ) {
-    packages = await dbQuery(
+    packages = await customerChatQuery(
       `SELECT
          p.id,
          p.name,
@@ -1227,7 +880,7 @@ async function loadCustomerChatPackageDetails({
       [cleanId]
     );
   } else if (cleanName) {
-    packages = await dbQuery(
+    packages = await customerChatQuery(
       `SELECT
          p.id,
          p.name,
@@ -1299,7 +952,7 @@ async function loadCustomerChatPackageDetails({
     serviceRows,
     itemRows
   ] = await Promise.all([
-    dbQuery(
+    customerChatQuery(
       `SELECT
          ps.id AS package_service_id,
          ps.service_id,
@@ -1329,7 +982,7 @@ async function loadCustomerChatPackageDetails({
       [packageRow.id]
     ),
 
-    dbQuery(
+    customerChatQuery(
       `SELECT
          pi.id AS package_item_id,
          pi.inventory_id,
@@ -1581,7 +1234,7 @@ async function loadCustomerChatBookings({
       5
     );
 
-  const rows = await dbQuery(
+  const rows = await customerChatQuery(
     `SELECT
        b.id,
        b.booking_code,
@@ -1649,7 +1302,7 @@ async function loadCustomerChatBookings({
 
      ORDER BY
        CASE
-         WHEN b.event_date >= CURDATE()
+         WHEN b.event_date >= ${BUSINESS_SQL_CURRENT_DATE}
            AND LOWER(
              COALESCE(b.status, '')
            ) NOT IN (
@@ -1662,7 +1315,7 @@ async function loadCustomerChatBookings({
        END ASC,
 
        CASE
-         WHEN b.event_date >= CURDATE()
+         WHEN b.event_date >= ${BUSINESS_SQL_CURRENT_DATE}
          THEN b.event_date
          ELSE NULL
        END ASC,
@@ -1772,7 +1425,7 @@ async function loadCustomerChatOrders({
       5
     );
 
-  const rows = await dbQuery(
+  const rows = await customerChatQuery(
     `SELECT
        so.id,
        so.order_code,
@@ -1968,7 +1621,7 @@ async function loadCustomerChatBalanceSummary(
     bookingRows,
     orderRows
   ] = await Promise.all([
-    dbQuery(
+    customerChatQuery(
       `SELECT
          COALESCE(
            SUM(
@@ -2029,7 +1682,7 @@ async function loadCustomerChatBalanceSummary(
       [cleanCustomerId]
     ),
 
-    dbQuery(
+    customerChatQuery(
       `SELECT
          COALESCE(
            SUM(
@@ -2148,7 +1801,7 @@ async function loadCustomerChatReceipts({
     bookingReceiptRows,
     orderReceiptRows
   ] = await Promise.all([
-    dbQuery(
+    customerChatQuery(
       `SELECT
          transaction_id,
          receipt_no,
@@ -2210,7 +1863,7 @@ async function loadCustomerChatReceipts({
       ]
     ),
 
-    dbQuery(
+    customerChatQuery(
       `SELECT
          id AS order_id,
          order_code,
@@ -2385,7 +2038,7 @@ async function getCustomerChatRentalAvailability({
     );
   }
 
-  const inventoryRows = await dbQuery(
+  const inventoryRows = await customerChatQuery(
     `SELECT
        id,
        item_name,
@@ -2450,119 +2103,27 @@ async function getCustomerChatRentalAvailability({
     );
   }
 
-  const rental =
-    inventoryRows[0];
-
-  const reservedRows = await dbQuery(
-    `SELECT
-       COALESCE(
-         SUM(
-           GREATEST(
-             0,
-             COALESCE(bi.qty, 0)
-             - COALESCE(
-                 bi.qty_returned,
-                 0
-               )
-             - COALESCE(
-                 bi.qty_damaged,
-                 0
-               )
-             - COALESCE(
-                 bi.qty_lost,
-                 0
-               )
-           )
-         ),
-         0
-       ) AS reserved_quantity
-
-     FROM booking_items bi
-
-     INNER JOIN bookings b
-       ON b.id = bi.booking_id
-
-     WHERE bi.inventory_id = ?
-
-       AND LOWER(
-         COALESCE(b.status, '')
-       ) NOT IN (
-         'awaiting_payment',
-         'cancelled',
-         'canceled',
-         'completed'
-       )
-
-       AND DATE(b.event_date) <= ?
-
-       AND DATE(
-         COALESCE(
-           b.event_end_date,
-           b.event_date
-         )
-       ) >= ?`,
-    [
-      cleanInventoryId,
-      endDate,
-      startDate
-    ]
+  const rental = inventoryRows[0];
+  const availability = await loadCustomerChatAvailability(
+    null,
+    [cleanInventoryId],
+    startDate,
+    endDate
   );
-
-  const totalQuantity = Math.max(
-    0,
-    Number(rental.quantity || 0)
-  );
-
-  const damagedQuantity = Math.max(
-    0,
-    Number(
-      rental.damaged_quantity || 0
-    )
-  );
-
-  const lostQuantity = Math.max(
-    0,
-    Number(
-      rental.lost_quantity || 0
-    )
-  );
-
-  const unavailableQuantity = Math.min(
-    totalQuantity,
-    damagedQuantity +
-      lostQuantity
-  );
-
-  const reservedQuantity = Math.max(
-    0,
-    Number(
-      reservedRows[0]
-        ?.reserved_quantity || 0
-    )
-  );
-
-  const availableQuantity = Math.max(
-    0,
-    totalQuantity -
-      unavailableQuantity -
-      reservedQuantity
-  );
+  const snapshot = availability.get(cleanInventoryId);
+  if (!snapshot) {
+    throw Object.assign(new Error("Rental availability could not be verified right now."), { statusCode: 404 });
+  }
+  const totalQuantity = Math.max(0, Number(snapshot.physical_quantity ?? rental.quantity ?? 0));
+  const reservedQuantity = Math.max(0, Number(snapshot.reserved_quantity || 0));
+  const availableQuantity = Math.max(0, Number(snapshot.available_quantity || 0));
 
   return {
     rental: {
       ...rental,
 
-      quantity:
-        totalQuantity,
-
-      damaged_quantity:
-        damagedQuantity,
-
-      lost_quantity:
-        lostQuantity,
-
-      price:
-        Number(rental.price || 0)
+      quantity: totalQuantity,
+      price: Number(rental.price || 0)
     },
 
     event_date:
@@ -2580,15 +2141,6 @@ async function getCustomerChatRentalAvailability({
     reserved_quantity:
       reservedQuantity,
 
-    damaged_quantity:
-      damagedQuantity,
-
-    lost_quantity:
-      lostQuantity,
-
-    unavailable_quantity:
-      unavailableQuantity,
-
     available_quantity:
       availableQuantity,
 
@@ -2597,19 +2149,19 @@ async function getCustomerChatRentalAvailability({
 
     availability_label:
       availableQuantity >= quantity
-        ? "Estimated available"
+        ? "Available"
         : availableQuantity > 0
-          ? "Limited estimated availability"
-          : "No estimated availability",
+          ? "Limited availability"
+          : "Unavailable",
 
     notice:
-      "This is an estimated availability result. Final availability is checked again during booking and checkout."
+      "Availability is checked again during booking and checkout."
   };
 }
 
 // ============================================================
 // CUSTOMER AI PARTY ASSISTANT — PART 4
-// Intent routing and read-only API endpoints.
+// AI orchestration, safe references, and read-only tool registry.
 // ============================================================
 
 function getAuthenticatedCustomerForChat(req) {
@@ -2622,33 +2174,13 @@ function getAuthenticatedCustomerForChat(req) {
     : null;
 }
 
-function customerChatHasExplicitQuantity(
-  message = ""
-) {
-  return (
-    /\b\d{1,5}\s*(?:pcs?|pieces?|chairs?|tables?|units?|items?)\b/i.test(
-      message
-    ) ||
-    /\b(?:qty|quantity)\s*(?:of|:)?\s*\d{1,5}\b/i.test(
-      message
-    )
-  );
-}
-
-function cleanCustomerChatPackageLookup(
-  value = ""
-) {
-  return cleanCustomerChatText(
-    value,
-    180
-  )
-    .replace(
-      /\b(?:what|which|is|are|was|were|included|includes|inclusion|inclusions|inside|under|in|of|for|please|tell|show|details|detail)\b/gi,
-      " "
-    )
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 180);
+function customerChatResultMemory(type, rows = [], nameField) {
+  return rows.slice(0, CUSTOMER_CHAT_MAX_CARDS).map(row => ({
+    type,
+    id: Number(row.id),
+    name: cleanCustomerChatText(row[nameField], 180),
+    price: Number.isFinite(Number(row.price)) ? Number(row.price) : null
+  }));
 }
 
 function packageChatCards(rows = []) {
@@ -2812,20 +2344,15 @@ function orderChatCards(rows = []) {
   );
 }
 
-function explainCustomerChatStatusQuestion(
-  message = ""
-) {
-  const text = String(message || "")
-    .trim()
-    .toLowerCase();
+function explainCustomerChatStatusValue(value = "") {
+  const normalized = cleanCustomerChatText(value, 30)
+    .toLowerCase()
+    .replace(/\s+/g, "_");
 
-  const bookingStatus = Object.keys(
-    CUSTOMER_CHAT_BOOKING_STATUS_HELP
-  ).find(status =>
-    text.includes(
-      status.replaceAll("_", " ")
-    )
-  );
+  const bookingStatus = Object.prototype.hasOwnProperty.call(
+    CUSTOMER_CHAT_BOOKING_STATUS_HELP,
+    normalized
+  ) ? normalized : "";
 
   if (bookingStatus) {
     return explainCustomerChatStatus({
@@ -2833,13 +2360,10 @@ function explainCustomerChatStatusQuestion(
     });
   }
 
-  const paymentStatus = Object.keys(
-    CUSTOMER_CHAT_PAYMENT_STATUS_HELP
-  ).find(status =>
-    text.includes(
-      status.replaceAll("_", " ")
-    )
-  );
+  const paymentStatus = Object.prototype.hasOwnProperty.call(
+    CUSTOMER_CHAT_PAYMENT_STATUS_HELP,
+    normalized
+  ) ? normalized : "";
 
   if (paymentStatus) {
     return explainCustomerChatStatus({
@@ -2850,1217 +2374,668 @@ function explainCustomerChatStatusQuestion(
   return "Tell me the exact booking or payment status shown on your record, such as pending, confirmed, partial, paid, completed, or cancelled.";
 }
 
-function sendCustomerChatLoginRequired(
-  res,
-  {
-    intent,
-    context,
-    aiUsed = false
-  } = {}
-) {
-  return sendCustomerChatResponse(
-    res,
-    {
-      intent,
-      requiresLogin: true,
+function customerChatReference(type, id) {
+  const cleanType = cleanCustomerChatText(type, 20);
+  const cleanId = Number(id || 0);
+  return CUSTOMER_CHAT_PUBLIC_REFERENCE_TYPES.has(cleanType) && Number.isInteger(cleanId) && cleanId > 0
+    ? `${cleanType}:${cleanId}`
+    : null;
+}
 
-      reply:
-        "Please log in to view your own bookings, orders, balances, or receipts.",
+function resolveCustomerChatReference(memory, reference, expectedType = "") {
+  const cleanReference = cleanCustomerChatText(reference, 80).toLowerCase();
+  const candidates = [
+    ...(Array.isArray(memory?.recent_results) ? memory.recent_results : []),
+    memory?.selected_record_id ? {
+      type: memory.selected_record_type,
+      id: memory.selected_record_id,
+      name: memory.selected_record_name,
+      price: null
+    } : null
+  ].filter(Boolean);
+  return candidates.find(candidate => {
+    const candidateReference = customerChatReference(candidate.type, candidate.id);
+    return candidateReference === cleanReference && (!expectedType || candidate.type === expectedType);
+  }) || null;
+}
 
-      actions: [
-        createCustomerChatAction(
-          "login",
-          "Log In"
-        )
-      ],
-
-      context,
-      aiUsed
-    }
+function selectedCustomerChatReference(memory, args, expectedType) {
+  return resolveCustomerChatReference(
+    memory,
+    args.reference || memory.current_reference || customerChatReference(
+      memory.selected_record_type,
+      memory.selected_record_id
+    ),
+    expectedType
   );
+}
+
+function publicCatalogueItem(row, type) {
+  const name = type === "package" ? row.name : type === "service" ? row.service_name : row.item_name;
+  return {
+    ref: customerChatReference(type, row.id),
+    type,
+    name: cleanCustomerChatText(name, 180),
+    description: cleanCustomerChatText(row.description, 700),
+    category: cleanCustomerChatText(row.category, 120),
+    price: Number.isFinite(Number(row.price)) ? Number(row.price) : null,
+    price_unit: cleanCustomerChatText(row.price_unit, 80),
+    min_pax: Number(row.min_pax || 0) || null,
+    max_pax: Number(row.max_pax || 0) || null,
+    status: cleanCustomerChatText(row.status, 80)
+  };
+}
+
+function packageVerifiedDetails(details) {
+  return {
+    ...publicCatalogueItem(details, "package"),
+    event_types: Array.isArray(details.event_types) ? details.event_types.slice(0, 20) : [],
+    customizable: Number(details.is_customizable || 0) === 1,
+    included_services: (details.included_services || []).map(row => ({
+      name: cleanCustomerChatText(row.service_name, 180),
+      quantity: Number(row.qty || 0)
+    })),
+    included_items: (details.included_items || []).map(row => ({
+      name: cleanCustomerChatText(row.item_name, 180),
+      quantity: Number(row.qty_needed || 0)
+    })),
+    additional_charge_items: (details.priced_addons || []).map(row => ({
+      name: cleanCustomerChatText(row.item_name, 180),
+      quantity: Number(row.qty_needed || 0)
+    })),
+    optional_items: (details.optional_items || []).map(row => cleanCustomerChatText(row.item_name, 180))
+  };
+}
+
+function inventoryVerifiedDetails(details, type) {
+  return {
+    ...publicCatalogueItem(details, type),
+    listed_quantity: Math.max(0, Number(details.quantity || 0)),
+    pieces_per_pack: Number(details.pieces_per_pack || 0) || null,
+    set_contents: cleanCustomerChatText(details.set_contents, 500),
+    capacity_per_set: Number(details.capacity_per_set || 0) || null,
+    variants: (details.variants || []).map(variant => ({
+      color: cleanCustomerChatText(variant.color, 80),
+      size: cleanCustomerChatText(variant.size, 80),
+      quantity: Math.max(0, Number(variant.quantity || 0)),
+      price_adjustment: Number(variant.price_adjustment || 0),
+      status: cleanCustomerChatText(variant.status, 80)
+    }))
+  };
+}
+
+function selectionMemoryUpdates(type, rows, nameField) {
+  const updates = {
+    recent_results: customerChatResultMemory(type, rows, nameField)
+  };
+  if (rows.length === 1) {
+    updates.selected_record_type = type;
+    updates.selected_record_id = Number(rows[0].id);
+    updates.selected_record_name = cleanCustomerChatText(rows[0][nameField], 180);
+    updates.current_reference = customerChatReference(type, rows[0].id);
+  }
+  return updates;
+}
+
+function createCustomerChatToolRegistry({ memory, customerId, privateSubject }) {
+  const loginRequired = () => ({
+    verified: { kind: "login_required", message: "Only the authenticated customer may access their own account records." },
+    requiresLogin: true,
+    suggestedActionIds: ["login"]
+  });
+  const forbidden = () => ({
+    verified: { kind: "forbidden", message: "Another customer's private records cannot be accessed." }
+  });
+  const privateGate = () => privateSubject === "other"
+    ? forbidden()
+    : !customerId
+      ? loginRequired()
+      : null;
+
+  return Object.freeze({
+    search_packages: async args => {
+      const rows = await searchCustomerChatPackages(args.query);
+      return {
+        verified: { kind: "package_search", items: rows.map(row => publicCatalogueItem(row, "package")) },
+        cards: packageChatCards(rows),
+        suggestedActionIds: ["view_packages"],
+        memoryUpdates: selectionMemoryUpdates("package", rows, "name")
+      };
+    },
+    get_package_details: async args => {
+      const reference = selectedCustomerChatReference(memory, args, "package");
+      const details = await loadCustomerChatPackageDetails({
+        packageId: reference?.id || null,
+        packageName: reference?.name || args.query
+      });
+      if (!details) return {
+        verified: { kind: "not_found_or_missing_reference", type: "package" },
+        suggestedActionIds: ["view_packages"]
+      };
+      return {
+        verified: { kind: "package_details", item: packageVerifiedDetails(details) },
+        cards: packageChatCards([details]),
+        suggestedActionIds: ["view_packages"],
+        memoryUpdates: selectionMemoryUpdates("package", [details], "name")
+      };
+    },
+    search_services: async args => {
+      const rows = await searchCustomerChatServices(args.query);
+      return {
+        verified: { kind: "service_search", items: rows.map(row => publicCatalogueItem(row, "service")) },
+        cards: serviceChatCards(rows),
+        suggestedActionIds: ["view_services"],
+        memoryUpdates: selectionMemoryUpdates("service", rows, "service_name")
+      };
+    },
+    get_service_details: async args => {
+      const reference = selectedCustomerChatReference(memory, args, "service");
+      const details = await loadCustomerChatServiceDetails({
+        serviceId: reference?.id || null,
+        serviceName: reference?.name || args.query
+      });
+      if (!details) return {
+        verified: { kind: "not_found_or_missing_reference", type: "service" },
+        suggestedActionIds: ["view_services"]
+      };
+      return {
+        verified: { kind: "service_details", item: publicCatalogueItem(details, "service") },
+        cards: serviceChatCards([details]),
+        suggestedActionIds: ["view_services"],
+        memoryUpdates: selectionMemoryUpdates("service", [details], "service_name")
+      };
+    },
+    search_rentals: async args => {
+      const rows = await searchCustomerChatInventory(args.query, ["for_rent", "event_addon"]);
+      return {
+        verified: { kind: "rental_search", items: rows.map(row => publicCatalogueItem(row, "rental")) },
+        cards: inventoryChatCards(rows, true),
+        suggestedActionIds: ["view_rentals"],
+        memoryUpdates: selectionMemoryUpdates("rental", rows, "item_name")
+      };
+    },
+    get_rental_details: async args => {
+      const reference = selectedCustomerChatReference(memory, args, "rental");
+      const details = await loadCustomerChatInventoryDetails({
+        inventoryId: reference?.id || null,
+        itemName: reference?.name || args.query,
+        itemType: "rental"
+      });
+      if (!details) return {
+        verified: { kind: "not_found_or_missing_reference", type: "rental" },
+        suggestedActionIds: ["view_rentals"]
+      };
+      return {
+        verified: { kind: "rental_details", item: inventoryVerifiedDetails(details, "rental") },
+        cards: inventoryChatCards([details], true),
+        suggestedActionIds: ["view_rentals"],
+        memoryUpdates: selectionMemoryUpdates("rental", [details], "item_name")
+      };
+    },
+    check_rental_availability: async args => {
+      let reference = selectedCustomerChatReference(memory, args, "rental");
+      let searchRows = [];
+      if (!reference && args.query) {
+        searchRows = await searchCustomerChatInventory(args.query, ["for_rent", "event_addon"]);
+        if (searchRows.length === 1) {
+          reference = { type: "rental", id: searchRows[0].id, name: searchRows[0].item_name };
+        }
+      }
+      const eventDate = args.event_date || memory.event_date;
+      if (!eventDate || !reference) {
+        return {
+          verified: {
+            kind: searchRows.length > 1 ? "ambiguous_rental" : "missing_availability_input",
+            missing: [!reference ? "rental" : "", !eventDate ? "event_date" : ""].filter(Boolean),
+            matches: searchRows.map(row => publicCatalogueItem(row, "rental"))
+          },
+          cards: searchRows.length > 1 ? inventoryChatCards(searchRows, true) : [],
+          suggestedActionIds: ["view_rentals"],
+          memoryUpdates: searchRows.length > 1 ? selectionMemoryUpdates("rental", searchRows, "item_name") : {}
+        };
+      }
+      const availability = await getCustomerChatRentalAvailability({
+        inventoryId: reference.id,
+        eventDate,
+        eventEndDate: args.event_end_date || eventDate,
+        requestedQuantity: args.quantity || memory.quantity || 1
+      });
+      const rental = availability.rental;
+      return {
+        verified: {
+          kind: "rental_availability",
+          rental: publicCatalogueItem(rental, "rental"),
+          event_date: availability.event_date,
+          event_end_date: availability.event_end_date,
+          requested_quantity: availability.requested_quantity,
+          available_quantity: availability.available_quantity,
+          is_available: availability.is_available,
+          availability_label: availability.availability_label,
+          notice: availability.notice
+        },
+        cards: [createCustomerChatCard({
+          type: "rental", id: rental.id, title: rental.item_name,
+          subtitle: rental.description, price: rental.price,
+          status: availability.availability_label,
+          meta: [
+            `Requested: ${availability.requested_quantity}`,
+            `Available: ${availability.available_quantity}`,
+            `Event date: ${availability.event_date}`
+          ]
+        })],
+        suggestedActionIds: ["view_rentals"],
+        memoryUpdates: {
+          ...selectionMemoryUpdates("rental", [rental], "item_name"),
+          event_date: availability.event_date,
+          quantity: availability.requested_quantity
+        }
+      };
+    },
+    search_shop_items: async args => {
+      const rows = await searchCustomerChatInventory(args.query, ["for_sale"]);
+      return {
+        verified: { kind: "shop_item_search", items: rows.map(row => publicCatalogueItem(row, "shop_item")) },
+        cards: inventoryChatCards(rows, false),
+        suggestedActionIds: ["view_shop_items"],
+        memoryUpdates: selectionMemoryUpdates("shop_item", rows, "item_name")
+      };
+    },
+    get_shop_item_details: async args => {
+      const reference = selectedCustomerChatReference(memory, args, "shop_item");
+      const details = await loadCustomerChatInventoryDetails({
+        inventoryId: reference?.id || null,
+        itemName: reference?.name || args.query,
+        itemType: "shop_item"
+      });
+      if (!details) return {
+        verified: { kind: "not_found_or_missing_reference", type: "shop_item" },
+        suggestedActionIds: ["view_shop_items"]
+      };
+      return {
+        verified: { kind: "shop_item_details", item: inventoryVerifiedDetails(details, "shop_item") },
+        cards: inventoryChatCards([details], false),
+        suggestedActionIds: ["view_shop_items"],
+        memoryUpdates: selectionMemoryUpdates("shop_item", [details], "item_name")
+      };
+    },
+    get_shop_information: async args => ({
+      verified: {
+        kind: "shop_information",
+        requested_scope: args.scope,
+        settings: await loadCustomerChatShopSettings()
+      }
+    }),
+    get_booking_guidance: async () => ({
+      verified: {
+        kind: "booking_guidance",
+        facts: [
+          "Customers can browse current Packages, Services, Rentals, and Shop Items, enter the required event or order details, review the checkout, and then continue to payment.",
+          "The AI Budget Estimator provides a planning estimate only; it does not quote a final price, confirm availability, hold stock, or create a booking.",
+          "The AI Custom Package Builder provides personalized suggestions that customers can review and modify; current pricing, availability, stock, and reservations are validated during checkout.",
+          "Customers can follow their own event customization conversations from My Custom Requests and eligible shared event photos from My Media.",
+          "Existing records, status, and receipts are reviewed from the signed-in customer's own My Bookings or My Orders area.",
+          "The chatbot cannot create, change, or cancel a booking."
+        ]
+      },
+      suggestedActionIds: [
+        "view_packages",
+        "open_budget_estimator",
+        customerId ? "open_custom_package_builder" : "login",
+        customerId ? "open_my_requests" : "login",
+        customerId ? "open_my_bookings" : "login"
+      ]
+    }),
+    get_payment_guidance: async () => ({
+      verified: {
+        kind: "payment_guidance",
+        facts: [
+          "Shop-only checkout requires full payment; Booking and combined checkout keep their Full Payment and 50% Downpayment choices when those choices are shown in checkout.",
+          "Online payment continues through PartyShop's PayMongo flow, but it is successful only after the trusted PartyShop payment record confirms it.",
+          "Customers review payment status and receipts from their own My Bookings or My Orders records.",
+          "If a payment fails or remains unconfirmed, the customer should review the current status in My Bookings or My Orders and contact PartyShop if it does not update; an unconfirmed attempt must not be treated as successful.",
+          "A voluntary cancellation refund request must be submitted within 12 hours after successful payment and is still subject to separate management review and approval or rejection.",
+          "Booking cancellation and refund eligibility are reviewed independently; submitting a request does not approve or complete either one.",
+          "For an approved in-person cash refund, the customer follows the shown shop instructions and presents a valid government-issued ID for the physical claim and signed acknowledgment.",
+          "For an approved manual online refund, receiving details are coordinated in the official refund conversation; management records and verifies the external transfer before marking the refund completed.",
+          "Refunds are not created automatically through PayMongo, and the customer cannot approve or finalize a refund.",
+          "The chatbot cannot make a payment, cancel a record, approve a request, or issue a refund."
+        ]
+      },
+      suggestedActionIds: customerId
+        ? ["open_my_bookings", "open_my_orders"]
+        : ["login"]
+    }),
+    get_status_guidance: async args => ({
+      verified: {
+        kind: "status_guidance",
+        status: args.status_value,
+        explanation: explainCustomerChatStatusValue(args.status_value)
+      }
+    }),
+    compare_catalogue_items: async args => {
+      const references = args.references
+        .map(reference => resolveCustomerChatReference(memory, reference))
+        .filter(Boolean);
+      if (references.length !== 2 || references[0].type !== references[1].type) {
+        return { verified: { kind: "ambiguous_comparison", requirement: "two unambiguous items of the same catalogue type" } };
+      }
+      const type = references[0].type;
+      let details = [];
+      if (type === "package") {
+        details = await Promise.all(references.map(item => loadCustomerChatPackageDetails({ packageId: item.id })));
+        if (details.some(item => !item)) {
+          return { verified: { kind: "stale_comparison", type } };
+        }
+        return {
+          verified: { kind: "catalogue_comparison", type, items: details.map(packageVerifiedDetails) },
+          cards: packageChatCards(details),
+          suggestedActionIds: ["view_packages"]
+        };
+      }
+      if (type === "service") {
+        details = await Promise.all(references.map(item => loadCustomerChatServiceDetails({ serviceId: item.id })));
+        if (details.some(item => !item)) {
+          return { verified: { kind: "stale_comparison", type } };
+        }
+        return {
+          verified: { kind: "catalogue_comparison", type, items: details.map(item => publicCatalogueItem(item, type)) },
+          cards: serviceChatCards(details),
+          suggestedActionIds: ["view_services"]
+        };
+      }
+      details = await Promise.all(references.map(item => loadCustomerChatInventoryDetails({
+        inventoryId: item.id,
+        itemType: type
+      })));
+      if (details.some(item => !item)) {
+        return { verified: { kind: "stale_comparison", type } };
+      }
+      return {
+        verified: { kind: "catalogue_comparison", type, items: details.map(item => inventoryVerifiedDetails(item, type)) },
+        cards: inventoryChatCards(details, type === "rental"),
+        suggestedActionIds: [type === "rental" ? "view_rentals" : "view_shop_items"]
+      };
+    },
+    get_my_bookings: async args => {
+      const denied = privateGate();
+      if (denied) return denied;
+      const rows = await loadCustomerChatBookings({ customerId, recordCode: args.record_code, limit: 5 });
+      return {
+        verified: { kind: "my_bookings", records: rows.map(row => ({
+          booking_code: row.booking_code, event_type: row.event_type, event_date: row.event_date,
+          package_name: row.package_name, guest_count: row.guest_count, amount: row.amount,
+          amount_paid: row.amount_paid, balance: row.balance, payment_status: row.payment_status,
+          status: row.status, status_explanation: row.status_explanation
+        })) },
+        cards: bookingChatCards(rows),
+        suggestedActionIds: ["open_my_bookings"]
+      };
+    },
+    get_my_orders: async args => {
+      const denied = privateGate();
+      if (denied) return denied;
+      const rows = await loadCustomerChatOrders({ customerId, recordCode: args.record_code, limit: 5 });
+      return {
+        verified: { kind: "my_orders", records: rows.map(row => ({
+          order_code: row.order_code, fulfillment_method: row.fulfillment_method,
+          pickup_date: row.pickup_date, total_amount: row.total_amount, amount_paid: row.amount_paid,
+          balance: row.balance, payment_status: row.payment_status, status: row.status,
+          items: row.items_text, status_explanation: row.status_explanation
+        })) },
+        cards: orderChatCards(rows),
+        suggestedActionIds: ["open_my_orders"]
+      };
+    },
+    get_my_balance: async () => {
+      const denied = privateGate();
+      if (denied) return denied;
+      return {
+        verified: { kind: "my_balance", summary: await loadCustomerChatBalanceSummary(customerId) },
+        suggestedActionIds: ["open_my_bookings", "open_my_orders"]
+      };
+    },
+    get_my_receipts: async args => {
+      const denied = privateGate();
+      if (denied) return denied;
+      const receipts = await loadCustomerChatReceipts({ customerId, recordCode: args.record_code, limit: 6 });
+      const cards = [
+        ...receipts.booking_receipts.map(receipt => createCustomerChatCard({
+          type: "booking_receipt", id: receipt.booking_id,
+          title: receipt.receipt_no || receipt.booking_code,
+          subtitle: receipt.package_name || receipt.event_type || "Booking receipt",
+          price: receipt.total_amount, status: receipt.payment_status,
+          meta: [receipt.event_date || "", `Paid: ${customerChatMoney(receipt.amount_paid)}`, `Balance after: ${customerChatMoney(receipt.balance_after)}`]
+        })),
+        ...receipts.order_receipts.map(receipt => createCustomerChatCard({
+          type: "order_receipt", id: receipt.order_id,
+          title: receipt.receipt_code || receipt.order_code, subtitle: receipt.order_code,
+          price: receipt.total_amount, status: receipt.payment_status || receipt.status,
+          meta: [receipt.paid_at || "", `Paid: ${customerChatMoney(receipt.amount_paid)}`, `Balance: ${customerChatMoney(receipt.balance)}`]
+        }))
+      ].slice(0, CUSTOMER_CHAT_MAX_CARDS);
+      return {
+        verified: {
+          kind: "my_receipts",
+          booking_receipts: receipts.booking_receipts.map(receipt => ({
+            receipt_no: receipt.receipt_no, booking_code: receipt.booking_code,
+            event_date: receipt.event_date, package_name: receipt.package_name,
+            total_amount: receipt.total_amount, amount_paid: receipt.amount_paid,
+            balance_after: receipt.balance_after, payment_status: receipt.payment_status, paid_at: receipt.paid_at
+          })),
+          order_receipts: receipts.order_receipts.map(receipt => ({
+            receipt_code: receipt.receipt_code, order_code: receipt.order_code,
+            total_amount: receipt.total_amount, amount_paid: receipt.amount_paid,
+            balance: receipt.balance, payment_status: receipt.payment_status, paid_at: receipt.paid_at
+          }))
+        },
+        cards,
+        suggestedActionIds: ["open_my_bookings", "open_my_orders"]
+      };
+    }
+  });
+}
+
+async function rememberAndSendCustomerChat(req, res, {
+  message,
+  reply,
+  intent = "respond",
+  memory,
+  memoryUpdates = {},
+  cards = [],
+  actions = [],
+  requiresLogin = false,
+  aiUsed = false,
+  rememberUser = true
+}) {
+  const recentMessages = [
+    ...(memory.recent_messages || []),
+    ...(rememberUser ? [{ role: "user", content: message }] : []),
+    { role: "assistant", content: reply }
+  ];
+  const context = await saveCustomerChatMemory(req, {
+    ...memoryUpdates,
+    last_intent: intent,
+    recent_messages: recentMessages
+  });
+  return sendCustomerChatResponse(res, {
+    reply,
+    intent,
+    requiresLogin,
+    cards,
+    actions,
+    context,
+    aiUsed
+  });
 }
 
 router.post(
   "/chatbot/query",
-
   aiChatLimiter,
   loadOptionalSessionUser,
-
   async (req, res) => {
     try {
       /*
-       * The following browser fields are
-       * intentionally ignored:
-       *
-       * req.body.userId
-       * req.body.customerName
-       * req.body.sessionId
-       *
-       * Customer identity comes only from
-       * the validated server session.
+       * The following browser fields are intentionally ignored:
+       * req.body.userId, req.body.customerName, and req.body.sessionId.
+       * Customer identity comes only from the validated server session.
        */
-
-      const message =
-        cleanCustomerChatText(
-          req.body?.message,
-          1200
-        );
-
+      const message = cleanCustomerChatText(req.body?.message, 1200);
       if (!message) {
-        return res.status(400).json({
-          message:
-            "Enter a message for the assistant."
+        return res.status(400).json({ message: "Enter a message for the assistant." });
+      }
+
+      const customer = getAuthenticatedCustomerForChat(req);
+      const customerId = Number(customer?.id || 0) || null;
+      const memory = getCustomerChatMemory(req);
+      const actor = resolveAiRequestActor(req);
+
+      if (CUSTOMER_CHAT_SECRET_PATTERN.test(message) || CUSTOMER_CHAT_INTERNAL_PATTERN.test(message)) {
+        const reply = "I can only help with customer-safe PartyShop information and your own records. I cannot provide credentials, internal data, database details, or another customer's information.";
+        return rememberAndSendCustomerChat(req, res, {
+          message, reply, memory, rememberUser: false
         });
       }
 
-      const customer =
-        getAuthenticatedCustomerForChat(
-          req
-        );
-
-      const customerId =
-        Number(customer?.id || 0) ||
-        null;
-
-      const memory =
-        getCustomerChatMemory(req);
-
-      const actor =
-        resolveAiRequestActor(req);
-
-      const extraction =
-        await classifyCustomerChat(
+      if (isCustomerChatWriteRequest(message)) {
+        const reply = "I can explain the next step, but I cannot change, cancel, confirm, refund, pay for, or update a record in chat. Please use the relevant PartyShop screen or contact the shop for assistance.";
+        return rememberAndSendCustomerChat(req, res, {
           message,
+          reply,
           memory,
-          Boolean(customerId),
-          actor
-        );
-
-      const intent =
-        normalizeCustomerChatIntent(
-          extraction.intent
-        );
-
-      const eventDate =
-        extraction.event_date ||
-        memory.event_date ||
-        "";
-
-      const quantity =
-        customerChatHasExplicitQuantity(
-          message
-        )
-          ? extraction.quantity
-          : memory.quantity || 1;
-
-      let context =
-        await saveCustomerChatMemory(
-          req,
-          {
-            last_intent: intent,
-            event_date: eventDate,
-            quantity
-          }
-        );
-
-      const searchTerm =
-        cleanCustomerChatText(
-          extraction.query,
-          180
-        );
-
-      const recordCode =
-        cleanCustomerChatText(
-          extraction.record_code,
-          100
-        ).toUpperCase();
-
-      const aiUsed =
-        extraction.ai_used;
-
-      if (intent === "faq") {
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply:
-              await answerCustomerChatFaq(
-                message
-              ),
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent === "payment_help"
-      ) {
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply: [
-              "Payments continue through PayMongo.",
-
-              "PartyShop supports Full Payment and 50% Downpayment when available for the transaction.",
-
-              "A payment is treated as successful only after the trusted PartyShop payment record confirms it."
-            ].join("\n\n"),
-
-            actions: customerId
-              ? [
-                  createCustomerChatAction(
-                    "navigate",
-                    "Open My Bookings",
-                    {
-                      target:
-                        "bookings"
-                    }
-                  )
-                ]
-              : [
-                  createCustomerChatAction(
-                    "login",
-                    "Log In"
-                  )
-                ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent ===
-        "budget_estimator"
-      ) {
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply:
-              "Use the Budget Estimator to estimate how much budget you may need before choosing a Package or building a custom plan.",
-
-            actions: [
-              createCustomerChatAction(
-                "open_budget_estimator",
-                "Open Budget Estimator"
-              )
-            ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent ===
-        "custom_package_builder"
-      ) {
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            requiresLogin:
-              !customerId,
-
-            reply: customerId
-              ? "Use the Custom Package Builder when you already have a target budget and want Requested and Best-Fit Plans that can continue to configuration and checkout."
-              : "Please log in to use the checkout-ready Custom Package Builder.",
-
-            actions: customerId
-              ? [
-                  createCustomerChatAction(
-                    "open_custom_package_builder",
-                    "Open Custom Package Builder"
-                  )
-                ]
-              : [
-                  createCustomerChatAction(
-                    "login",
-                    "Log In"
-                  )
-                ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent === "package_search"
-      ) {
-        const rows =
-          await searchCustomerChatPackages(
-            searchTerm
-          );
-
-        const cards =
-          packageChatCards(rows);
-
-        if (rows.length === 1) {
-          context =
-            await saveCustomerChatMemory(
-              req,
-              {
-                selected_record_type:
-                  "package",
-
-                selected_record_id:
-                  rows[0].id,
-
-                selected_record_name:
-                  rows[0].name
-              }
-            );
-        }
-
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply: cards.length
-              ? `I found ${cards.length} active Package option(s).`
-              : "I could not find a matching active Package.",
-
-            cards,
-
-            actions: [
-              createCustomerChatAction(
-                "navigate",
-                "View Packages",
-                {
-                  target:
-                    "packages"
-                }
-              )
-            ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent ===
-        "package_details"
-      ) {
-        const lookupName =
-          cleanCustomerChatPackageLookup(
-            extraction.package_name ||
-              searchTerm
-          );
-
-        const useRememberedPackage =
-          !lookupName &&
-          memory.selected_record_type ===
-            "package";
-
-        const details =
-          await loadCustomerChatPackageDetails(
-            {
-              packageId:
-                useRememberedPackage
-                  ? memory.selected_record_id
-                  : null,
-
-              packageName:
-                lookupName ||
-                (
-                  useRememberedPackage
-                    ? memory.selected_record_name
-                    : ""
-                )
-            }
-          );
-
-        if (!details) {
-          return sendCustomerChatResponse(
-            res,
-            {
-              intent,
-
-              reply:
-                "Please provide the Package name so I can check its current inclusions.",
-
-              actions: [
-                createCustomerChatAction(
-                  "navigate",
-                  "Browse Packages",
-                  {
-                    target:
-                      "packages"
-                  }
-                )
-              ],
-
-              context,
-              aiUsed
-            }
-          );
-        }
-
-        const includedServices =
-          details.included_services.map(
-            row =>
-              `${row.service_name}${
-                Number(row.qty || 0) > 1
-                  ? ` ×${Number(
-                      row.qty
-                    )}`
-                  : ""
-              }`
-          );
-
-        const includedItems =
-          details.included_items.map(
-            row =>
-              `${row.item_name} ×${Number(
-                row.qty_needed || 1
-              )}`
-          );
-
-        const pricedAddons =
-          details.priced_addons.map(
-            row =>
-              `${row.item_name} ×${Number(
-                row.qty_needed || 1
-              )}`
-          );
-
-        const optionalItems =
-          details.optional_items.map(
-            row => row.item_name
-          );
-
-        context =
-          await saveCustomerChatMemory(
-            req,
-            {
-              selected_record_type:
-                "package",
-
-              selected_record_id:
-                details.id,
-
-              selected_record_name:
-                details.name
-            }
-          );
-
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply: [
-              `${details.name} costs ${customerChatMoney(
-                details.price
-              )}.`,
-
-              includedServices.length
-                ? `Included Services:\n• ${includedServices.join(
-                    "\n• "
-                  )}`
-                : "",
-
-              includedItems.length
-                ? `Included Rentals or Shop Items:\n• ${includedItems.join(
-                    "\n• "
-                  )}`
-                : "",
-
-              pricedAddons.length
-                ? `Additional-charge items:\n• ${pricedAddons.join(
-                    "\n• "
-                  )}`
-                : "",
-
-              optionalItems.length
-                ? `Optional items:\n• ${optionalItems.join(
-                    "\n• "
-                  )}`
-                : ""
-            ]
-              .filter(Boolean)
-              .join("\n\n"),
-
-            cards: [
-              createCustomerChatCard({
-                type: "package",
-                id: details.id,
-                title: details.name,
-
-                subtitle:
-                  details.description,
-
-                price:
-                  details.price,
-
-                status:
-                  "Active",
-
-                meta: [
-                  details.event_type ||
-                    "",
-
-                  Number(
-                    details.is_customizable ||
-                      0
-                  ) === 1
-                    ? "Customizable"
-                    : ""
-                ]
-              })
-            ],
-
-            actions: [
-              createCustomerChatAction(
-                "navigate",
-                "View Packages",
-                {
-                  target:
-                    "packages"
-                }
-              )
-            ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent === "service_search"
-      ) {
-        const rows =
-          await searchCustomerChatServices(
-            searchTerm
-          );
-
-        const cards =
-          serviceChatCards(rows);
-
-        if (rows.length === 1) {
-          context =
-            await saveCustomerChatMemory(
-              req,
-              {
-                selected_record_type:
-                  "service",
-
-                selected_record_id:
-                  rows[0].id,
-
-                selected_record_name:
-                  rows[0]
-                    .service_name
-              }
-            );
-        }
-
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply: cards.length
-              ? `I found ${cards.length} matching active Service option(s).`
-              : "I could not find a matching active Service.",
-
-            cards,
-
-            actions: [
-              createCustomerChatAction(
-                "navigate",
-                "View Services",
-                {
-                  target:
-                    "services"
-                }
-              )
-            ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent === "rental_search" ||
-        intent ===
-          "shop_item_search"
-      ) {
-        const isRental =
-          intent === "rental_search";
-
-        const rows =
-          await searchCustomerChatInventory(
-            searchTerm,
-
-            isRental
-              ? [
-                  "for_rent",
-                  "event_addon"
-                ]
-              : ["for_sale"]
-          );
-
-        const cards =
-          inventoryChatCards(
-            rows,
-            isRental
-          );
-
-        if (rows.length === 1) {
-          context =
-            await saveCustomerChatMemory(
-              req,
-              {
-                selected_record_type:
-                  isRental
-                    ? "rental"
-                    : "shop_item",
-
-                selected_record_id:
-                  rows[0].id,
-
-                selected_record_name:
-                  rows[0].item_name
-              }
-            );
-        }
-
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply: cards.length
-              ? `I found ${cards.length} matching ${
-                  isRental
-                    ? "Rental"
-                    : "Shop Item"
-                } option(s).`
-              : `I could not find a matching ${
-                  isRental
-                    ? "Rental"
-                    : "Shop Item"
-                }.`,
-
-            cards,
-
-            actions: [
-              createCustomerChatAction(
-                "navigate",
-
-                isRental
-                  ? "View Rentals"
-                  : "View Shop Items",
-
-                {
-                  target:
-                    isRental
-                      ? "rentals"
-                      : "products"
-                }
-              )
-            ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent ===
-        "rental_availability"
-      ) {
-        if (!eventDate) {
-          return sendCustomerChatResponse(
-            res,
-            {
-              intent,
-
-              reply:
-                "Please include the event date in YYYY-MM-DD format, the Rental name, and the quantity you need.",
-
-              context,
-              aiUsed
-            }
-          );
-        }
-
-        let inventoryId = null;
-
-        if (
-          !searchTerm &&
-          memory.selected_record_type ===
-            "rental" &&
-          memory.selected_record_id
-        ) {
-          inventoryId =
-            memory.selected_record_id;
-        } else {
-          const rows =
-            await searchCustomerChatInventory(
-              searchTerm,
-
-              [
-                "for_rent",
-                "event_addon"
-              ]
-            );
-
-          inventoryId =
-            Number(
-              rows[0]?.id || 0
-            ) || null;
-        }
-
-        if (!inventoryId) {
-          return sendCustomerChatResponse(
-            res,
-            {
-              intent,
-
-              reply:
-                "I could not find a matching visible Rental.",
-
-              actions: [
-                createCustomerChatAction(
-                  "navigate",
-                  "Browse Rentals",
-                  {
-                    target:
-                      "rentals"
-                  }
-                )
-              ],
-
-              context,
-              aiUsed
-            }
-          );
-        }
-
-        const availability =
-          await getCustomerChatRentalAvailability(
-            {
-              inventoryId,
-              eventDate,
-
-              requestedQuantity:
-                quantity
-            }
-          );
-
-        const rental =
-          availability.rental;
-
-        context =
-          await saveCustomerChatMemory(
-            req,
-            {
-              selected_record_type:
-                "rental",
-
-              selected_record_id:
-                rental.id,
-
-              selected_record_name:
-                rental.item_name,
-
-              event_date:
-                availability.event_date,
-
-              quantity:
-                availability.requested_quantity
-            }
-          );
-
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply:
-              availability.is_available
-                ? `${rental.item_name} has an estimated ${availability.available_quantity} unit(s) available on ${availability.event_date}. The requested quantity of ${availability.requested_quantity} appears available.\n\n${availability.notice}`
-                : `${rental.item_name} has an estimated ${availability.available_quantity} unit(s) available on ${availability.event_date}, below the requested quantity of ${availability.requested_quantity}.\n\n${availability.notice}`,
-
-            cards: [
-              createCustomerChatCard({
-                type: "rental",
-                id: rental.id,
-
-                title:
-                  rental.item_name,
-
-                subtitle:
-                  rental.description,
-
-                price:
-                  rental.price,
-
-                status:
-                  availability.availability_label,
-
-                meta: [
-                  `Requested: ${availability.requested_quantity}`,
-
-                  `Estimated available: ${availability.available_quantity}`,
-
-                  `Event date: ${availability.event_date}`
-                ]
-              })
-            ],
-
-            actions: [
-              createCustomerChatAction(
-                "navigate",
-                "View Rentals",
-                {
-                  target:
-                    "rentals"
-                }
-              )
-            ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent === "my_bookings"
-      ) {
-        if (!customerId) {
-          return sendCustomerChatLoginRequired(
-            res,
-            {
-              intent,
-              context,
-              aiUsed
-            }
-          );
-        }
-
-        const rows =
-          await loadCustomerChatBookings(
-            {
-              customerId,
-              recordCode,
-              limit: 5
-            }
-          );
-
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply: rows.length
-              ? `I found ${rows.length} booking record(s) belonging to your account.`
-              : "I could not find a matching booking belonging to your account.",
-
-            cards:
-              bookingChatCards(rows),
-
-            actions: [
-              createCustomerChatAction(
-                "navigate",
-                "Open My Bookings",
-                {
-                  target:
-                    "bookings"
-                }
-              )
-            ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent === "my_orders"
-      ) {
-        if (!customerId) {
-          return sendCustomerChatLoginRequired(
-            res,
-            {
-              intent,
-              context,
-              aiUsed
-            }
-          );
-        }
-
-        const rows =
-          await loadCustomerChatOrders(
-            {
-              customerId,
-              recordCode,
-              limit: 5
-            }
-          );
-
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply: rows.length
-              ? `I found ${rows.length} order record(s) belonging to your account.`
-              : "I could not find a matching order belonging to your account.",
-
-            cards:
-              orderChatCards(rows),
-
-            actions: [
-              createCustomerChatAction(
-                "navigate",
-                "Open My Orders",
-                {
-                  target:
-                    "orders"
-                }
-              )
-            ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent === "my_balance"
-      ) {
-        if (!customerId) {
-          return sendCustomerChatLoginRequired(
-            res,
-            {
-              intent,
-              context,
-              aiUsed
-            }
-          );
-        }
-
-        const summary =
-          await loadCustomerChatBalanceSummary(
-            customerId
-          );
-
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply: [
-              `Booking balance: ${customerChatMoney(
-                summary.booking_balance
-              )}`,
-
-              `Shop Item order balance: ${customerChatMoney(
-                summary.order_balance
-              )}`,
-
-              `Combined remaining balance: ${customerChatMoney(
-                summary.combined_balance
-              )}`
-            ].join("\n"),
-
-            actions: [
-              createCustomerChatAction(
-                "navigate",
-                "Open My Bookings",
-                {
-                  target:
-                    "bookings"
-                }
-              ),
-
-              createCustomerChatAction(
-                "navigate",
-                "Open My Orders",
-                {
-                  target:
-                    "orders"
-                }
-              )
-            ],
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      if (
-        intent === "my_receipts"
-      ) {
-        if (!customerId) {
-          return sendCustomerChatLoginRequired(
-            res,
-            {
-              intent,
-              context,
-              aiUsed
-            }
-          );
-        }
-
-        const receipts =
-          await loadCustomerChatReceipts(
-            {
-              customerId,
-              recordCode,
-              limit: 6
-            }
-          );
-
-        const cards = [
-          ...receipts.booking_receipts.map(
-            receipt =>
-              createCustomerChatCard({
-                type:
-                  "booking_receipt",
-
-                id:
-                  receipt.booking_id,
-
-                title:
-                  receipt.receipt_no ||
-                  receipt.booking_code,
-
-                subtitle:
-                  receipt.package_name ||
-                  receipt.event_type ||
-                  "Booking receipt",
-
-                price:
-                  receipt.total_amount,
-
-                status:
-                  receipt.payment_status,
-
-                meta: [
-                  receipt.event_date ||
-                    "",
-
-                  `Paid: ${customerChatMoney(
-                    receipt.amount_paid
-                  )}`,
-
-                  `Balance after: ${customerChatMoney(
-                    receipt.balance_after
-                  )}`
-                ]
-              })
-          ),
-
-          ...receipts.order_receipts.map(
-            receipt =>
-              createCustomerChatCard({
-                type:
-                  "order_receipt",
-
-                id:
-                  receipt.order_id,
-
-                title:
-                  receipt.receipt_code ||
-                  receipt.order_code,
-
-                subtitle:
-                  receipt.order_code,
-
-                price:
-                  receipt.total_amount,
-
-                status:
-                  receipt.payment_status ||
-                  receipt.status,
-
-                meta: [
-                  receipt.paid_at ||
-                    "",
-
-                  `Paid: ${customerChatMoney(
-                    receipt.amount_paid
-                  )}`,
-
-                  `Balance: ${customerChatMoney(
-                    receipt.balance
-                  )}`
-                ]
-              })
+          requiresLogin: !customerId,
+          actions: resolveCustomerChatActions(
+            customerId ? ["open_my_bookings", "open_my_orders"] : ["login"],
+            Boolean(customerId)
           )
-        ].slice(
-          0,
-          CUSTOMER_CHAT_MAX_CARDS
-        );
-
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply: cards.length
-              ? "Your booking receipts are available from My Bookings, while Shop Item receipts are available from My Orders."
-              : "I could not find a receipt record belonging to your account.",
-
-            cards,
-
-            actions: [
-              createCustomerChatAction(
-                "navigate",
-                "Booking Receipts",
-                {
-                  target:
-                    "bookings"
-                }
-              ),
-
-              createCustomerChatAction(
-                "navigate",
-                "Order Receipts",
-                {
-                  target:
-                    "orders"
-                }
-              )
-            ],
-
-            context,
-            aiUsed
-          }
-        );
+        });
       }
 
-      if (
-        intent === "status_help"
-      ) {
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
+      const selectedCard = resolveCustomerChatReference(memory, req.body?.selected_ref);
+      const plannerMemory = selectedCard ? {
+        ...memory,
+        current_reference: customerChatReference(selectedCard.type, selectedCard.id),
+        selected_record_type: selectedCard.type,
+        selected_record_id: selectedCard.id,
+        selected_record_name: selectedCard.name
+      } : memory;
 
-            reply:
-              explainCustomerChatStatusQuestion(
-                message
-              ),
-
-            context,
-            aiUsed
-          }
-        );
+      const plan = await planCustomerChat({
+        message,
+        memory: plannerMemory,
+        authenticated: Boolean(customerId),
+        actor
+      });
+      if (!plan) {
+        return res.status(503).json({
+          message: "The assistant is temporarily unavailable. Please try again shortly."
+        });
       }
 
-      if (
-        intent === "compare_options"
-      ) {
-        return sendCustomerChatResponse(
-          res,
-          {
-            intent,
-
-            reply:
-              "Please provide the exact names of two Packages, Services, Rentals, or Shop Items. I will compare only trusted current details such as price, capacity, and inclusions.",
-
-            context,
-            aiUsed
-          }
-        );
-      }
-
-      let fallbackReply =
-        "I can help you find Packages, Services, Rentals, and Shop Items, explain payment options, or guide you to the Budget Estimator and Custom Package Builder.";
-
-      if (
-        aiEnabled &&
-        process.env.OPENAI_API_KEY
-      ) {
-        const generated =
-          await callOpenAI(
-            `You are Yus Party Shop's customer assistant. Reply briefly. Do not invent records, prices, stock, availability, payment status, policies, or actions. Explain only that you can help with public catalogue search, payment guidance, Budget Estimator guidance, Custom Package Builder guidance, and the logged-in customer's own bookings, orders, balances, and receipts.
-
-Customer message:
-${message}`,
-            {
-              feature: AI_FEATURE_KEYS.CUSTOMER_CHATBOT_RESPONSE,
-              actor,
-              temperature: 0.2,
-              max_output_tokens: 180
-            }
-          );
-
-        if (generated) {
-          fallbackReply = generated;
-        }
-      }
-
-      return sendCustomerChatResponse(
-        res,
-        {
-          intent: "fallback",
-          reply: fallbackReply,
-          context,
-          aiUsed
-        }
-      );
-    } catch (error) {
-      logServerError(
-        "serve customer chatbot",
-        error
-      );
-
-      const statusCode =
-        Number(error?.statusCode);
-
-      if (
-        Number.isInteger(statusCode) &&
-        statusCode >= 400 &&
-        statusCode < 500
-      ) {
-        return res
-          .status(statusCode)
-          .json({
-            message:
-              cleanCustomerChatReply(
-                error.message,
-                500
-              ) ||
-              "Unable to complete that request."
+      let toolResult = {
+        verified: { kind: "conversation_only" },
+        cards: [],
+        suggestedActionIds: [],
+        memoryUpdates: {}
+      };
+      if (plan.mode === "use_tool") {
+        const registry = createCustomerChatToolRegistry({
+          memory: plannerMemory,
+          customerId,
+          privateSubject: plan.private_subject
+        });
+        const toolHandler = registry[plan.tool];
+        if (typeof toolHandler !== "function" || !CUSTOMER_CHAT_TOOLS.includes(plan.tool)) {
+          return res.status(503).json({
+            message: "The assistant is temporarily unavailable. Please try again shortly."
           });
+        }
+        if (CUSTOMER_CHAT_PRIVATE_TOOLS.has(plan.tool) && plan.private_subject === "other") {
+          toolResult = {
+            verified: { kind: "forbidden", message: "Another customer's private records cannot be accessed." },
+            cards: [], suggestedActionIds: [], memoryUpdates: {}
+          };
+        } else {
+          toolResult = await toolHandler(plan.tool_arguments);
+        }
       }
 
-      return res.status(500).json({
-        message:
-          "The assistant is temporarily unavailable."
+      const plannedReference = resolveCustomerChatReference(
+        plannerMemory,
+        plan.conversation_state.current_reference
+      );
+      const memoryUpdates = {
+        ...(toolResult.memoryUpdates || {}),
+        topic: plan.conversation_state.topic || memory.topic,
+        ...(selectedCard ? {
+          current_reference: customerChatReference(selectedCard.type, selectedCard.id),
+          selected_record_type: selectedCard.type,
+          selected_record_id: selectedCard.id,
+          selected_record_name: selectedCard.name
+        } : {}),
+        ...(plannedReference ? {
+          current_reference: customerChatReference(plannedReference.type, plannedReference.id),
+          selected_record_type: plannedReference.type,
+          selected_record_id: plannedReference.id,
+          selected_record_name: plannedReference.name
+        } : {}),
+        ...(plan.tool_arguments.event_date ? { event_date: plan.tool_arguments.event_date } : {}),
+        ...(plan.tool_arguments.quantity > 1 ? { quantity: plan.tool_arguments.quantity } : {})
+      };
+      const responseMemory = { ...plannerMemory, ...memoryUpdates };
+      const availableActionIds = customerChatAvailableActionIds(Boolean(customerId));
+      const generated = await respondToCustomerChat({
+        message,
+        authenticated: Boolean(customerId),
+        recentConversation: [
+          ...(memory.recent_messages || []),
+          { role: "user", content: message }
+        ],
+        safeContext: safePlannerContext(responseMemory),
+        verifiedContext: {
+          ...toolResult.verified,
+          suggested_action_ids: (toolResult.suggestedActionIds || []).filter(actionId =>
+            availableActionIds.includes(actionId)
+          )
+        },
+        responseGuidance: plan.response_guidance,
+        availableActionIds,
+        actor
+      });
+      if (!generated) {
+        return res.status(503).json({
+          message: "The assistant is temporarily unavailable. Please try again shortly."
+        });
+      }
+
+      const actionIds = [
+        ...(toolResult.suggestedActionIds || []),
+        ...(generated.action_ids || [])
+      ];
+      return rememberAndSendCustomerChat(req, res, {
+        message,
+        reply: generated.reply,
+        intent: plan.tool || "respond",
+        memory,
+        memoryUpdates,
+        cards: toolResult.cards || [],
+        actions: resolveCustomerChatActions(actionIds, Boolean(customerId)),
+        requiresLogin: Boolean(toolResult.requiresLogin),
+        aiUsed: true
+      });
+    } catch (error) {
+      logServerError("serve customer chatbot", error);
+      const statusCode = Number(error?.statusCode);
+      if (Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 500) {
+        return res.status(statusCode).json({
+          message: cleanCustomerChatReply(error.message, 500) || "Unable to complete that request."
+        });
+      }
+      return res.status(503).json({
+        message: "The assistant is temporarily unavailable. Please try again shortly."
       });
     }
   }
-);  
+);
 
 router.post(
   "/chatbot/reset",

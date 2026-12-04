@@ -1,5 +1,5 @@
-// Operational inventory, rental, and shop-item management
-// Classic script: consumes the shared appState and central operational helpers.
+
+
 
 const RENTAL_ASSET_CATEGORIES = [
   "Furniture",
@@ -76,7 +76,7 @@ function openInventoryView(id) {
   ];
   const variants = asArray(firstValue(item, ["variants"], []));
   const variantHtml = variants.length
-    ? `<div class="management-list">${variants.map(v => `<div><strong>${esc([v.color, v.size].filter(Boolean).join(" / ") || "Variant")}</strong><small>Qty: ${formatCount(v.quantity)} | ${esc(v.status || "available")}</small></div>`).join("")}</div>`
+    ? `<div class="management-list">${variants.map(v => `<div><strong>${esc([v.color, v.size].filter(Boolean).join(" / ") || "Variant")}</strong><small>Qty: ${formatCount(v.quantity)}${isShop ? ` | Reserved: ${formatCount(v.reserved_quantity || 0)} | Available: ${formatCount(v.available_quantity ?? v.quantity)}` : ''} | ${esc(v.status || "available")}</small></div>`).join("")}</div>`
     : `<p class="muted-text">No variants added.</p>`;
   const componentHtml = isCompositeSet
     ? `<section class="management-form-section"><h4>Components</h4><div class="management-list">${setComponents.map(component => `<div><strong>${esc(firstValue(component, ["component_item_name"], "Rental asset"))}</strong><small>Quantity per set: ${formatCount(firstValue(component, ["quantity_per_set"], 0))}</small></div>`).join("")}</div></section>`
@@ -310,7 +310,7 @@ function openInventoryForm(item = null, mode = "rental") {
       <section class="management-form-section inventory-availability-section"><h4>Availability and Recommendations</h4><p class="form-help">Control where this item can appear without changing whether it is rented or sold.</p>
         <div class="inventory-setting-list">
           <label class="switch-field inventory-setting-row"><input type="checkbox" name="is_event_addon" ${eventAddonEnabled ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="inventory-switch-copy"><span class="switch-label">Available as an event add-on</span><small>Allow this rental or shop item to be included in event packages and booking add-ons.</small></span></label>
-          <label class="switch-field inventory-setting-row"><input type="checkbox" name="ai_builder_enabled" ${aiBuilderEnabled ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="inventory-switch-copy"><span class="switch-label">Allow AI Builder recommendation</span><small>Allow the Custom Package Builder to recommend this item when it matches the customer's preferences.</small></span></label>
+          <label class="switch-field inventory-setting-row"><input type="checkbox" name="ai_builder_enabled" ${aiBuilderEnabled ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="inventory-switch-copy"><span class="switch-label">Show in AI Recommendations</span><small>Allow the Custom Package Builder to recommend this item when it matches the customer's preferences.</small></span></label>
           <label class="switch-field inventory-setting-row"><input type="checkbox" name="is_visible" ${customerVisible ? "checked" : ""}><span class="switch-control" aria-hidden="true"></span><span class="inventory-switch-copy"><span class="switch-label">Visible to customers</span><small>Show this item in the appropriate customer catalogue.</small></span></label>
         </div>
       </section>

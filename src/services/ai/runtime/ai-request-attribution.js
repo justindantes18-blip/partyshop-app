@@ -5,6 +5,8 @@ const AI_FEATURE_LABELS = Object.freeze({
     "Customer Chatbot — Classification Repair",
   customer_chatbot_response:
     "Customer Chatbot — Response Generation",
+  customer_chatbot_transcription:
+    "Customer Chatbot — Speech Transcription",
   ai_budget_estimator:
     "AI Budget Estimator — Recommendation",
   ai_budget_estimator_repair:
@@ -17,8 +19,16 @@ const AI_FEATURE_LABELS = Object.freeze({
     "AI Package Builder — Plan Modification",
   ai_business_insights:
     "AI Business Insights",
+  ai_booking_conflict_analysis:
+    "AI Booking Conflict Analysis",
+  ai_booking_service_timing_estimate:
+    "AI Booking Service Timing Estimate",
   ai_workspace:
-    "AI Workspace",
+    "AI Agent",
+  ai_workspace_transcription:
+    "AI Agent — Speech Transcription",
+  ai_media_caption_image:
+    "AI Media Caption Generator — Image",
   unclassified_openai_request:
     "Unclassified AI Request"
 });

@@ -6,6 +6,24 @@ const test = require("node:test");
 const root = path.resolve(__dirname, "..");
 const read = relativePath => fs.readFileSync(path.join(root, relativePath), "utf8");
 
+const databaseQueryPath = require.resolve("../src/database/query");
+require.cache[databaseQueryPath] = {
+  id: databaseQueryPath,
+  filename: databaseQueryPath,
+  loaded: true,
+  exports: { dbQuery: async () => [] }
+};
+const collectionLedgerPath = require.resolve("../src/services/finance/trusted-collection-ledger");
+require.cache[collectionLedgerPath] = {
+  id: collectionLedgerPath,
+  filename: collectionLedgerPath,
+  loaded: true,
+  exports: {
+    loadTrustedCollectionSummary: async () => ({ total: 0 }),
+    loadTrustedCollectionBuckets: async () => []
+  }
+};
+
 const {
   buildDashboardSalesRange,
   buildDashboardSalesSeries,
@@ -16,6 +34,7 @@ const html = read("public/admin.html");
 const overview = read("public/js/admin/features/ops-overview.js");
 const css = read("public/css/admin.css");
 const route = read("src/routes/admin/admin-dashboard-routes.js");
+const ledger = read("src/services/finance/trusted-collection-ledger.js");
 
 test("dashboard sales ranges use local calendar week, month, and year boundaries", () => {
   const week = buildDashboardSalesRange("week", "2026-08-12");
@@ -66,7 +85,7 @@ test("selected-month KPI maps the trusted total and reconciles its chart series"
   });
 
   assert.equal(response.monthlyRevenue, 6000);
-  assert.equal(response.monthlyRevenueRangeLabel, "August 2026");
+  assert.equal(response.monthlyRevenueRangeLabel, "Payments collected in August 2026");
   assert.equal(
     response.dailySales.reduce((total, row) => total + row.partial_total + row.full_total, 0),
     response.monthlyRevenue
@@ -90,7 +109,7 @@ test("one chart renderer switches titles, fetches selected ranges, and keeps bot
   assert.match(overview, /week:\s*"Weekly Sales Overview"/);
   assert.match(overview, /month:\s*"Monthly Sales Overview"/);
   assert.match(overview, /year:\s*"Yearly Sales Overview"/);
-  assert.match(overview, /API\.dashboardRange\(dashboardSalesPeriod, formatDashboardSalesAnchor/);
+  assert.match(overview, /API\.dashboardRange\(requestedPeriod, requestedAnchor\)/);
   assert.match(overview, /Partial Payments/);
   assert.match(overview, /Full \/ Final Payments/);
   assert.match(overview, /dashMonthlyRevenueSub", dashboard\.monthlyRevenueRangeLabel/);
@@ -103,8 +122,28 @@ test("dashboard range aggregation remains protected and shared-ledger authoritat
   assert.match(route, /loadTrustedCollectionSummary/);
   assert.match(route, /loadTrustedCollectionBuckets/);
   assert.match(route, /monthlyRevenueSummary/);
-  assert.match(route, /monthlyRange\.startSql/);
+  assert.match(route, /monthlyRange\.startBound/);
+  assert.match(route, /monthlyRange\.endBoundExclusive/);
   assert.match(route, /bookingDistributionRows/);
+});
+
+test("selected anchor month filters event widgets by event_date", () => {
+  assert.ok((route.match(/DATE\(event_date\) BETWEEN \? AND \?/g) || []).length >= 3);
+  assert.match(route, /eventMonthLabel:\s*\n\s*monthlyRange\.label/);
+  assert.match(overview, /dashTotalBookingsSub/);
+  assert.match(overview, /dashBookingDistributionSub/);
+  assert.match(overview, /dashBookingStatusTitle/);
+  assert.doesNotMatch(overview, /recentBookings\)\.length\s*\?[^:]+:\s*bookings\.slice/);
+});
+
+test("event month navigation reloads the dashboard while revenue remains collection-date based", () => {
+  assert.match(overview, /shiftDashboardSalesRange[\s\S]*loadDashboardSalesRange\(\)/);
+  assert.match(overview, /fetchJson\(API\.dashboardRange\(requestedPeriod, requestedAnchor\)\)/);
+  assert.match(route, /loadTrustedCollectionSummary\(\{[\s\S]*monthlyRange\.startBound[\s\S]*monthlyRange\.endBoundExclusive/);
+  assert.match(ledger, /collected_at/);
+  assert.doesNotMatch(ledger, /event_date/);
+  assert.match(html, /id="dashMonthlyRevenueSub"/);
+  assert.match(html, /id="dashBookingStatusTitle"/);
 });
 
 test("range UI remains CSP-safe", () => {

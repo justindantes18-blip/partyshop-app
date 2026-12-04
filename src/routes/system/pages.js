@@ -5,6 +5,14 @@ const {
   PUBLIC_DIR
 } = require("../../config/paths");
 
+const {
+  requireMediaUploader
+} = require("../media/media-upload-routes");
+
+const {
+  requireCustomer
+} = require("../../middleware/auth");
+
 const pageRoutes = express.Router();
 
 pageRoutes.get("/", (req, res) => {
@@ -23,6 +31,32 @@ pageRoutes.get(
       path.join(
         PUBLIC_DIR,
         "admin.html"
+      )
+    );
+  }
+);
+
+pageRoutes.get(
+  "/admin/customer-media",
+  requireMediaUploader,
+  (req, res) => {
+    res.sendFile(
+      path.join(
+        PUBLIC_DIR,
+        "admin.html"
+      )
+    );
+  }
+);
+
+pageRoutes.get(
+  "/my-media",
+  requireCustomer,
+  (req, res) => {
+    res.sendFile(
+      path.join(
+        PUBLIC_DIR,
+        "index.html"
       )
     );
   }

@@ -14,6 +14,12 @@ const {
 } = require("../../../services/booking/trusted-booking-analytics");
 
 const {
+  loadTrustedServicePerformance
+} = require(
+  "../../../services/services/trusted-service-analytics"
+);
+
+const {
   loadBusinessInsightSettings
 } = require("../../../services/ai/business-insights/business-insight-settings");
 
@@ -21,11 +27,14 @@ const {
   BUSINESS_SQL_UTC_OFFSET,
   BUSINESS_SQL_LOCAL_OFFSET,
   getBusinessDateKey,
+  getBusinessMonthUtcRange,
   dateToMonthKey,
   dateToMonthLabel,
   addMonths,
   getMonthStart
-} = require("../../../services/ai/business-insights/business-insight-periods");
+} = require(
+  "../../../services/ai/business-insights/business-insight-periods"
+);
 
 const {
   createBusinessInsightForecasting
@@ -137,13 +146,18 @@ try {
         insightSettings.localTimezone
       );
 
-    const [collectionYear, collectionMonth] =
-      businessToday.split("-").map(Number);
-    const collectionMonthLastDay =
-      new Date(collectionYear, collectionMonth, 0).getDate();
+    const collectionMonthUtcRange =
+      getBusinessMonthUtcRange(
+        new Date(),
+        insightSettings.localTimezone
+      );
+
     const currentCollectionMonthRange = {
-      startBound: `${businessToday.slice(0, 7)}-01 00:00:00`,
-      endBound: `${businessToday.slice(0, 7)}-${String(collectionMonthLastDay).padStart(2, "0")} 23:59:59`
+      startBound:
+        collectionMonthUtcRange.start,
+
+      endBoundExclusive:
+        collectionMonthUtcRange.end
     };
 
     const seasonalOccasionRows =
@@ -397,76 +411,10 @@ try {
       WHERE LOWER(status) = 'pending'
     `);
 
-      const serviceDemandRows = await dbQuery(`
-        SELECT
-          bss.service_id,
-
-          COALESCE(
-            MAX(NULLIF(TRIM(s.service_name), '')),
-            MAX(NULLIF(TRIM(bss.service_name_snapshot), '')),
-            'Unlisted Service'
-          ) AS service_name,
-
-          COALESCE(
-            MAX(NULLIF(TRIM(s.category), '')),
-            MAX(NULLIF(TRIM(bss.category_snapshot), '')),
-            ''
-          ) AS category,
-
-          'service' AS item_type,
-
-          COUNT(
-            DISTINCT bss.booking_id
-          ) AS booking_count,
-
-          COALESCE(
-            SUM(bss.quantity),
-            0
-          ) AS total_quantity,
-
-          COALESCE(
-            SUM(
-              CASE
-                WHEN bss.data_quality IN (
-                  'verified_snapshot',
-                  'manual_correction'
-                )
-                THEN COALESCE(
-                  bss.total_value,
-                  0
-                )
-                ELSE 0
-              END
-            ),
-            0
-          ) AS attributed_revenue
-
-        FROM booking_service_selections bss
-
-        INNER JOIN bookings b
-          ON b.id = bss.booking_id
-
-        LEFT JOIN services s
-          ON s.id = bss.service_id
-
-        WHERE LOWER(
-          COALESCE(b.status, '')
-        ) NOT IN (
-          'awaiting_payment',
-          'cancelled',
-          'canceled'
-        )
-
-        GROUP BY bss.service_id
-
-        ORDER BY
-          booking_count DESC,
-          total_quantity DESC,
-          attributed_revenue DESC,
-          service_name ASC
-
-        LIMIT 12
-      `);
+    const serviceDemandRows =
+      await loadTrustedServicePerformance({
+        limit: 12
+      });
 
     const eventTypeRows = await dbQuery(`
       SELECT
@@ -978,14 +926,38 @@ try {
           product.sales_revenue
       }));
 
-    const serviceDemand = (serviceDemandRows || []).map(row => ({
-      service_name: String(row.service_name || "Unlisted Service").trim(),
-      category: String(row.category || "").trim(),
-      item_type: String(row.item_type || "").trim(),
-      booking_count: toNumber(row.booking_count),
-      total_quantity: toNumber(row.total_quantity),
-      attributed_revenue: toNumber(row.attributed_revenue)
-    }));
+    const serviceDemand =
+      (serviceDemandRows || [])
+        .map(row => ({
+          service_name:
+            String(
+              row.service_name ||
+              "Unlisted Service"
+            ).trim(),
+
+          category:
+            String(
+              row.category || ""
+            ).trim(),
+
+          item_type:
+            "service",
+
+          booking_count:
+            toNumber(
+              row.booking_count
+            ),
+
+          total_quantity:
+            toNumber(
+              row.total_quantity
+            ),
+
+          attributed_revenue:
+            toNumber(
+              row.attributed_booked_value
+            )
+        }));
 
     const serviceCategoryDemand = Array.from(
       serviceDemand.reduce((categories, service) => {

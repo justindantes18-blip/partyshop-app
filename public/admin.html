@@ -1,48 +1,71 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
+  <base href="/">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Yus Party Shop Management Console</title>
+  <title>YUS Party Favors Management Console</title>
+  <script src="js/admin/core/ops-theme-preload.js"></script>
+  <link rel="icon" type="image/png" href="./images/yus-logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0,0" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" defer></script>
-  <script src="/vendor/simplewebauthn/index.umd.min.js"defer></script>
+  <script src="/vendor/simplewebauthn/index.umd.min.js" defer></script>
   <script src="js/shared/custom-request-helpers.js" defer></script>
+  <script src="js/shared/realtime-client.js" defer></script>
+  <script src="js/shared/business-availability.js" defer></script>
+<script src="js/shared/calendar-days.js"></script>
+  <script src="js/shared/voice-transcription.js" defer></script>
   <script src="js/admin/core/ops-formatters.js" defer></script>
   <script src="js/admin/core/ops-client.js" defer></script>
   <script src="js/admin/core/ops-interface.js" defer></script>
+  <script src="js/admin/core/ops-realtime.js" defer></script>
   <script src="js/admin/features/ops-session.js" defer></script>
   <script src="js/admin/features/ops-account.js" defer></script>
+  <script src="js/admin/features/ops-account-management.js" defer></script>
   <script src="js/admin/features/ops-routing.js" defer></script>
   <script src="js/admin/features/ops-notices.js" defer></script>
   <script src="js/admin/features/ops-config.js" defer></script>
+<script src="js/admin/features/closure-calendar.js"></script>
   <script src="js/admin/features/ops-audit-trail.js" defer></script>
   <script src="js/admin/features/ops-client-records.js" defer></script>
+  <script src="js/admin/features/ops-customer-media.js" defer></script>
   <script src="js/admin/features/ops-overview.js" defer></script>
+  <script src="js/admin/features/ops-booking-conflicts.js" defer></script>
   <script src="js/admin/features/ops-booking-desk.js" defer></script>
   <script src="js/admin/features/ops-ledger.js" defer></script>
+<script defer src="/js/shared/refund-chat.js"></script>
+  <script defer src="/js/admin/features/ops-refunds.js"></script>
   <script src="js/admin/features/ops-stock-control.js" defer></script>
   <script src="js/admin/features/ops-service-manager.js" defer></script>
   <script src="js/admin/features/ops-package-manager.js" defer></script>
   <script src="js/admin/features/ops-request-desk.js" defer></script>
   <script src="js/admin/features/ops-ai-workspace.js" defer></script>
+  <script src="js/admin/features/ops-media-caption.js" defer></script>
   <script src="js/admin/features/ops-intelligence.js" defer></script>
+  <script src="js/admin/features/ops-video-studio.js" defer></script>
   <script src="js/admin/ops-app.js" defer></script>
   <link rel="stylesheet" href="./css/admin.css">
+  <link rel="stylesheet" href="./css/customer-media.css">
+  <link rel="stylesheet" href="./css/video-studio.css">
+  <link rel="stylesheet" href="./css/media-caption.css">
+  <link rel="stylesheet" href="./css/refund-chat.css">
   <link rel="stylesheet" href="./css/booking-fulfillment.css">
 </head>
 <body class="auth-pending">
   <section class="admin-auth-screen is-hidden" id="adminAuthScreen" aria-labelledby="adminAuthTitle">
+    <button type="button" class="icon-btn admin-login-theme-toggle" id="adminLoginThemeToggle" aria-label="Switch to Light Mode" aria-pressed="true" title="Switch to Light Mode">
+      <span class="material-symbols-rounded" id="adminLoginThemeIcon" aria-hidden="true">light_mode</span>
+    </button>
     <div class="admin-auth-layout">
       <article class="admin-auth-hero glass-card">
         <div class="admin-auth-hero-top">
           <div class="admin-auth-brand">
-            <span class="brand-mark"><span class="material-symbols-rounded">celebration</span></span>
+            <img class="admin-auth-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
             <div class="brand-copy">
-              <strong>Yus Party Shop</strong>
+              <strong>YUS Party Favors</strong>
               <small>Management Console</small>
             </div>
           </div>
@@ -92,7 +115,7 @@
             <span>Email Address</span>
             <div class="admin-auth-input-wrap admin-auth-input-shell">
               <span class="material-symbols-rounded admin-auth-leading-icon">mail</span>
-              <input class="admin-auth-control" type="email" id="adminLoginEmail" name="email" autocomplete="username" placeholder="admin@yuspartyshop.com" required aria-required="true">
+              <input class="admin-auth-control" type="email" id="adminLoginEmail" name="email" autocomplete="username" placeholder="Email" required aria-required="true">
             </div>
           </label>
 
@@ -141,27 +164,50 @@
   <div class="admin-shell is-hidden" id="adminShell" aria-hidden="true">
     <aside class="admin-sidebar" id="adminSidebar">
       <button type="button" class="brand-block" data-page-target="dashboard" aria-label="Go to dashboard">
-        <span class="brand-mark"><span class="material-symbols-rounded">celebration</span></span>
+        <img class="admin-brand-logo" src="./images/yus-logo.png" alt="YUS Party Favors" width="500" height="500">
         <span class="brand-copy">
-          <strong>Yus Party Shop</strong>
+          <strong>YUS Party Favors</strong>
           <small>Management Console</small>
         </span>
       </button>
 
       <nav class="sidebar-nav" aria-label="Management navigation">
-        <button type="button" class="nav-item is-active" data-page-target="dashboard"><span class="material-symbols-rounded">dashboard</span><span>Dashboard</span></button>
-        <button type="button" class="nav-item" data-page-target="bookings"><span class="material-symbols-rounded">event_note</span><span>Bookings & Rentals</span></button>
-        <button type="button" class="nav-item" data-page-target="packages"><span class="material-symbols-rounded">inventory_2</span><span>Packages</span></button>
-        <button type="button" class="nav-item" data-page-target="services"><span class="material-symbols-rounded">design_services</span><span>Services</span></button>
-        <button type="button" class="nav-item" data-page-target="inventory"><span class="material-symbols-rounded">inventory</span><span>Rental Assets</span></button>
-        <button type="button" class="nav-item" data-page-target="shop-items"><span class="material-symbols-rounded">storefront</span><span>Shop Products</span></button>
-        <button type="button" class="nav-item" data-page-target="transactions"><span class="material-symbols-rounded">receipt_long</span><span>Transactions</span></button>
-        <button type="button" class="nav-item" data-page-target="customers"><span class="material-symbols-rounded">groups</span><span>Customers</span></button>
-        <button type="button" class="nav-item" data-page-target="requests"><span class="material-symbols-rounded">assignment_add</span><span>Custom Requests</span></button>
-        <button type="button" class="nav-item" data-page-target="ai-workspace"><span class="material-symbols-rounded">smart_toy</span><span>AI Workspace</span></button>
-        <button type="button" class="nav-item" data-page-target="ai"><span class="material-symbols-rounded">query_stats</span><span>AI Business Insights</span></button>
-        <button type="button" class="nav-item" data-page-target="activity"><span class="material-symbols-rounded">history</span><span>Activity Logs</span></button>
-        <button type="button" class="nav-item" data-page-target="settings"><span class="material-symbols-rounded">store</span><span>Shop Settings</span></button>
+        <section class="sidebar-nav-group" aria-labelledby="sidebar-group-overview">
+          <h2 class="sidebar-nav-label" id="sidebar-group-overview">OVERVIEW</h2>
+          <button type="button" class="nav-item is-active" data-page-target="dashboard"><span class="material-symbols-rounded">dashboard</span><span>Dashboard</span></button>
+        </section>
+
+        <section class="sidebar-nav-group" aria-labelledby="sidebar-group-booking-operations">
+          <h2 class="sidebar-nav-label" id="sidebar-group-booking-operations">BOOKING OPERATIONS</h2>
+          <button type="button" class="nav-item" data-page-target="bookings"><span class="material-symbols-rounded">event_note</span><span>Bookings & Rentals</span></button>
+          <button type="button" class="nav-item" data-page-target="transactions"><span class="material-symbols-rounded">receipt_long</span><span>Transactions</span></button>
+          <button type="button" class="nav-item" data-page-target="customers"><span class="material-symbols-rounded">groups</span><span>Customers</span></button>
+          <button type="button" class="nav-item" data-page-target="customer-media" data-customer-media-role-only hidden><span class="material-symbols-rounded">photo_library</span><span>Customer Media</span></button>
+          <button type="button" class="nav-item" data-page-target="requests"><span class="material-symbols-rounded">assignment_add</span><span>Custom Requests</span></button>
+        </section>
+
+        <section class="sidebar-nav-group" aria-labelledby="sidebar-group-offerings">
+          <h2 class="sidebar-nav-label" id="sidebar-group-offerings">OFFERINGS</h2>
+          <button type="button" class="nav-item" data-page-target="packages"><span class="material-symbols-rounded">inventory_2</span><span>Packages</span></button>
+          <button type="button" class="nav-item" data-page-target="services"><span class="material-symbols-rounded">design_services</span><span>Services</span></button>
+          <button type="button" class="nav-item" data-page-target="inventory"><span class="material-symbols-rounded">inventory</span><span>Rental Assets</span></button>
+          <button type="button" class="nav-item" data-page-target="shop-items"><span class="material-symbols-rounded">storefront</span><span>Shop Products</span></button>
+        </section>
+
+        <section class="sidebar-nav-group" aria-labelledby="sidebar-group-ai-tools">
+          <h2 class="sidebar-nav-label" id="sidebar-group-ai-tools">AI TOOLS</h2>
+          <button type="button" class="nav-item" data-page-target="ai-workspace"><span class="material-symbols-rounded">smart_toy</span><span>AI Agent</span></button>
+          <button type="button" class="nav-item" data-page-target="ai-caption"><span class="material-symbols-rounded">auto_awesome</span><span>AI Caption Generator</span></button>
+          <button type="button" class="nav-item" data-page-target="video-studio"><span class="material-symbols-rounded">movie_edit</span><span>AI Video Studio</span></button>
+          <button type="button" class="nav-item" data-page-target="ai"><span class="material-symbols-rounded">query_stats</span><span>AI Business Insights</span></button>
+        </section>
+
+        <section class="sidebar-nav-group" aria-labelledby="sidebar-group-administration">
+          <h2 class="sidebar-nav-label" id="sidebar-group-administration">ADMINISTRATION</h2>
+          <button type="button" class="nav-item" data-page-target="account-management" data-admin-role-only hidden><span class="material-symbols-rounded">manage_accounts</span><span>Account Management</span></button>
+          <button type="button" class="nav-item" data-page-target="activity"><span class="material-symbols-rounded">history</span><span>Activity Logs</span></button>
+          <button type="button" class="nav-item" data-page-target="settings"><span class="material-symbols-rounded">store</span><span>Shop Settings</span></button>
+        </section>
       </nav>
 
       <div class="sidebar-alerts" id="sidebarAlerts"></div>
@@ -192,6 +238,9 @@
             <button type="button" class="icon-btn" id="requestShortcutBtn" aria-label="Custom Requests" aria-expanded="false" aria-controls="requestShortcutDropdown"><span class="material-symbols-rounded">assignment_add</span><span class="badge-dot" id="requestBadge">0</span></button>
             <div class="notif-dropdown request-shortcut-dropdown" id="requestShortcutDropdown"></div>
           </div>
+          <button type="button" class="icon-btn admin-header-theme-toggle" id="adminHeaderThemeToggle" aria-label="Switch to Light Mode" aria-pressed="true" title="Switch to Light Mode">
+            <span class="material-symbols-rounded" id="adminHeaderThemeIcon" aria-hidden="true">light_mode</span>
+          </button>
           <div class="profile-wrap">
             <button type="button" class="profile-btn" id="profileBtn" aria-label="Open account menu" aria-haspopup="true" aria-expanded="false" aria-controls="profileMenu">
               <span class="avatar" id="adminAvatarInitial">A</span>
@@ -225,8 +274,8 @@
           </div>
 
           <div class="kpi-grid four">
-            <article class="kpi-card glow-pink clickable-card" data-page-target="bookings" data-shortcut-filter="all-bookings" role="button" tabindex="0"><span class="kpi-icon material-symbols-rounded">event_note</span><div><small>Total Bookings</small><strong id="dashTotalBookings">—</strong><span>All recorded bookings</span></div></article>
-            <article class="kpi-card glow-violet clickable-card" data-page-target="bookings" data-shortcut-filter="upcoming-bookings" role="button" tabindex="0"><span class="kpi-icon material-symbols-rounded">event_available</span><div><small>Upcoming Events</small><strong id="dashUpcomingEvents">—</strong><span>Scheduled ahead</span></div></article>
+            <article class="kpi-card glow-pink clickable-card" data-page-target="bookings" data-shortcut-filter="all-bookings" role="button" tabindex="0"><span class="kpi-icon material-symbols-rounded">event_note</span><div><small>Total Bookings</small><strong id="dashTotalBookings">—</strong><span id="dashTotalBookingsSub">Events in selected month</span></div></article>
+            <article class="kpi-card glow-violet clickable-card" data-page-target="bookings" data-shortcut-filter="upcoming-bookings" role="button" tabindex="0"><span class="kpi-icon material-symbols-rounded">event_available</span><div><small>Upcoming Events</small><strong id="dashUpcomingEvents">—</strong><span id="dashUpcomingEventsSub">Scheduled in selected month</span></div></article>
             <article class="kpi-card glow-blue clickable-card" data-page-target="transactions" data-shortcut-filter="monthly-revenue" role="button" tabindex="0"><span class="kpi-icon material-symbols-rounded">account_balance_wallet</span><div><small>Monthly Revenue</small><strong id="dashMonthlyRevenue">—</strong><span id="dashMonthlyRevenueSub">Loading…</span></div></article>
             <article class="kpi-card glow-pink clickable-card" data-page-target="requests" data-shortcut-filter="pending-requests" role="button" tabindex="0"><span class="kpi-icon material-symbols-rounded">forum</span><div><small>Pending Custom Requests</small><strong id="dashPendingRequests">—</strong><span>Need review</span></div></article>
           </div>
@@ -249,14 +298,14 @@
               <div class="chart-box"><canvas id="dashboardSalesChart"></canvas></div>
             </article>
             <article class="glass-card chart-card">
-              <div class="card-head"><div><h3>Booking Distribution by Event Type</h3><p>Booking counts grouped by event type.</p></div></div>
+              <div class="card-head"><div><h3>Booking Distribution by Event Type</h3><p id="dashBookingDistributionSub">Events in the selected month, grouped by event type.</p></div></div>
               <div class="donut-layout"><div class="chart-box donut-box"><canvas id="dashboardBookingChart"></canvas></div><div class="legend-list" id="dashboardBookingLegend"></div></div>
             </article>
           </div>
 
           <div class="dashboard-grid bottom">
             <article class="glass-card table-card">
-              <div class="card-head"><h3>Recent Booking Status</h3><button class="text-link" type="button" data-page-target="bookings">View all →</button></div>
+              <div class="card-head"><h3 id="dashBookingStatusTitle">Bookings in selected month</h3><button class="text-link" type="button" data-page-target="bookings">View all →</button></div>
               <div class="table-wrap"><table><thead><tr><th>Customer</th><th>Event Type</th><th>Event Date</th><th>Payment</th><th>Status</th></tr></thead><tbody id="dashboardBookingsBody"><tr><td colspan="5" class="table-empty">Loading bookings...</td></tr></tbody></table></div>
             </article>
             <article class="glass-card table-card">
@@ -283,10 +332,41 @@
               <div class="calendar-legend"><span><i class="dot pink"></i>High</span><span><i class="dot blue"></i>Moderate</span><span><i class="dot violet"></i>Low</span><span><i class="dot muted"></i>Selected</span></div>
             </article>
           </div>
+          <section class="booking-conflict-panel" id="bookingConflictPanel" aria-labelledby="bookingConflictHeading">
+            <div class="booking-conflict-panel__head">
+              <div class="booking-conflict-panel__heading">
+          <h3 id="bookingConflictHeading">Operational Schedule Review</h3>
+          <p>Operational schedule risks based on shared Service Teams, trusted timing, and travel evidence, with optional AI assistance.</p>
+              </div>
+              <span class="booking-conflict-panel__count" id="bookingConflictCount" aria-live="polite"></span>
+            </div>
+            <div class="booking-conflict-panel__body" id="bookingConflictList" aria-live="polite" aria-busy="true">
+              <p class="booking-conflict-state">Loading operational schedule review...</p>
+            </div>
+          </section>
           <article class="glass-card table-card">
             <div class="tabs"><button class="tab is-active" type="button" data-booking-status="">All Bookings</button><button class="tab" type="button" data-booking-status="for_release">For Release/Delivery</button><button class="tab" type="button" data-booking-status="active_rentals">Active Rentals</button><button class="tab" type="button" data-booking-status="due_today">Due Today</button><button class="tab" type="button" data-booking-status="overdue_returns">Overdue Returns</button><button class="tab" type="button" data-booking-status="returned">Returned</button><button class="tab" type="button" data-booking-status="completed">Completed</button><button class="tab" type="button" data-booking-status="cancelled">Cancelled</button></div>
             <div class="filters-grid">
-              <label>Date Range<input type="text" id="bookingDateFilter" placeholder="YYYY, YYYY-MM, YYYY-MM-DD, or date range"></label>
+              <div class="date-range-field" data-date-filter="booking">
+                <label for="bookingDateFilter">Date Range
+                  <select id="bookingDateFilter" aria-describedby="bookingDateSummary bookingDateError">
+                    <option value="all" selected>All Dates</option>
+                    <option value="today">Today</option>
+                    <option value="this_week">This Week</option>
+                    <option value="this_month">This Month</option>
+                    <option value="last_month">Last Month</option>
+                    <option value="this_year">This Year</option>
+                    <option value="last_year">Last Year</option>
+                    <option value="custom">Custom Range</option>
+                  </select>
+                </label>
+                <div class="date-range-custom-inputs" id="bookingDateCustomGroup" hidden>
+                  <label for="bookingDateFrom">From Date<input type="date" id="bookingDateFrom"></label>
+                  <label for="bookingDateTo">To Date<input type="date" id="bookingDateTo"></label>
+                </div>
+                <p class="date-range-summary" id="bookingDateSummary" aria-live="polite">All recorded dates</p>
+                <p class="date-range-error" id="bookingDateError" role="alert" hidden></p>
+              </div>
               <label>Event Type<select id="bookingEventFilter"><option value="">All Types</option></select></label>
               <label>Payment Status<select id="bookingPaymentFilter"><option value="">All Statuses</option></select></label>
               <label class="wide">Search<input type="search" id="bookingSearch" placeholder="Search booking code, customer, or event..."></label>
@@ -324,8 +404,8 @@
         </section>
 
         <section class="page-panel page" id="page-transactions" data-title="Transactions" data-crumb="Transactions">
-          <div class="page-heading"><div><h2>Transactions</h2><p>Track payments, receipts, booking transactions, and sales orders.</p></div></div>
-<div class="kpi-grid five">
+          <div class="page-heading"><div><h2>Transactions</h2><p>Track payments, receipts, booking transactions, sales orders, and refund requests.</p></div><div class="page-heading-actions"><button type="button" class="btn-secondary txn-refunds-shortcut" id="txnJumpRefundsBtn"><span class="material-symbols-rounded" aria-hidden="true">currency_exchange</span><span>Refund Requests</span><span class="tab-count-badge" id="txnRefundPendingHeaderBadge" hidden>0</span></button></div></div>
+<div class="kpi-grid five transactions-kpis">
   <article class="kpi-card glow-pink">
     <span class="kpi-icon material-symbols-rounded">receipt_long</span>
     <div>
@@ -366,14 +446,132 @@
 
 <div class="dashboard-grid"><article class="glass-card chart-card">
   <div class="card-head"><h3 id="transactionsMonthlyTitle">Collections by Month</h3><span class="chip" id="transactionsMonthlyRange">Loading range</span></div><div class="chart-box"><canvas id="transactionsMonthlyChart"></canvas></div></article><article class="glass-card chart-card"><div class="card-head"><div><h3>Collections by Source / Category</h3><p>Shows where collected payments came from.</p></div></div><div class="donut-layout"><div class="chart-box donut-box"><canvas id="transactionsMethodChart"></canvas></div><div class="legend-list" id="transactionsMethodLegend"></div></div></article></div>
-          <article class="glass-card table-card" id="transactionsReceiptsCard"><div class="tabs"><button class="tab is-active" type="button" data-transaction-tab="all">All Receipts</button><button class="tab" type="button" data-transaction-tab="booking">Booking / Rental Payments</button><button class="tab" type="button" data-transaction-tab="sales">Sales Orders / Shop Item Orders</button><button class="tab" type="button" data-transaction-tab="balances">Partial / Unpaid Balances</button></div><div class="filters-grid"><label>Date Range<input type="text" id="txnDateFilter" placeholder="YYYY, YYYY-MM, YYYY-MM-DD, or date range"></label><label>Payment Stage<select id="txnTypeFilter"><option value="">All Stages</option></select></label><label>Source / Category<select id="txnSourceFilter"><option value="">All Sources / Categories</option></select></label><label>Status<select id="txnStatusFilter"><option value="">All Statuses</option></select></label><label class="wide">Search<input type="search" id="txnSearch" placeholder="Search transactions..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="txnApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="txnResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Reference Code</th><th>Customer</th><th>Amount Paid</th><th>Balance After</th><th>Payment Method</th><th>Source / Category</th><th>Status</th><th>Actions</th></tr></thead><tbody id="transactionsBody"><tr><td colspan="8" class="table-empty">Loading transactions...</td></tr></tbody></table></div></article>
+          <article class="glass-card table-card" id="transactionsReceiptsCard"><div class="tabs"><button class="tab is-active" type="button" data-transaction-tab="all">All Receipts</button><button class="tab" type="button" data-transaction-tab="booking">Booking / Rental Payments</button><button class="tab" type="button" data-transaction-tab="sales">Sales Orders / Shop Item Orders</button><button class="tab" type="button" data-transaction-tab="balances">Partial / Unpaid Balances</button><button class="tab" type="button" data-transaction-tab="refunds">Refund Requests <span class="tab-count-badge" id="txnRefundPendingTabBadge" hidden>0</span></button></div><div class="filters-grid"><div class="date-range-field" data-date-filter="txn"><label for="txnDateFilter">Date Range<select id="txnDateFilter" aria-describedby="txnDateSummary txnDateError"><option value="all">All Dates</option><option value="today">Today</option><option value="this_week">This Week</option><option value="this_month">This Month</option><option value="last_month">Last Month</option><option value="this_year" selected>This Year</option><option value="last_year">Last Year</option><option value="custom">Custom Range</option></select></label><div class="date-range-custom-inputs" id="txnDateCustomGroup" hidden><label for="txnDateFrom">From Date<input type="date" id="txnDateFrom"></label><label for="txnDateTo">To Date<input type="date" id="txnDateTo"></label></div><p class="date-range-summary" id="txnDateSummary" aria-live="polite"></p><p class="date-range-error" id="txnDateError" role="alert" hidden></p></div><label>Payment Stage<select id="txnTypeFilter"><option value="">All Stages</option></select></label><label>Source / Category<select id="txnSourceFilter"><option value="">All Sources / Categories</option></select></label><label>Status<select id="txnStatusFilter"><option value="">All Statuses</option></select></label><label class="wide">Search<input type="search" id="txnSearch" placeholder="Search transactions..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="txnApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="txnResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Reference Code</th><th>Customer</th><th>Amount Paid</th><th>Balance After</th><th>Payment Method</th><th>Source / Category</th><th>Status</th><th>Actions</th></tr></thead><tbody id="transactionsBody"><tr><td colspan="8" class="table-empty">Loading transactions...</td></tr></tbody></table></div></article>
           <article class="glass-card table-card" id="transactionsSalesCard"><div class="card-head"><h3>Sales Orders / Shop Item Orders</h3><p id="salesOrdersCardNote">Sold shop item records remain under Transactions.</p></div><div class="table-wrap"><table><thead><tr><th>Order No.</th><th>Customer</th><th>Items Bought</th><th>Quantity</th><th>Total</th><th>Payment Method</th><th>Source / Category</th><th>Status</th><th>Actions</th></tr></thead><tbody id="salesOrdersBody"><tr><td colspan="9" class="table-empty">Loading sales orders...</td></tr></tbody></table></div></article>
+          <article class="glass-card table-card" id="refundRequestsCard"><div class="card-head"><div><h3>Refund Management</h3><p>Review customer requests and process in-person cash claiming. Physical ID check and signed physical acknowledgment are required.</p></div></div><div id="refundRequestsBody">Loading refund requests...</div></article>
         </section>
 
         <section class="page-panel page" id="page-customers" data-title="Customers" data-crumb="Customers">
           <div class="page-heading"><div><h2>Customers</h2><p>View customer records, booking history, and order history.</p></div></div>
           <div class="kpi-grid four"><article class="kpi-card glow-pink"><span class="kpi-icon material-symbols-rounded">groups</span><div><small>Total Customers</small><strong id="customerTotal">—</strong><span>Registered customers</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">person_check</span><div><small>Active Customers</small><strong id="customerActive">—</strong><span>With at least one booking</span></div></article><article class="kpi-card glow-violet"><span class="kpi-icon material-symbols-rounded">repeat</span><div><small>Returning Customers</small><strong id="customerReturning">—</strong><span>Booked more than once</span></div></article><article class="kpi-card glow-blue"><span class="kpi-icon material-symbols-rounded">event_upcoming</span><div><small>Customers with Upcoming Events</small><strong id="customerUpcoming">—</strong><span>Scheduled ahead</span></div></article></div>
           <article class="glass-card table-card"><div class="filters-grid"><label>Customer Type<select id="customerTypeFilter"><option value="">All Types</option></select></label><label>Booking Activity<select id="customerActivityFilter"><option value="">All Activity</option><option value="active">Has bookings</option><option value="none">No bookings</option><option value="returning">Returning</option></select></label><label>Event Preference<select id="customerEventFilter"><option value="">All Preferences</option></select></label><label>Status<select id="customerStatusFilter"><option value="">All Statuses</option></select></label><label class="wide">Search<input type="search" id="customerSearch" placeholder="Search customer name, email, or phone..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="customerApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="customerResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Customer</th><th>Contact Number</th><th>Email Address</th><th>Total Bookings</th><th>Total Spent</th><th>Last Booking</th><th>Upcoming Event</th><th>Status</th></tr></thead><tbody id="customersBody"><tr><td colspan="8" class="table-empty">Loading customers...</td></tr></tbody></table></div></article>
+        </section>
+
+        <section class="page-panel page" id="page-customer-media" data-title="Customer Media" data-crumb="Customer Media" data-customer-media-role-only hidden>
+          <div class="page-heading">
+            <div>
+              <h2>Customer Media</h2>
+              <p>Manage customer event photos, videos, and archives from a customer-first workspace.</p>
+            </div>
+          </div>
+
+          <div id="customerMediaDirectoryView">
+            <article class="glass-card table-card">
+              <div class="customer-media-toolbar">
+                <label class="customer-media-search">
+                  <span>Search Customers</span>
+                  <input type="search" id="customerMediaSearch" placeholder="Search customer name, email, or customer ID…">
+                </label>
+                <span class="customer-media-directory-count" id="customerMediaQualifiedCount">Loading service customers…</span>
+              </div>
+              <div class="customer-media-customer-grid" id="customerMediaDirectory">
+                <div class="customer-media-empty">Loading customers…</div>
+              </div>
+            </article>
+          </div>
+
+          <div id="customerMediaManagerView" hidden>
+            <article class="glass-card table-card">
+              <div class="customer-media-detail-heading">
+                <div>
+                  <span class="eyebrow">Customer Media</span>
+                  <h3 id="customerMediaCustomerName">Customer</h3>
+                  <div class="customer-media-customer-identity">
+                    <span id="customerMediaCustomerEmail">—</span>
+                    <span id="customerMediaCustomerCode">—</span>
+                  </div>
+                </div>
+                <button type="button" class="btn-ghost" id="customerMediaBack"><span class="material-symbols-rounded">arrow_back</span>Back to Customers</button>
+              </div>
+
+              <div class="customer-media-detail-grid">
+                <section class="customer-media-section-card" aria-labelledby="customerMediaEventsTitle">
+                  <div class="customer-media-section-heading">
+                    <div>
+                      <span class="customer-media-step">Step 1</span>
+                      <h3 id="customerMediaEventsTitle">Select a Service Event</h3>
+                      <p>Choose the event these files belong to.</p>
+                    </div>
+                  </div>
+                  <div class="customer-media-event-list" id="customerMediaEventList">
+                    <div class="customer-media-empty">Loading service events…</div>
+                  </div>
+                </section>
+
+                <form class="customer-media-upload-card customer-media-section-card" id="customerMediaUploadForm">
+                  <div class="customer-media-section-heading">
+                    <div>
+                      <span class="customer-media-step">Step 2</span>
+                      <h3>Upload Photos, Videos &amp; Archives</h3>
+                      <p>Review the destination, then add up to 50 files.</p>
+                    </div>
+                  </div>
+
+                  <section class="customer-media-selected-event" aria-labelledby="customerMediaUploadingToTitle">
+                    <span class="customer-media-summary-label" id="customerMediaUploadingToTitle">Uploading to</span>
+                    <div id="customerMediaSelectedEvent">
+                      Select one of this customer's service events before uploading.
+                    </div>
+                  </section>
+
+                  <div class="customer-media-drop-zone" id="customerMediaDropZone" aria-describedby="customerMediaDropHelp">
+                    <input id="customerMediaFile" class="customer-media-native-file" type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.zip,image/jpeg,image/png,image/webp,video/mp4,video/quicktime,application/zip,application/x-zip-compressed" multiple>
+                    <span class="customer-media-drop-icon material-symbols-rounded" aria-hidden="true">add_photo_alternate</span>
+                    <strong>Drop media here</strong>
+                    <span>or</span>
+                    <button type="button" class="btn-secondary" id="customerMediaBrowse">
+                      <span class="material-symbols-rounded">folder_open</span>
+                      Browse Media
+                    </button>
+                    <small id="customerMediaDropHelp">JPG, JPEG, PNG, WEBP up to 25 MB · MP4, MOV, or ZIP up to 5 GB · Multiple files supported</small>
+                  </div>
+
+                  <section class="customer-media-queue-section" id="customerMediaQueueSection" aria-labelledby="customerMediaQueueTitle" hidden>
+                    <div class="customer-media-queue-heading">
+                      <div>
+                        <h4 id="customerMediaQueueTitle">Selected Media</h4>
+                        <span id="customerMediaQueueCount">0 files</span>
+                      </div>
+                      <button type="button" class="btn-ghost customer-media-clear" id="customerMediaClearAll">Clear All</button>
+                    </div>
+                    <div class="customer-media-file-queue" id="customerMediaFileQueue"></div>
+                  </section>
+
+                  <button type="submit" class="btn-primary" id="customerMediaUploadButton" disabled>
+                    <span class="material-symbols-rounded">cloud_upload</span>
+                    <span id="customerMediaUploadButtonText">Upload Files</span>
+                  </button>
+                  <div class="customer-media-upload-status" id="customerMediaUploadStatus" role="status" aria-live="polite"></div>
+                </form>
+              </div>
+
+              <section class="customer-media-section-card customer-media-uploaded-section" aria-labelledby="customerMediaUploadedTitle">
+                <div class="customer-media-section-heading customer-media-uploaded-heading">
+                  <div>
+                    <span class="customer-media-step">Step 3</span>
+                    <h3 id="customerMediaUploadedTitle">Uploaded Media</h3>
+                    <p>Review or remove files already stored for the selected event.</p>
+                  </div>
+                  <div class="customer-media-uploaded-summary">
+                    <span id="customerMediaUploadedCounts">0 photos · 0 videos · 0 archives</span>
+                  </div>
+                </div>
+                <div class="customer-media-uploaded-content" id="customerMediaUploaded" aria-live="polite">
+                  <div class="customer-media-empty">Select a service event to view its uploaded media.</div>
+                </div>
+              </section>
+            </article>
+          </div>
         </section>
 
         <section class="page-panel page" id="page-requests" data-title="Custom Requests" data-crumb="Custom Requests">
@@ -393,11 +591,11 @@
           </article>
         </section>
 
-        <section class="page-panel page" id="page-ai-workspace" data-title="AI Workspace" data-crumb="AI Workspace">
+        <section class="page-panel page" id="page-ai-workspace" data-title="AI Agent" data-crumb="AI Agent">
           <header class="page-heading ai-workspace-heading">
             <div>
               <span class="eyebrow">Read-only business copilot</span>
-              <h2>AI Workspace</h2>
+              <h2 id="aiAgentHeading">AI Agent</h2>
               <p>Ask questions about PartyShop operations using verified business data.</p>
             </div>
             <button type="button" class="btn-ghost" id="aiWorkspaceClear">
@@ -406,17 +604,9 @@
             </button>
           </header>
 
-          <article class="glass-card ai-workspace-shell" aria-labelledby="aiWorkspaceStatusTitle">
-            <div class="ai-workspace-status">
-              <span class="ai-workspace-status-icon material-symbols-rounded" aria-hidden="true">verified_user</span>
-              <div>
-                <strong id="aiWorkspaceStatusTitle">Verified, read-only assistance</strong>
-                <p>Workspace can analyze and recommend review steps, but it cannot change PartyShop records.</p>
-              </div>
-              <span class="chip">Staff · Owner</span>
-            </div>
+          <article class="glass-card ai-workspace-shell" aria-labelledby="aiAgentHeading">
 
-            <div class="ai-workspace-conversation" id="aiWorkspaceConversation" role="log" aria-live="polite" aria-label="AI Workspace conversation">
+            <div class="ai-workspace-conversation" id="aiWorkspaceConversation" role="log" aria-live="polite" aria-label="AI Agent conversation">
               <div class="ai-workspace-empty" id="aiWorkspaceEmpty">
                 <span class="ai-workspace-empty-icon material-symbols-rounded" aria-hidden="true">forum</span>
                 <h3>What would you like to review?</h3>
@@ -429,6 +619,7 @@
                   <button type="button" data-workspace-question="Show monthly revenue for this year.">Show monthly revenue for this year.</button>
                   <button type="button" data-workspace-question="Compare package and Sales Order revenue this year.">Compare package and Sales Order revenue this year.</button>
                   <button type="button" data-workspace-question="Which packages generated the most collected revenue this year?">Which packages generated the most collected revenue this year?</button>
+                  <button type="button" data-workspace-question="Which services were booked most this year?">Which services were booked most this year?</button>
                   <button type="button" data-workspace-question="Explain the latest AI Business Insights.">Explain the latest AI Business Insights.</button>
                 </div>
               </div>
@@ -437,15 +628,163 @@
             <div class="ai-workspace-error is-hidden" id="aiWorkspaceError" role="alert"></div>
 
             <form class="ai-workspace-composer" id="aiWorkspaceForm">
-              <label class="sr-only" for="aiWorkspaceInput">Ask AI Workspace</label>
+              <label class="sr-only" for="aiWorkspaceInput">Ask AI Agent</label>
+              <button type="button" class="ai-workspace-microphone" id="aiWorkspaceMicrophone" aria-label="Record a question to transcribe" aria-pressed="false">
+                <span class="material-symbols-rounded" aria-hidden="true">mic</span>
+              </button>
               <textarea id="aiWorkspaceInput" rows="2" maxlength="1000" placeholder="Ask about bookings, inventory, revenue, sales orders, or business insights..." required></textarea>
               <button type="submit" class="btn-primary" id="aiWorkspaceSend">
                 <span class="material-symbols-rounded">send</span>
                 <span>Send</span>
               </button>
+              <div class="ai-workspace-voice-status" id="aiWorkspaceVoiceStatus" role="status" aria-live="polite" hidden></div>
             </form>
             <p class="ai-workspace-disclaimer">AI explanations may require review. Values shown in cards, tables, and charts come from verified PartyShop records.</p>
           </article>
+        </section>
+
+        <section class="page-panel page" id="page-ai-caption" data-title="AI Caption Generator" data-crumb="AI Caption Generator">
+          <header class="page-heading media-caption-heading">
+            <div>
+              <span class="eyebrow">Social Media Assistant</span>
+              <h2>AI Caption Generator</h2>
+              <p>Upload one event photo or short MP4 video and create an editable caption for YUS Party Favors.</p>
+            </div>
+          </header>
+
+          <div class="media-caption-layout">
+            <form class="glass-card media-caption-form" id="mediaCaptionForm">
+              <div class="card-head">
+                <div>
+                  <h3>Media and Caption Purpose</h3>
+                  <p>The file is used only for this request and is not added to Customer Media.</p>
+                </div>
+              </div>
+
+              <div class="media-caption-dropzone" id="mediaCaptionDropzone">
+                <input
+                  id="mediaCaptionFile"
+                  name="media"
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,.mp4,image/jpeg,image/png,image/webp,video/mp4"
+                  aria-describedby="mediaCaptionFileHelp"
+                >
+                <span class="material-symbols-rounded" aria-hidden="true">add_photo_alternate</span>
+                <strong>Choose a photo or video</strong>
+                <span>JPEG, PNG, WebP up to 10 MB · MP4 up to 50 MB and 3 minutes</span>
+                <button type="button" class="btn-secondary" id="mediaCaptionBrowse">Browse Media</button>
+                <small id="mediaCaptionFileHelp">The server validates the file contents before sending media to the configured AI provider.</small>
+              </div>
+
+              <div class="media-caption-file-summary" id="mediaCaptionFileSummary" hidden>
+                <span class="material-symbols-rounded" aria-hidden="true">draft</span>
+                <div>
+                  <strong id="mediaCaptionFileName">Selected media</strong>
+                  <small id="mediaCaptionFileMeta"></small>
+                </div>
+                <button type="button" class="row-action danger" id="mediaCaptionRemove">Remove</button>
+              </div>
+
+              <label class="media-caption-field" for="mediaCaptionStyle">
+                <span>What kind of caption do you need?</span>
+                <select id="mediaCaptionStyle" name="style" aria-describedby="mediaCaptionStyleHelp" required>
+                  <option value="Event Highlights" selected>Event Highlights</option>
+                  <option value="Promote Our Services">Promote Our Services</option>
+                  <option value="Fun &amp; Playful">Fun &amp; Playful</option>
+                  <option value="Elegant &amp; Classy">Elegant &amp; Classy</option>
+                  <option value="Short &amp; Catchy">Short &amp; Catchy</option>
+                  <option value="Thank You / Event Recap">Thank You / Event Recap</option>
+                </select>
+                <small id="mediaCaptionStyleHelp">Celebrate the most memorable details visible in the event media.</small>
+              </label>
+
+              <label class="media-caption-field" for="mediaCaptionDetails">
+                <span>Event Details <small>Optional</small></span>
+                <textarea id="mediaCaptionDetails" name="event_details" rows="3" maxlength="500" placeholder="Example: pastel first birthday setup or elegant wedding reception"></textarea>
+                <small>Only add details you know are accurate. Names, dates, locations, and prices will not be guessed.</small>
+              </label>
+
+              <div class="media-caption-actions">
+                <button type="submit" class="btn-primary" id="mediaCaptionGenerate" disabled>
+                  <span class="material-symbols-rounded" aria-hidden="true">auto_awesome</span>
+                  <span id="mediaCaptionGenerateText">Generate Caption</span>
+                </button>
+                <button type="button" class="btn-ghost" id="mediaCaptionClear">Clear</button>
+              </div>
+
+              <div class="media-caption-status" id="mediaCaptionStatus" role="status" aria-live="polite"></div>
+            </form>
+
+            <section class="glass-card media-caption-preview-card" aria-labelledby="mediaCaptionPreviewTitle">
+              <div class="card-head">
+                <div>
+                  <h3 id="mediaCaptionPreviewTitle">Media Preview</h3>
+                  <p>Review the selected file before generating.</p>
+                </div>
+              </div>
+              <div class="media-caption-preview" id="mediaCaptionPreview">
+                <span class="material-symbols-rounded" aria-hidden="true">image_search</span>
+                <p>Your selected photo or video will appear here.</p>
+              </div>
+            </section>
+
+            <section class="glass-card media-caption-result-card" aria-labelledby="mediaCaptionResultTitle">
+              <div class="card-head media-caption-result-head">
+                <div>
+                  <h3 id="mediaCaptionResultTitle">Generated Caption</h3>
+                  <p>Edit the text, then select and copy it with your usual keyboard or right-click controls.</p>
+                </div>
+              </div>
+              <label class="sr-only" for="mediaCaptionResult">Generated caption</label>
+              <textarea id="mediaCaptionResult" rows="12" placeholder="Your generated caption will appear here. You can edit it normally." spellcheck="true"></textarea>
+              <p class="media-caption-scope" id="mediaCaptionScope" hidden></p>
+            </section>
+          </div>
+        </section>
+
+        <section class="page-panel page" id="page-video-studio" data-title="AI Video Studio" data-crumb="AI Video Studio">
+          <header class="page-heading">
+            <div><span class="eyebrow">Technical Video Analysis</span><h2>AI Video Studio</h2><p>Create video projects, upload original footage, and prepare videos for AI-assisted editing.</p></div>
+          </header>
+          <p class="vs-phase-note">Current stage: technical video analysis. AI editing has not started yet.</p>
+          <div id="videoStudioError" class="vs-error" role="alert" hidden></div>
+          <div id="videoStudioDirectory">
+            <div class="vs-toolbar"><h3>Projects</h3><div class="vs-actions"><button type="button" class="btn-primary" data-video-action="new">New Project</button></div></div>
+            <form id="videoStudioCreateForm" class="glass-card vs-form" hidden>
+              <h3>New Project</h3>
+              <div class="vs-fields">
+                <label for="videoStudioName">Project Name<input id="videoStudioName" name="project_name" maxlength="255" required autocomplete="off"></label>
+                <label for="videoStudioPurpose">Purpose<select id="videoStudioPurpose" name="purpose" required><option value="customer_event">Customer Event</option><option value="advertisement">Advertisement</option><option value="other">Other</option></select></label>
+                <label for="videoStudioBooking">Booking ID (optional)<input id="videoStudioBooking" name="booking_id" type="number" min="1" max="2147483647" step="1" inputmode="numeric"></label>
+              </div>
+              <div class="vs-actions"><button type="submit" class="btn-primary" id="videoStudioCreate">Create Project</button><button type="button" class="btn-ghost" data-video-action="cancel-create">Cancel</button></div>
+            </form>
+            <div id="videoStudioProjects" class="vs-grid" aria-live="polite"></div>
+          </div>
+          <div id="videoStudioWorkspace" hidden>
+            <div class="vs-toolbar"><button type="button" class="btn-ghost" data-video-action="back">Back to Projects</button></div>
+            <article id="videoStudioProject" class="glass-card vs-card" tabindex="-1"></article>
+            <section class="glass-card vs-card" aria-labelledby="videoStudioOriginalHeading">
+              <h3 id="videoStudioOriginalHeading">Original Footage</h3>
+              <form id="videoStudioUploadForm">
+                <div id="videoStudioDropZone" class="vs-dropzone">
+                  <span class="material-symbols-rounded" aria-hidden="true">video_library</span>
+                  <p>Drag and drop MP4/MOV here</p>
+                  <p class="muted-text" id="videoStudioFileHelp">One video at a time, up to 5 GB. Upload more originals sequentially.</p>
+                  <label for="videoStudioFile">Browse Video</label>
+                  <input id="videoStudioFile" type="file" accept=".mp4,.mov,video/mp4,video/quicktime" aria-describedby="videoStudioFileHelp">
+                </div>
+                <p id="videoStudioSelectedFile" class="vs-file-name">No video selected.</p>
+                <div id="videoStudioUploadStatus" role="status" aria-live="polite"></div>
+                <progress id="videoStudioUploadProgress" max="100" value="0" aria-label="Original video upload progress" hidden></progress>
+                <button type="submit" class="btn-primary" id="videoStudioUpload" disabled>Upload Original</button>
+              </form>
+            </section>
+            <section aria-labelledby="videoStudioProcessingHeading">
+              <div class="vs-toolbar"><div><h3 id="videoStudioProcessingHeading">Originals &amp; Processing Status</h3><p class="muted-text">Start Auto Edit begins technical analysis only. Open an existing job with the same button after returning to a project.</p></div></div>
+              <div id="videoStudioOriginals" class="vs-grid"></div>
+            </section>
+          </div>
         </section>
 
        <section
@@ -562,7 +901,7 @@
     <div>
       <h3 id="aiBusinessHealthHeading">Business Health Score</h3>
       <p>
-        Deterministic score based on booking
+        Calculated score based on booking
         operations, payment health, revenue
         momentum, outcomes, and inventory
         readiness.
@@ -638,10 +977,6 @@
         Business-readable context for how much history supports each forecast and how uncertainty changes over time.
       </p>
     </div>
-
-    <span class="chip">
-      Estimates, not guarantees
-    </span>
   </div>
 
   <div class="ai-forecast-quality-grid">
@@ -1153,9 +1488,26 @@
 </article>
         </section>
 
+        <section class="page-panel page" id="page-account-management" data-title="Account Management" data-crumb="Account Management" data-admin-role-only hidden>
+          <div class="page-heading account-management-heading"><div><span class="eyebrow">Administrator only</span><h2>Account Management</h2><p>Manage customer, staff, and owner access without changing historical business records.</p></div><button type="button" class="btn-primary" id="accountCreateButton"><span class="material-symbols-rounded">person_add</span>Create Staff</button></div>
+          <div class="segmented-tabs account-role-tabs" role="tablist" aria-label="Account role"><button type="button" class="is-active" data-account-role="customer" role="tab" aria-selected="true">Customers</button><button type="button" data-account-role="staff" role="tab" aria-selected="false">Staff</button><button type="button" data-account-role="owner" role="tab" aria-selected="false">Owners</button></div>
+          <article class="glass-card table-card">
+            <div class="filters-grid account-management-filters"><label class="wide">Search Accounts<input type="search" id="accountManagementSearch" placeholder="Search by name, email, or phone"></label><label>Account Status<select id="accountManagementStatus"><option value="">All Statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select></label><div class="filter-actions"><button type="button" class="btn-secondary" id="accountManagementApply"><span class="material-symbols-rounded">search</span>Search</button><button type="button" class="btn-ghost" id="accountManagementReset">Reset</button></div></div>
+            <p class="form-message" id="accountManagementMessage" role="status" aria-live="polite" hidden></p>
+            <div class="table-wrap"><table><thead><tr><th>Account</th><th>Contact</th><th>Role</th><th>Account Status</th><th>Joined</th><th>Actions</th></tr></thead><tbody id="accountManagementBody"><tr><td colspan="6" class="table-empty">Loading accounts...</td></tr></tbody></table></div>
+          </article>
+          <div class="admin-modal" id="accountEditorModal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="accountEditorTitle">
+            <section class="admin-modal-panel account-editor-panel">
+              <button type="button" class="drawer-close" id="accountEditorClose" aria-label="Close account editor"><span class="material-symbols-rounded">close</span></button>
+              <div class="modal-heading"><span class="material-symbols-rounded">manage_accounts</span><div><h3 id="accountEditorTitle">Create Account</h3><p id="accountEditorSubtitle">A secure setup link will be sent by email.</p></div></div>
+              <form id="accountEditorForm" class="management-form"><input type="hidden" id="accountEditorId"><div class="management-form-grid"><label>Account Role<select id="accountEditorRole" required><option value="staff">Staff</option><option value="owner">Owner</option></select></label><label>Full Name<input id="accountEditorName" maxlength="150" autocomplete="name" required></label><label>Email Address<input id="accountEditorEmail" type="email" maxlength="254" autocomplete="email" required></label><label>Phone Number<input id="accountEditorPhone" maxlength="20" autocomplete="tel"></label><label class="wide">Address<textarea id="accountEditorAddress" maxlength="500" rows="3" autocomplete="street-address"></textarea></label></div><p class="form-message error" id="accountEditorError" role="alert" hidden></p><footer class="drawer-footer management-modal-footer"><button type="button" class="btn-ghost" id="accountEditorCancel">Cancel</button><button type="submit" class="btn-primary" id="accountEditorSubmit">Create Account</button></footer></form>
+            </section>
+          </div>
+        </section>
+
         <section class="page-panel page" id="page-activity" data-title="Activity Logs" data-crumb="Activity Logs">
-          <div class="page-heading"><div><h2>Activity Logs</h2><p>Review staff actions, module changes, and important system activity.</p></div></div>
-          <article class="glass-card table-card"><div class="filters-grid"><label>Module<select id="activityModuleFilter"><option value="">All Modules</option></select></label><label>Action<select id="activityActionFilter"><option value="">All Actions</option></select></label><label class="wide">Search<input type="search" id="activitySearch" placeholder="Search staff, action, module, or details..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="activityApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="activityResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Date / Time</th><th>Staff</th><th>Action</th><th>Module</th><th>Details</th><th>Status</th></tr></thead><tbody id="activityBody"><tr><td colspan="6" class="table-empty">Loading activity logs...</td></tr></tbody></table></div></article>
+          <div class="page-heading"><div><h2>Activity Logs</h2><p>Review management actions, module changes, and important system activity.</p></div></div>
+          <article class="glass-card table-card"><div class="filters-grid"><label data-admin-role-only hidden>Activity Scope<select id="activityScopeFilter"><option value="all">All Authorized Activities</option><option value="operational">Operational Activities</option><option value="administrative">Administrative Activities</option></select></label><label>Module<select id="activityModuleFilter"><option value="">All Modules</option></select></label><label>Action<select id="activityActionFilter"><option value="">All Actions</option></select></label><label class="wide">Search<input type="search" id="activitySearch" placeholder="Search performer, action, module, or details..."></label><div class="filter-actions"><button type="button" class="btn-secondary" id="activityApplyFilter"><span class="material-symbols-rounded">filter_alt</span>Filter</button><button type="button" class="btn-ghost" id="activityResetFilter">Reset</button></div></div><div class="table-wrap"><table><thead><tr><th>Date / Time</th><th>Performed By</th><th>Action</th><th>Module</th><th>Details</th><th>Status</th></tr></thead><tbody id="activityBody"><tr><td colspan="6" class="table-empty">Loading activity logs...</td></tr></tbody></table></div></article>
         </section>
 
         <section class="page-panel page" id="page-account-profile" data-title="My Profile" data-crumb="My Profile">
@@ -1248,7 +1600,7 @@
                 </strong>
 
                 <p>
-                  Yus Party Shop does not receive or store your
+                  YUS Party Favors does not receive or store your
                   fingerprint, face scan, or device PIN.
                 </p>
               </div>
@@ -1343,6 +1695,24 @@
     </section>
   </div>
 
+  <div class="admin-modal vs-viewer-modal" id="videoStudioViewer" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="videoStudioViewerTitle">
+    <section class="admin-modal-panel vs-viewer-panel">
+      <button type="button" class="drawer-close" data-video-viewer-close aria-label="Close video viewer"><span class="material-symbols-rounded">close</span></button>
+      <div class="card-head">
+        <div>
+          <span class="eyebrow">Original Footage</span>
+          <h3 id="videoStudioViewerTitle">Video Preview</h3>
+        </div>
+      </div>
+      <div class="vs-viewer-frame">
+        <video id="videoStudioViewerVideo" controls preload="metadata" playsinline aria-label="Original video preview"></video>
+      </div>
+      <footer class="drawer-footer management-modal-footer">
+        <button type="button" class="btn-ghost" data-video-viewer-close>Close</button>
+      </footer>
+    </section>
+  </div>
+
   <div class="admin-modal booking-modal" id="bookingReviewModal" aria-hidden="true">
     <section class="admin-modal-panel booking-modal-panel">
       <button type="button" class="drawer-close" id="bookingReviewClose" aria-label="Close booking review"><span class="material-symbols-rounded">close</span></button>
@@ -1404,7 +1774,7 @@
             </label>
             <label>Status<select id="pkgStatus" name="status"><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></label>
             <label class="switch-field"><input type="checkbox" id="pkgCustomizable" name="is_customizable"><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Customizable</span></label>
-            <label class="switch-field"><input type="checkbox" id="pkgAiBuilderEnabled" name="ai_builder_enabled"><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Allow AI Builder Recommendation</span></label>
+            <label class="switch-field"><input type="checkbox" id="pkgAiBuilderEnabled" name="ai_builder_enabled"><span class="switch-control" aria-hidden="true"></span><span class="switch-label">Show in AI Recommendations</span></label>
           </div>
         </section>
 
@@ -1479,6 +1849,13 @@
           <p id="confirmModalMessage">Are you sure?</p>
         </div>
       </div>
+      <div
+        id="confirmModalError"
+        class="admin-modal-inline-error"
+        role="alert"
+        aria-live="assertive"
+        hidden
+      ></div>
       <footer class="drawer-footer management-modal-footer">
         <button type="button" class="btn-ghost" id="confirmModalCancel">Cancel</button>
         <button type="button" class="btn-primary danger" id="confirmModalAction">Delete</button>
@@ -1581,6 +1958,62 @@
           </button>
         </footer>
       </form>
+
+      <div
+        id="adminPasskeyReauthConfirmed"
+        class="management-form admin-passkey-reauth-form"
+        hidden
+      >
+        <footer
+          class="drawer-footer management-modal-footer admin-passkey-reauth-actions"
+        >
+          <button
+            type="button"
+            class="btn-ghost"
+            id="adminPasskeyReauthConfirmedCancel"
+          >
+            Cancel
+          </button>
+
+          <button
+            type="button"
+            class="btn-primary"
+            id="adminPasskeyReauthContinue"
+          >
+            Continue to Add Passkey
+          </button>
+        </footer>
+      </div>
+    </section>
+  </div>
+
+  <div
+    class="admin-modal session-expired-modal"
+    id="sessionExpiredModal"
+    role="alertdialog"
+    aria-modal="true"
+    aria-hidden="true"
+    aria-labelledby="sessionExpiredTitle"
+    aria-describedby="sessionExpiredMessage"
+  >
+    <section class="admin-modal-panel session-expired-panel">
+      <div class="session-expired-copy">
+        <span class="material-symbols-rounded" aria-hidden="true">
+          lock_clock
+        </span>
+        <div>
+          <h3 id="sessionExpiredTitle">Session Expired</h3>
+          <p id="sessionExpiredMessage">
+            Your session has expired. Please log in again.
+          </p>
+          <small>For your security, please sign in again to continue.</small>
+        </div>
+      </div>
+      <footer class="drawer-footer session-expired-actions">
+        <button type="button" class="btn-primary" id="sessionExpiredLogin">
+          Log In Again
+        </button>
+      </footer>
     </section>
   </div>
 

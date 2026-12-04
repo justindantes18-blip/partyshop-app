@@ -110,20 +110,6 @@ const loginEmailLimiter =
       "Too many sign-in attempts. Please try again later."
   });
 
-const signupIpLimiter =
-  createBoundedRequestLimiter({
-    windowMs:
-      60 * 60 * 1000,
-
-    maxRequests: 5,
-
-    keyForRequest: (req) =>
-      `signup-ip:${requestIpKey(req)}`,
-
-    message:
-      "Too many account creation attempts. Please try again later."
-  });
-
 const changePasswordIpLimiter =
   createBoundedRequestLimiter({
     windowMs:
@@ -161,123 +147,7 @@ const changePasswordUserLimiter =
       "Too many password change attempts. Please try again later."
   });
 
-authEntryRoutes.post(
-  "/signup",
-  signupIpLimiter,
-  async (req, res) => {
-    const fullName =
-      normalizeAuthFullName(
-        req.body?.full_name
-      );
-
-    const email =
-      normalizeAuthEmail(
-        req.body?.email
-      );
-
-    const password =
-      req.body?.password;
-
-    if (
-      !isValidAuthFullName(fullName)
-    ) {
-      return res.status(400).json({
-        message:
-          "Enter a valid full name."
-      });
-    }
-
-    if (!isValidAuthEmail(email)) {
-      return res.status(400).json({
-        message:
-          "Enter a valid email address."
-      });
-    }
-
-    if (
-      !isValidNewAuthPassword(
-        password
-      )
-    ) {
-      return res.status(400).json({
-        message:
-          "Password must be between 8 and 128 characters and contain at least one non-whitespace character."
-      });
-    }
-
-    try {
-      const existingUsers =
-        await dbQuery(
-          `SELECT id
-           FROM users
-           WHERE LOWER(email) = ?
-           LIMIT 1`,
-          [email]
-        );
-
-      if (existingUsers.length) {
-        return res.status(409).json({
-          message:
-            "Email already exists."
-        });
-      }
-
-      const hashedPassword =
-        await bcrypt.hash(
-          password,
-          AUTH_BCRYPT_COST
-        );
-
-      await dbQuery(
-        `INSERT INTO users
-         (
-           full_name,
-           email,
-           password,
-           role,
-           status
-         )
-         VALUES
-         (
-           ?,
-           ?,
-           ?,
-           'customer',
-           'active'
-         )`,
-        [
-          fullName,
-          email,
-          hashedPassword
-        ]
-      );
-
-      return res.json({
-        message: "Signup successful"
-      });
-    } catch (error) {
-      if (
-        error?.code ===
-        "ER_DUP_ENTRY"
-      ) {
-        return res.status(409).json({
-          message:
-            "Email already exists."
-        });
-      }
-
-      logServerError(
-        "create customer account",
-        error
-      );
-
-      return res.status(500).json({
-        message:
-          "Unable to create the account right now."
-      });
-    }
-  }
-);
+authEntryRoutes.use(require("./signup-routes").createSignupRoutes());
 
 authEntryRoutes.post(
   "/login",

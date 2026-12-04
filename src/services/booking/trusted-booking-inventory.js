@@ -71,10 +71,17 @@ async function buildTrustedBookingInventoryItems({
         item_type:
           itemType,
 
+        inventory_status:
+          row.status,
+
         package_id:
           Number(packageId),
 
-        price: 0
+        source_type:
+          "package_included",
+
+        price: 0,
+        inventory_price: Number(row.price || 0)
       });
     }
   }
@@ -270,10 +277,19 @@ async function buildTrustedBookingInventoryItems({
       item_type:
         itemType,
 
+      inventory_status:
+        row.status,
+
       price:
         Number(
           row.price || 0
-        )
+        ),
+
+      inventory_price:
+        Number(row.price || 0),
+
+      source_type:
+        "standalone"
     };
   };
 

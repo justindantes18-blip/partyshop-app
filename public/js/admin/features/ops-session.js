@@ -1,4 +1,4 @@
-// Shared Owner, Admin, and Staff authentication and session handling.
+
 
 const ADMIN_STORAGE_KEY = "adminUser";
 const ADMIN_ROLES = new Set(["admin", "staff", "owner"]);
@@ -35,6 +35,15 @@ function managementRoleLabel(roleValue = "") {
   );
 }
 
+function syncAdminRoleVisibility() {
+  const administrator =
+    normalize(appState.adminUser?.role) === "admin";
+
+  $all("[data-admin-role-only]").forEach(element => {
+    element.hidden = !administrator;
+  });
+}
+
 function updateAdminProfile(user = {}) {
   const name = String(firstValue(user, ["full_name", "name"], "Management User")).trim() || "Management User";
   const role = normalize(firstValue(user, ["role"], "admin")) || "admin";
@@ -52,11 +61,13 @@ function setAdminSession(user) {
     return null;
   }
 
+  resetAdminSessionExpiryHandling();
   appState.adminUser = safeUser;
+  syncAdminRoleVisibility();
   updateAdminProfile(safeUser);
 
-  // Remove old browser-based authorization data.
-  // The server session is now the source of truth.
+
+
   localStorage.removeItem(ADMIN_STORAGE_KEY);
   localStorage.removeItem("adminName");
   localStorage.removeItem("adminRole");
@@ -65,7 +76,12 @@ function setAdminSession(user) {
 }
 
 function clearAdminSession() {
+  globalThis.cancelAiWorkspaceVoiceInput?.();
+  globalThis.resetMediaCaptionState?.();
+  globalThis.resetVideoStudioState?.();
+  globalThis.stopBackofficeRealtime?.();
   appState.adminUser = null;
+  syncAdminRoleVisibility();
   localStorage.removeItem(ADMIN_STORAGE_KEY);
   localStorage.removeItem("adminName");
   localStorage.removeItem("adminRole");
@@ -252,14 +268,7 @@ async function signInAdminWithPasskey() {
     const safeUser =
       safeAdminUser(user);
 
-    /*
-     * The WebAuthn endpoint can authenticate
-     * a valid PartyShop account, including a
-     * customer account.
-     *
-     * The Management Console must only accept
-     * Owner, Staff, and Admin.
-     */
+
     if (!safeUser) {
       try {
         await fetchJson(
@@ -356,8 +365,8 @@ function setupAdminAuth() {
     const safeUser = safeAdminUser(user);
 
     if (!safeUser) {
-      // The login endpoint already created a session.
-      // Destroy it because this role cannot enter the management console.
+
+
       try {
         await fetchJson("/api/logout", {
           method: "POST",
@@ -396,56 +405,100 @@ function setupAdminAuth() {
     }
   });
 
-      $("#logoutBtn")?.addEventListener("click", async () => {
-      const logoutButton = $("#logoutBtn");
+      $("#logoutBtn")?.addEventListener(
+        "click",
+        () => {
 
-      if (logoutButton) {
-        logoutButton.disabled = true;
-      }
-
-      try {
-        await fetchJson("/api/logout", {
-          method: "POST",
-        });
-      } catch (error) {
-        if (DEBUG) {
-          console.warn(
-            "Server logout failed:",
-            error.message
+          $("#profileMenu")?.classList.remove(
+            "is-open"
           );
+
+          openConfirmModal({
+            title: "Confirm Logout",
+
+            message:
+              "Are you sure you want to log out of the management console?",
+
+            actionText: "Logout",
+
+            onConfirm: async () => {
+              try {
+                await fetchJson(
+                  "/api/logout",
+                  {
+                    method: "POST"
+                  }
+                );
+              } catch (error) {
+                if (DEBUG) {
+                  console.warn(
+                    "Server logout failed:",
+                    error.message
+                  );
+                }
+
+
+                throw new Error(
+                  "Unable to log out right now. Please try again."
+                );
+              }
+
+              clearAdminSession();
+              resetAdminAppState();
+              resetAdminLoginForm();
+
+
+              $all(
+                ".admin-modal.is-open:not(#confirmModal)"
+              ).forEach((modal) => {
+                modal.classList.remove(
+                  "is-open"
+                );
+
+                modal.setAttribute(
+                  "aria-hidden",
+                  "true"
+                );
+              });
+
+              $("#customerDrawer")
+                ?.classList.remove(
+                  "is-open"
+                );
+
+              $("#customerDrawer")
+                ?.setAttribute(
+                  "aria-hidden",
+                  "true"
+                );
+
+              $("#profileMenu")
+                ?.classList.remove(
+                  "is-open"
+                );
+
+              $("#notifDropdown")
+                ?.classList.remove(
+                  "is-open"
+                );
+
+              $("#requestShortcutDropdown")
+                ?.classList.remove(
+                  "is-open"
+                );
+
+              syncAdminModalScrollLock();
+
+              showAdminLoginScreen();
+
+              requestAnimationFrame(() => {
+                $("#adminLoginEmail")
+                  ?.focus();
+              });
+            }
+          });
         }
-      } finally {
-        clearAdminSession();
-        resetAdminAppState();
-        resetAdminLoginForm();
-
-        $all(".admin-modal.is-open").forEach((modal) => {
-          modal.classList.remove("is-open");
-          modal.setAttribute("aria-hidden", "true");
-        });
-
-        $("#customerDrawer")?.classList.remove("is-open");
-        $("#customerDrawer")?.setAttribute(
-          "aria-hidden",
-          "true"
-        );
-
-        $("#profileMenu")?.classList.remove("is-open");
-        $("#notifDropdown")?.classList.remove("is-open");
-        $("#requestShortcutDropdown")?.classList.remove(
-          "is-open"
-        );
-
-        syncAdminModalScrollLock();
-        showAdminLoginScreen();
-
-        if (logoutButton) {
-          logoutButton.disabled = false;
-        }
-
-        $("#adminLoginEmail")?.focus();
-      }
-    });
+      );
 }
 
 async function initializeAdminAuth() {
@@ -454,8 +507,8 @@ async function initializeAdminAuth() {
     const safeUser = safeAdminUser(response?.user);
 
     if (!safeUser) {
-      // A valid session exists, but it belongs to a role
-      // that cannot use the management console.
+
+
       try {
         await fetchJson("/api/logout", {
           method: "POST",
@@ -493,7 +546,7 @@ async function initializeAdminAuth() {
 
     const message = normalize(error.message);
 
-    // A missing session is normal when the user has not logged in.
+
     if (
       message !== "authentication required." &&
       message !== "account not found."

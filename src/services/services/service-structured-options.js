@@ -1035,7 +1035,7 @@ async function syncServiceOptionGroups(
   const existingGroups =
     await transactionQuery(
       connection,
-      "SELECT * FROM service_option_groups WHERE service_id = ? FOR UPDATE",
+      "SELECT * FROM service_option_groups WHERE service_id = ? ORDER BY id ASC FOR UPDATE",
       [serviceId]
     );
 
@@ -1136,7 +1136,7 @@ async function syncServiceOptionGroups(
     const existingOptions =
       await transactionQuery(
         connection,
-        "SELECT * FROM service_options WHERE service_id = ? AND group_id = ? FOR UPDATE",
+        "SELECT * FROM service_options WHERE service_id = ? AND group_id = ? ORDER BY id ASC FOR UPDATE",
         [
           serviceId,
           groupId

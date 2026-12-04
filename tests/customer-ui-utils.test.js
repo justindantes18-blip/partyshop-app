@@ -27,6 +27,52 @@ test("time values normalize to canonical HH:MM and retain custom minutes", () =>
   assert.equal(ui.TIME_PICKER_VISIBLE_ROWS, 5);
 });
 
+test("event date and time validation supports same-day and multi-day schedules", () => {
+  assert.equal(ui.validateEventDateTimeRange({
+    startDate: "2026-08-25", startTime: "14:00",
+    endDate: "2026-08-25", endTime: "18:00"
+  }).ok, true);
+  assert.equal(ui.validateEventDateTimeRange({
+    startDate: "2026-08-25", startTime: "22:00",
+    endDate: "2026-08-26", endTime: "08:00"
+  }).ok, true);
+  assert.equal(ui.validateEventDateTimeRange({
+    startDate: "2026-08-20", startTime: "17:00",
+    endDate: "2026-08-31", endTime: "13:00"
+  }).ok, true);
+  assert.equal(ui.validateEventDateTimeRange({
+    startDate: "2026-08-20", startTime: "13:00",
+    endDate: "2026-08-31", endTime: "13:00"
+  }).ok, true);
+  assert.match(ui.validateEventDateTimeRange({
+    startDate: "2026-08-25", startTime: "18:00",
+    endDate: "2026-08-25", endTime: "14:00"
+  }).message, /must be later/i);
+  assert.match(ui.validateEventDateTimeRange({
+    startDate: "2026-08-25", startTime: "14:00",
+    endDate: "2026-08-25", endTime: "14:00"
+  }).message, /must be later/i);
+});
+
+test("duration preview derives same-day and cross-midnight event ends", () => {
+  assert.deepEqual(ui.deriveEventEndDateTime({ startDate: "2026-08-25", startTime: "14:00", durationHours: 4 }), {
+    endDate: "2026-08-25", endTime: "18:00"
+  });
+  assert.deepEqual(ui.deriveEventEndDateTime({ startDate: "2026-08-25", startTime: "23:00", durationHours: 3 }), {
+    endDate: "2026-08-26", endTime: "02:00"
+  });
+});
+
+test("rental applicability uses explicit direct, package, add-on, and AI metadata", () => {
+  assert.equal(ui.hasReturnableRentalInventory([{ item_type: "for_rent" }]), true);
+  assert.equal(ui.hasReturnableRentalInventory([{ item_type: "event_addon" }]), true);
+  assert.equal(ui.hasReturnableRentalInventory([{ type: "package", rawItems: [{ item_type: "for_rent" }] }]), true);
+  assert.equal(ui.hasReturnableRentalInventory([{ type: "package", includedItems: [{ item_type: "event_addon" }] }]), true);
+  assert.equal(ui.hasReturnableRentalInventory([{ item_type: "package_included", configuration: { item_type: "for_rent" } }]), true);
+  assert.equal(ui.hasReturnableRentalInventory([{ item_type: "event_service" }]), false);
+  assert.equal(ui.hasReturnableRentalInventory([{ type: "package", rawItems: [{ item_type: "for_sale" }] }]), false);
+});
+
 test("choice limits expose max enforcement and friendly incomplete errors", () => {
   const complete = ui.getChoiceGroupState({ selectedCount: 2, minimum: 2, maximum: 2, label: "Appetizer" });
   assert.equal(complete.atMaximum, true);

@@ -94,10 +94,11 @@ router.delete("/services/:id", requireBackOffice, async (req, res) => {
       }
 
       const dishRows = await transactionQuery(connection, "SELECT image FROM service_dishes WHERE service_id = ?", [id]);
-      await transactionQuery(connection, "DELETE psd FROM package_service_dishes AS psd INNER JOIN package_services AS ps ON ps.id = psd.package_service_id WHERE ps.service_id = ?", [id]);
-      await transactionQuery(connection, "DELETE FROM package_service_serving_styles WHERE service_id = ?", [id]);
-      await transactionQuery(connection, "DELETE FROM package_service_coverage_types WHERE service_id = ?", [id]);
-      await transactionQuery(connection, "DELETE FROM package_service_deliverables WHERE service_id = ?", [id]);
+      // Package usage is rejected above. Avoid touching package relations after
+      // taking the Service lock: a concurrent package writer may already hold
+      // its package rows while it waits for this Service. With no accepted
+      // package references, these deletes would be no-ops and could only
+      // reintroduce the package -> Service / Service -> package inversion.
       await transactionQuery(connection, "DELETE FROM service_dishes WHERE service_id = ?", [id]);
       await transactionQuery(connection, "DELETE FROM service_dish_category_rules WHERE service_id = ?", [id]);
       await transactionQuery(connection, "DELETE FROM service_serving_styles WHERE service_id = ?", [id]);

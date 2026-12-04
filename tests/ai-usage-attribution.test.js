@@ -8,7 +8,11 @@ const read = relative => fs.readFileSync(path.join(root, relative), "utf8");
 
 const attributionSource = read("src/services/ai/runtime/ai-request-attribution.js");
 const runtimeSource = read("src/services/ai/runtime/openai-runtime.js");
-const chatbotSource = read("src/routes/ai/chatbot/customer-chatbot-routes.js");
+const chatbotSource = [
+  read("src/routes/ai/chatbot/customer-chatbot-routes.js"),
+  read("src/services/ai/chatbot/customer-chatbot-planner.js"),
+  read("src/services/ai/chatbot/customer-chatbot-responder.js")
+].join("\n");
 const estimatorSource = read("src/routes/ai/budget-estimator/customer-budget-estimator-routes.js");
 const builderCoreSource = read("src/services/ai/package-builder/ai-package-builder-core.js");
 const builderRouteSource = read("src/routes/ai/package-builder/ai-package-builder-plan-routes.js");
@@ -32,13 +36,18 @@ test("trusted AI feature allowlist has every exact production workflow", () => {
     customer_chatbot_intent_classification: "Customer Chatbot — Intent Classification",
     customer_chatbot_intent_repair: "Customer Chatbot — Classification Repair",
     customer_chatbot_response: "Customer Chatbot — Response Generation",
+    customer_chatbot_transcription: "Customer Chatbot — Speech Transcription",
     ai_budget_estimator: "AI Budget Estimator — Recommendation",
     ai_budget_estimator_repair: "AI Budget Estimator — Response Repair",
     ai_package_builder_requested_plan: "AI Package Builder — Requested Plan",
     ai_package_builder_best_fit_plan: "AI Package Builder — Best-Fit Plan",
     ai_package_builder_modification: "AI Package Builder — Plan Modification",
     ai_business_insights: "AI Business Insights",
-    ai_workspace: "AI Workspace",
+    ai_booking_conflict_analysis: "AI Booking Conflict Analysis",
+    ai_booking_service_timing_estimate: "AI Booking Service Timing Estimate",
+    ai_workspace: "AI Agent",
+    ai_workspace_transcription: "AI Agent — Speech Transcription",
+    ai_media_caption_image: "AI Media Caption Generator — Image",
     unclassified_openai_request: "Unclassified AI Request"
   });
   assert.equal(resolveAiFeatureKey("customer-controlled-value"), "unclassified_openai_request");

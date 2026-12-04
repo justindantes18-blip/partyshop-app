@@ -1,4 +1,4 @@
-// Shared operational Dashboard loading, presentation, charts, and alerts.
+
 
 const DASHBOARD_SALES_TITLES = {
   week: "Weekly Sales Overview",
@@ -9,6 +9,7 @@ const DASHBOARD_SALES_TITLES = {
 let dashboardSalesPeriod = "month";
 let dashboardSalesAnchor = new Date();
 let dashboardSalesRequestSequence = 0;
+let dashboardRealtimeInvalidationVersion = 0;
 
 function formatDashboardSalesAnchor(date = dashboardSalesAnchor) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -22,21 +23,38 @@ function setDashboardSalesLoading(loading) {
   if ($("#dashSalesNext")) $("#dashSalesNext").disabled = loading;
 }
 
-async function loadDashboardSalesRange() {
+async function loadDashboard({ quiet = false } = {}) {
   const requestSequence = ++dashboardSalesRequestSequence;
-  setDashboardSalesLoading(true);
+  const invalidationVersion = dashboardRealtimeInvalidationVersion;
+  const requestedPeriod = dashboardSalesPeriod;
+  const requestedAnchor = formatDashboardSalesAnchor(dashboardSalesAnchor);
+  globalThis.BackofficeRealtimeInvalidation?.mark("dashboard");
+
+  if (!quiet) setDashboardSalesLoading(true);
   try {
-    const data = await fetchJson(API.dashboardRange(dashboardSalesPeriod, formatDashboardSalesAnchor()));
-    if (requestSequence !== dashboardSalesRequestSequence) return appState.data.dashboard;
+    const data = await fetchJson(API.dashboardRange(requestedPeriod, requestedAnchor));
+    if (
+      requestSequence !== dashboardSalesRequestSequence ||
+      invalidationVersion !== dashboardRealtimeInvalidationVersion
+    ) {
+      return appState.data.dashboard;
+    }
     appState.data.dashboard = data || null;
-    renderDashboard();
+    globalThis.BackofficeRealtimeInvalidation?.clear("dashboard");
+    if (appState.currentPage === "dashboard") renderDashboard();
     return appState.data.dashboard;
   } catch (error) {
-    if (requestSequence === dashboardSalesRequestSequence) showToast(error.message || "Unable to load the selected sales range.", "error");
+    if (requestSequence === dashboardSalesRequestSequence && !quiet) {
+      showToast(error.message || "Unable to load the selected sales range.", "error");
+    }
     return appState.data.dashboard;
   } finally {
     if (requestSequence === dashboardSalesRequestSequence) setDashboardSalesLoading(false);
   }
+}
+
+function loadDashboardSalesRange() {
+  return loadDashboard();
 }
 
 function shiftDashboardSalesRange(direction) {
@@ -64,15 +82,6 @@ function setupDashboardSalesControls() {
   $("#dashSalesNext")?.addEventListener("click", () => shiftDashboardSalesRange(1));
 }
 
-async function loadDashboard() {
-  const data = await fetchFirstAvailable([
-    API.dashboardRange(dashboardSalesPeriod, formatDashboardSalesAnchor())
-  ], null);
-  appState.data.dashboard = data || null;
-  renderDashboard();
-  return appState.data.dashboard;
-}
-
 function renderDashboard() {
   const dashboard = appState.data.dashboard || {};
   const bookings = appState.data.bookings;
@@ -80,13 +89,17 @@ function renderDashboard() {
 
   setText("dashTotalBookings", formatCount(dashboard.totalBookings ?? 0));
   setText("dashUpcomingEvents", formatCount(dashboard.upcomingEvents ?? 0));
+  setText("dashTotalBookingsSub", `Events in ${dashboard.eventMonthLabel || currentMonthYearLabel()}`);
+  setText("dashUpcomingEventsSub", `Upcoming in ${dashboard.eventMonthLabel || currentMonthYearLabel()}`);
   setText("dashMonthlyRevenue", formatPeso(dashboard.monthlyRevenue ?? 0));
   setText("dashMonthlyRevenueSub", dashboard.monthlyRevenueRangeLabel || currentMonthYearLabel());
   setText("dashPendingRequests", formatCount(pendingRequests));
+  setText("dashBookingDistributionSub", `Events in ${dashboard.eventMonthLabel || currentMonthYearLabel()}, grouped by event type.`);
+  setText("dashBookingStatusTitle", `Bookings in ${dashboard.eventMonthLabel || currentMonthYearLabel()}`);
 
   const body = $("#dashboardBookingsBody");
   if (body) {
-    const recentBookings = asArray(dashboard.recentBookings).length ? asArray(dashboard.recentBookings) : bookings.slice(0, 6);
+    const recentBookings = asArray(dashboard.recentBookings);
     const rows = recentBookings.slice(0, 6).map((b) => `
       <tr>
         <td>${esc(getBookingCustomer(b))}</td>
@@ -198,4 +211,68 @@ function countOpenPartialPayments(transactions) {
     count += 1;
   });
   return count;
+}
+
+const ADMIN_DASHBOARD_REALTIME_EVENTS = new Set([
+  "booking.created",
+  "booking.updated",
+  "booking.status_changed",
+  "booking.cancellation_requested",
+  "booking.cancellation_updated",
+  "payment.updated",
+  "custom_request.created",
+  "custom_request.updated",
+  "custom_request.message_created",
+  "sales_order.created",
+  "sales_order.updated",
+  "sales_order.payment_updated"
+]);
+
+function invalidateAdminDashboardRealtime() {
+  dashboardRealtimeInvalidationVersion += 1;
+  globalThis.BackofficeRealtimeInvalidation?.mark("dashboard");
+  if (appState.currentPage === "dashboard") {
+    scheduleAdminDashboardRealtimeRefresh();
+  }
+}
+
+const scheduleAdminDashboardRealtimeRefresh =
+  globalThis.PartyShopRealtime?.createDebouncedTask(
+    async () => {
+      if (!appState.adminUser || appState.currentPage !== "dashboard") return;
+      await loadDashboard({ quiet: true });
+    },
+    280
+  ) || (() => {});
+
+const scheduleRealtimeInventoryRefresh =
+  globalThis.PartyShopRealtime?.createDebouncedTask(
+    async () => {
+      if (!appState.adminUser) return;
+      await loadRealtimeInventoryState();
+    },
+    280
+  ) || (() => {});
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  document.addEventListener("partyshop:realtime", event => {
+    const type = String(event.detail?.type || "");
+    if (!ADMIN_DASHBOARD_REALTIME_EVENTS.has(type)) return;
+
+    invalidateAdminDashboardRealtime();
+
+    if (type === "payment.updated" || type === "sales_order.payment_updated") {
+      globalThis.BackofficeRealtimeInvalidation?.mark("inventory");
+      scheduleRealtimeInventoryRefresh();
+    }
+  });
+
+  document.addEventListener("partyshop:realtime-resync", () => {
+    invalidateAdminDashboardRealtime();
+    globalThis.BackofficeRealtimeInvalidation?.mark("inventory");
+    scheduleRealtimeInventoryRefresh();
+  });
 }

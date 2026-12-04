@@ -43,6 +43,12 @@ function createTrustedBookingGuestCountResolver({
         0
       );
 
+    const trustedMinimum =
+      Number(
+        packageRows[0].min_pax ||
+        0
+      );
+
     return (
       Number.isInteger(
         trustedMaximum
@@ -50,7 +56,9 @@ function createTrustedBookingGuestCountResolver({
       trustedMaximum > 0
     )
       ? trustedMaximum
-      : null;
+      : Number.isInteger(trustedMinimum) && trustedMinimum > 0
+        ? trustedMinimum
+        : null;
   }
 
   return async function resolveTrustedBookingGuestCount({
@@ -157,14 +165,6 @@ function createTrustedBookingGuestCountResolver({
       (service) =>
         isCateringCategory(
           service.category
-        ) &&
-        (
-          Number(
-            service.min_pax || 0
-          ) > 0 ||
-          Number(
-            service.max_pax || 0
-          ) > 0
         )
     );
 
@@ -174,45 +174,21 @@ function createTrustedBookingGuestCountResolver({
       return null;
     }
 
-    const rawGuestCount =
-      String(
-        submittedGuestCount ?? ""
-      ).trim();
+    const trustedPaxValues = [];
 
-    if (!rawGuestCount) {
-      throw Object.assign(
-        new Error(
-          "Enter the Catering guest count."
-        ),
-        {
-          statusCode: 400
-        }
-      );
-    }
-
-    const guests =
-      Number(
-        submittedGuestCount
+    for (const service of cateringServices) {
+      const guests = Number(
+        service.catering_pax ??
+        service.guest_count
       );
 
-    if (
-      !Number.isInteger(guests) ||
-      guests <= 0
-    ) {
-      throw Object.assign(
-        new Error(
-          "Catering guest count must be a positive whole number."
-        ),
-        {
-          statusCode: 400
-        }
-      );
-    }
+      if (!Number.isInteger(guests) || guests <= 0) {
+        throw Object.assign(
+          new Error("The selected Catering configuration has an invalid pax value."),
+          { statusCode: 400 }
+        );
+      }
 
-    for (
-      const service
-      of cateringServices
-    ) {
       const min =
         Number(
           service.min_pax || 0
@@ -249,9 +225,11 @@ function createTrustedBookingGuestCountResolver({
           }
         );
       }
+
+      trustedPaxValues.push(guests);
     }
 
-    return guests;
+    return Math.max(...trustedPaxValues);
   };
 }
 

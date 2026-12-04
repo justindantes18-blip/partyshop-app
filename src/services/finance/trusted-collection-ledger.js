@@ -8,6 +8,13 @@ const {
   withOperationalSourceCategory
 } = require("./operational-source-classification");
 
+const {
+  BUSINESS_SQL_UTC_OFFSET,
+  BUSINESS_SQL_LOCAL_OFFSET,
+  businessCalendarDate,
+  businessDateRangeToUtcMysqlBounds
+} = require("../../utils/shared/date-time");
+
 const TRUSTED_COLLECTED_STATUSES = Object.freeze([
   "paid",
   "partial",
@@ -35,6 +42,17 @@ const TRUSTED_SALES_ORDER_HARD_EXCLUDED_STATUSES = Object.freeze([
   "refunded"
 ]);
 
+const TRUSTED_RECONCILIATION_SOURCE_TYPES = Object.freeze([
+  "refund_cancelled_capture",
+  "paymongo_cancelled_booking_capture",
+  "paymongo_cancelled_sales_order_capture"
+]);
+
+const TRUSTED_RECONCILIATION_PAYMENT_TYPES = Object.freeze([
+  "cancelled_booking_capture",
+  "cancelled_sales_order_capture"
+]);
+
 const TRUSTED_PARTIAL_COLLECTION_CONDITION = `(
   LOWER(COALESCE(payment_type, '')) = 'partial_payment'
   OR LOWER(COALESCE(payment_status, '')) = 'partial'
@@ -54,9 +72,54 @@ function normalizedStatus(value) {
   return clean(value).toLowerCase();
 }
 
+const TRUSTED_PAYMENT_STATES = new Set([
+  ...TRUSTED_COLLECTED_STATUSES,
+  ...TRUSTED_EXCLUDED_STATUSES
+]);
+
+function trustedTransactionPaymentStatus(record = {}) {
+  const paymentStatus = normalizedStatus(record.payment_status);
+  if (TRUSTED_PAYMENT_STATES.has(paymentStatus)) return paymentStatus;
+
+  const transactionStatus = normalizedStatus(record.status);
+  if (TRUSTED_PAYMENT_STATES.has(transactionStatus)) return transactionStatus;
+
+  return normalizedStatus(
+    record.linked_booking_payment_status ||
+    record.booking_payment_status ||
+    record.linked_sales_order_payment_status ||
+    record.sales_order_payment_status
+  );
+}
+
+function buildTrustedTransactionPaymentStatusSql({
+  paymentStatus = "t.payment_status",
+  transactionStatus = "t.status",
+  bookingPaymentStatus = "NULL",
+  salesOrderPaymentStatus = "NULL"
+} = {}) {
+  const knownStates = [...TRUSTED_PAYMENT_STATES]
+    .map(value => `'${value}'`)
+    .join(", ");
+  return `CASE
+    WHEN LOWER(COALESCE(${paymentStatus}, '')) IN (${knownStates})
+      THEN LOWER(${paymentStatus})
+    WHEN LOWER(COALESCE(${transactionStatus}, '')) IN (${knownStates})
+      THEN LOWER(${transactionStatus})
+    ELSE LOWER(COALESCE(${bookingPaymentStatus}, ${salesOrderPaymentStatus}, ''))
+  END`;
+}
+
 function isTrustedCollectedRecord(record = {}, source = "transaction") {
   const status = normalizedStatus(record.status);
   const paymentStatus = normalizedStatus(record.payment_status);
+
+  if (
+    TRUSTED_RECONCILIATION_SOURCE_TYPES.includes(normalizedStatus(record.source_type)) ||
+    TRUSTED_RECONCILIATION_PAYMENT_TYPES.includes(normalizedStatus(record.payment_type))
+  ) {
+    return false;
+  }
 
   if (source === "sales_order") {
     const collectedPaymentState =
@@ -110,6 +173,10 @@ function buildTrustedCollectionLedgerRows({ transactions = [], salesOrders = [] 
   );
 
   const transactionRows = transactions
+    .map(row => ({
+      ...row,
+      payment_status: trustedTransactionPaymentStatus(row)
+    }))
     .filter(row => trustedCollectionDate(row) && isTrustedCollectedRecord(row))
     .map(row => withOperationalSourceCategory({
       ...row,
@@ -171,22 +238,37 @@ function summarizeTrustedCollectionRows(rows = []) {
 
 function buildTrustedCollectionLedgerQuery({
   startBound = "",
-  endBound = "",
+  endBoundExclusive = "",
   paymentType = "",
   source = "",
   status = "",
   search = ""
 } = {}) {
-  if (Boolean(startBound) !== Boolean(endBound)) {
-    throw new TypeError("Collection range requires both start and end boundaries.");
+  if (
+    Boolean(startBound) !==
+    Boolean(endBoundExclusive)
+  ) {
+    throw new TypeError(
+      "Collection range requires both start and end boundaries."
+    );
   }
 
   const conditions = ["ledger_rows.collected_at IS NOT NULL"];
   const params = [];
 
-  if (startBound && endBound) {
-    conditions.push("ledger_rows.collected_at BETWEEN ? AND ?");
-    params.push(startBound, endBound);
+  if (
+    startBound &&
+    endBoundExclusive
+  ) {
+    conditions.push(
+      `ledger_rows.collected_at >= ?
+      AND ledger_rows.collected_at < ?`
+    );
+
+    params.push(
+      startBound,
+      endBoundExclusive
+    );
   }
 
   conditions.push(`(
@@ -223,6 +305,18 @@ function buildTrustedCollectionLedgerQuery({
     TRUSTED_EXCLUDED_STATUSES
   );
 
+  conditions.push(`(
+    ledger_rows.ledger_origin <> 'transaction'
+    OR (
+      LOWER(COALESCE(ledger_rows.source_type, '')) NOT IN (?)
+      AND LOWER(COALESCE(ledger_rows.payment_type, '')) NOT IN (?)
+    )
+  )`);
+  params.push(
+    TRUSTED_RECONCILIATION_SOURCE_TYPES,
+    TRUSTED_RECONCILIATION_PAYMENT_TYPES
+  );
+
   if (clean(paymentType)) {
     conditions.push("ledger_rows.payment_type = ?");
     params.push(clean(paymentType));
@@ -239,6 +333,7 @@ function buildTrustedCollectionLedgerQuery({
     conditions.push(`LOWER(CONCAT_WS(' ',
       ledger_rows.receipt_no,
       ledger_rows.booking_code,
+      ledger_rows.order_code,
       ledger_rows.customer_name,
       ledger_rows.payment_type,
       ledger_rows.method,
@@ -258,7 +353,15 @@ function buildTrustedCollectionLedgerQuery({
     linkedBookingId: "cg.booking_id",
     linkedSalesOrderId: "cg.sales_order_id",
     bookingPackageId: "COALESCE(linked_b.package_id, b.package_id)",
-    bookingSelections: "COALESCE(linked_b.customer_selections, b.customer_selections)"
+    bookingSelections: "COALESCE(linked_b.customer_selections, b.customer_selections)",
+    bookingServiceCount: `(SELECT COUNT(*)
+      FROM booking_service_selections source_bss
+      WHERE source_bss.booking_id = COALESCE(linked_b.id, b.id))`,
+    bookingRentalCount: `(SELECT COUNT(*)
+      FROM booking_items source_bi
+      INNER JOIN inventory source_i ON source_i.id = source_bi.inventory_id
+      WHERE source_bi.booking_id = COALESCE(linked_b.id, b.id)
+        AND LOWER(COALESCE(source_i.item_type, '')) = 'for_rent')`
   });
   const salesOrderCategorySql = buildOperationalSourceSqlCase({
     bookingId: "cg.booking_id",
@@ -267,7 +370,19 @@ function buildTrustedCollectionLedgerQuery({
     linkedBookingId: "cg.booking_id",
     linkedSalesOrderId: "cg.sales_order_id",
     bookingPackageId: "b.package_id",
-    bookingSelections: "b.customer_selections"
+    bookingSelections: "b.customer_selections",
+    bookingServiceCount: `(SELECT COUNT(*)
+      FROM booking_service_selections source_bss
+      WHERE source_bss.booking_id = b.id)`,
+    bookingRentalCount: `(SELECT COUNT(*)
+      FROM booking_items source_bi
+      INNER JOIN inventory source_i ON source_i.id = source_bi.inventory_id
+      WHERE source_bi.booking_id = b.id
+        AND LOWER(COALESCE(source_i.item_type, '')) = 'for_rent')`
+  });
+  const transactionPaymentStatusSql = buildTrustedTransactionPaymentStatusSql({
+    bookingPaymentStatus: "COALESCE(linked_b.payment_status, b.payment_status)",
+    salesOrderPaymentStatus: "so.payment_status"
   });
 
   const sql = `
@@ -279,12 +394,15 @@ function buildTrustedCollectionLedgerQuery({
         t.booking_id,
         t.sales_order_id,
         t.payment_type,
+        t.source_type,
+        t.source_label,
         t.method,
         t.payment_method,
         t.status,
-        t.payment_status,
+        ${transactionPaymentStatusSql} AS payment_status,
         t.balance_after,
         b.booking_code,
+        so.order_code,
         b.customer_name,
         COALESCE(linked_b.package_id, b.package_id) AS package_id,
         COALESCE(linked_b.package_name, b.package_name) AS package_name,
@@ -315,12 +433,15 @@ function buildTrustedCollectionLedgerQuery({
         NULL AS booking_id,
         so.id AS sales_order_id,
         'sales_order' AS payment_type,
+        NULL AS source_type,
+        NULL AS source_label,
         '' AS method,
         '' AS payment_method,
         so.status,
         so.payment_status,
         GREATEST(COALESCE(so.total_amount, 0) - COALESCE(so.amount_paid, 0), 0) AS balance_after,
         so.order_code AS booking_code,
+        so.order_code,
         so.customer_name,
         b.package_id,
         b.package_name,
@@ -368,10 +489,30 @@ async function loadTrustedCollectionSummary(options = {}, query = dbQuery) {
 }
 
 async function loadTrustedCollectionBuckets({ bucket = "day", ...options } = {}, query = dbQuery) {
+  const businessCollectedAt =
+    `CONVERT_TZ(
+      collected_at,
+      '${BUSINESS_SQL_UTC_OFFSET}',
+      '${BUSINESS_SQL_LOCAL_OFFSET}'
+    )`;
+
   const bucketExpressions = {
-    day: "DATE_FORMAT(collected_at, '%Y-%m-%d')",
-    month_number: "MONTH(collected_at)",
-    month: "CONCAT(YEAR(collected_at), '-', LPAD(MONTH(collected_at), 2, '0'))"
+    day:
+      `DATE_FORMAT(
+        ${businessCollectedAt},
+        '%Y-%m-%d'
+      )`,
+
+    month_number:
+      `MONTH(
+        ${businessCollectedAt}
+      )`,
+
+    month:
+      `DATE_FORMAT(
+        ${businessCollectedAt},
+        '%Y-%m'
+      )`
   };
   const bucketExpression = bucketExpressions[bucket];
   if (!bucketExpression) throw new TypeError("Unsupported collection bucket.");
@@ -398,14 +539,39 @@ async function loadTrustedCollectionBuckets({ bucket = "day", ...options } = {},
 
 async function loadTrustedMonthlyCollectionSeries(options = {}, query = dbQuery) {
   const { sql, params } = buildTrustedCollectionLedgerQuery(options);
+  const businessCollectedAt =
+    `CONVERT_TZ(
+      collected_at,
+      '${BUSINESS_SQL_UTC_OFFSET}',
+      '${BUSINESS_SQL_LOCAL_OFFSET}'
+    )`;
+
   const rows = await query(
     `SELECT
-       DATE_FORMAT(collected_at, '%Y-%m') AS month_key,
-       DATE_FORMAT(collected_at, '%b %Y') AS month_label,
-       COALESCE(SUM(collected_amount), 0) AS revenue
-     FROM (${sql}) trusted_collections
-     GROUP BY YEAR(collected_at), MONTH(collected_at)
-     ORDER BY YEAR(collected_at), MONTH(collected_at)`,
+      DATE_FORMAT(
+        ${businessCollectedAt},
+        '%Y-%m'
+      ) AS month_key,
+
+      DATE_FORMAT(
+        ${businessCollectedAt},
+        '%b %Y'
+      ) AS month_label,
+
+      COALESCE(
+        SUM(collected_amount),
+        0
+      ) AS revenue
+
+    FROM (${sql}) trusted_collections
+
+    GROUP BY
+      YEAR(${businessCollectedAt}),
+      MONTH(${businessCollectedAt})
+
+    ORDER BY
+      YEAR(${businessCollectedAt}),
+      MONTH(${businessCollectedAt})`,
     params
   );
   return (rows || []).map(row => ({ ...row, revenue: number(row.revenue) }));
@@ -430,51 +596,162 @@ async function loadTrustedCollectionSourceBreakdown(options = {}, query = dbQuer
   }));
 }
 
-function localDateTime(date, endOfDay = false) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day} ${endOfDay ? "23:59:59" : "00:00:00"}`;
+function calendarDateKey(date) {
+  return [
+    String(
+      date.getFullYear()
+    ).padStart(4, "0"),
+
+    String(
+      date.getMonth() + 1
+    ).padStart(2, "0"),
+
+    String(
+      date.getDate()
+    ).padStart(2, "0")
+  ].join("-");
 }
 
-function buildTrustedCollectionComparisonRanges(periodValue, nowValue = new Date()) {
-  const period = ["day", "week", "month"].includes(clean(periodValue).toLowerCase())
-    ? clean(periodValue).toLowerCase()
-    : "month";
-  const now = new Date(nowValue);
+function buildTrustedCollectionComparisonRanges(
+  periodValue,
+  nowValue = new Date()
+) {
+  const requestedPeriod =
+    clean(periodValue).toLowerCase();
+
+  const period =
+    ["day", "week", "month"].includes(
+      requestedPeriod
+    )
+      ? requestedPeriod
+      : "month";
+
+  const now =
+    businessCalendarDate(
+      nowValue
+    );
+
+  if (Number.isNaN(now.getTime())) {
+    throw new TypeError(
+      "Invalid collection comparison date."
+    );
+  }
+
   let currentStart;
   let currentEnd;
   let previousStart;
   let previousEnd;
 
   if (period === "day") {
-    currentStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    currentEnd = new Date(currentStart);
-    previousStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-    previousEnd = new Date(previousStart);
+    currentStart =
+      new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate()
+      );
+
+    currentEnd =
+      new Date(currentStart);
+
+    previousStart =
+      new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() - 1
+      );
+
+    previousEnd =
+      new Date(previousStart);
   } else if (period === "week") {
-    currentStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    currentStart.setDate(currentStart.getDate() - ((currentStart.getDay() + 6) % 7));
-    currentEnd = new Date(currentStart.getFullYear(), currentStart.getMonth(), currentStart.getDate() + 6);
-    previousStart = new Date(currentStart.getFullYear(), currentStart.getMonth(), currentStart.getDate() - 7);
-    previousEnd = new Date(currentStart.getFullYear(), currentStart.getMonth(), currentStart.getDate() - 1);
+    currentStart =
+      new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate()
+      );
+
+    currentStart.setDate(
+      currentStart.getDate() -
+      (
+        (
+          currentStart.getDay() +
+          6
+        ) % 7
+      )
+    );
+
+    currentEnd =
+      new Date(
+        currentStart.getFullYear(),
+        currentStart.getMonth(),
+        currentStart.getDate() + 6
+      );
+
+    previousStart =
+      new Date(
+        currentStart.getFullYear(),
+        currentStart.getMonth(),
+        currentStart.getDate() - 7
+      );
+
+    previousEnd =
+      new Date(
+        currentStart.getFullYear(),
+        currentStart.getMonth(),
+        currentStart.getDate() - 1
+      );
   } else {
-    currentStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    currentEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-    previousStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    previousEnd = new Date(now.getFullYear(), now.getMonth(), 0);
+    currentStart =
+      new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        1
+      );
+
+    currentEnd =
+      new Date(
+        now.getFullYear(),
+        now.getMonth() + 1,
+        0
+      );
+
+    previousStart =
+      new Date(
+        now.getFullYear(),
+        now.getMonth() - 1,
+        1
+      );
+
+    previousEnd =
+      new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        0
+      );
+  }
+
+  const current =
+    businessDateRangeToUtcMysqlBounds(
+      calendarDateKey(currentStart),
+      calendarDateKey(currentEnd)
+    );
+
+  const previous =
+    businessDateRangeToUtcMysqlBounds(
+      calendarDateKey(previousStart),
+      calendarDateKey(previousEnd)
+    );
+
+  if (!current || !previous) {
+    throw new TypeError(
+      "Unable to create collection comparison range."
+    );
   }
 
   return {
     period,
-    current: {
-      startBound: localDateTime(currentStart),
-      endBound: localDateTime(currentEnd, true)
-    },
-    previous: {
-      startBound: localDateTime(previousStart),
-      endBound: localDateTime(previousEnd, true)
-    }
+    current,
+    previous
   };
 }
 
@@ -496,6 +773,8 @@ module.exports = {
   TRUSTED_EXCLUDED_STATUSES,
   TRUSTED_SALES_ORDER_HARD_EXCLUDED_STATUSES,
   TRUSTED_PARTIAL_COLLECTION_CONDITION,
+  trustedTransactionPaymentStatus,
+  buildTrustedTransactionPaymentStatusSql,
   isTrustedCollectedRecord,
   trustedCollectedAmount,
   trustedCollectionDate,

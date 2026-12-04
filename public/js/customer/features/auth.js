@@ -1,4 +1,4 @@
-// Customer auth helpers restored for forgot/reset password flow
+
 function showForgotPassword() {
   showAuthSection('forgot');
 }
@@ -125,8 +125,15 @@ function setAuthenticatedCustomer(user) {
   const nextCustomer = { ...user, id: Number(user.id), role: "customer" };
   const accountChanged = Number(authenticatedCustomer?.id || 0) !== nextCustomer.id;
   if (accountChanged) {
+    globalThis.CustomerRealtimeInvalidation?.reset();
     invalidateCustomerDashboardLoads();
     invalidateCustomerNotificationState();
+    if (typeof resetCustomerCustomRequestState === "function") {
+      resetCustomerCustomRequestState();
+    }
+    if (typeof resetCustomerMediaState === "function") {
+      resetCustomerMediaState();
+    }
     DB.set("bookings", []);
     if (typeof customerBookingState !== "undefined") {
       customerBookingState.bookings = [];
@@ -136,12 +143,22 @@ function setAuthenticatedCustomer(user) {
   authenticatedCustomer = nextCustomer;
   customerProtectedRequestsEnabled = true;
   customerUnauthorizedHandled = false;
+  globalThis.startCustomerRealtime?.(nextCustomer.id);
   return authenticatedCustomer;
 }
 
 function clearCustomerAuthenticationState() {
+  if (typeof clearPendingCustomerCheckout === "function") clearPendingCustomerCheckout();
+  globalThis.stopCustomerRealtime?.();
+  globalThis.CustomerRealtimeInvalidation?.reset();
   invalidateCustomerDashboardLoads();
   invalidateCustomerNotificationState();
+  if (typeof resetCustomerCustomRequestState === "function") {
+    resetCustomerCustomRequestState();
+  }
+  if (typeof resetCustomerMediaState === "function") {
+    resetCustomerMediaState();
+  }
   authenticatedCustomer = null;
   customerProtectedRequestsEnabled = false;
   localStorage.removeItem("user");
@@ -249,7 +266,7 @@ async function doLogout(){
   }
 }
 
-// -- ACTIVITY + NOTIFICATIONS --------------------------------
+
 function normalizeCustomerAuthFullName(value) {
   const rawName = String(value || "");
   if (/[\u0000-\u001f\u007f]/.test(rawName)) return "";
@@ -526,7 +543,7 @@ function updateSignupButtonState() {
   if (!status) return;
   status.classList.remove("field-error");
   status.textContent = customerSignupSubmitting
-    ? "Creating your account..."
+    ? "Sending your email verification code..."
     : formIsValid
       ? "Your account details are ready."
       : "";
@@ -582,6 +599,7 @@ function confirmLogout(){
 }
 
 function showAuthSection(s){
+  if (s !== "signup" && typeof resetSignupVerification === "function") resetSignupVerification();
   ['login','signup','forgot','reset'].forEach(x=>{
     const el = document.getElementById('auth-' + x);
     if (el) el.hidden = x !== s;
@@ -600,6 +618,7 @@ function showAuthSection(s){
 }
 
 function resetAuthForms(){
+  if (typeof resetSignupVerification === "function") resetSignupVerification();
   const ids = [
     "login-email",
     "login-pass",
@@ -673,7 +692,7 @@ function requestGuestCatalogueLogin({ section, itemId = null, action = "continue
   return true;
 }
 
-// -- CART -----------------------------------------------------
+
 
 function checkPwdStrength(val){
   updateSignupPasswordUx(
@@ -696,10 +715,11 @@ async function doSignup() {
 
   if (!validateSignupForm({ focusInvalid: true })) return;
 
+  const signupGeneration = signupVerification.generation;
   customerSignupSubmitting = true;
   if (submitButton) {
     submitButton.disabled = true;
-    submitButton.textContent = "Creating Account...";
+    submitButton.textContent = "Sending Code...";
   }
   updateSignupButtonState();
 
@@ -714,6 +734,10 @@ async function doSignup() {
 
     const data = await response.json().catch(() => ({}));
 
+    if (signupGeneration !== signupVerification.generation) {
+      if (response.ok) void fetch("/api/signup/cancel", { method: "POST", keepalive: true }).catch(() => {});
+      return;
+    }
     if (!response.ok) {
       showCustomAlert(
         data.message || "Unable to create the account right now.",
@@ -722,17 +746,16 @@ async function doSignup() {
       return;
     }
 
-    showCustomAlert("Signup successful!", "Success");
-
-    clearAuthFields();
-
-    showAuthSection("login");
+    if (data.step !== "email") throw new Error("Unexpected signup response");
+    document.getElementById("su-pass").value = "";
+    document.getElementById("su-confirm-pass").value = "";
+    beginSignupEmailVerification();
   } catch {
     console.warn("Customer signup request could not be completed.");
-    showCustomAlert("Unable to create the account right now.", "Signup Error");
+    if (signupGeneration === signupVerification.generation) showCustomAlert("Unable to create the account right now.", "Signup Error");
   } finally {
     customerSignupSubmitting = false;
-    if (submitButton) submitButton.textContent = "Create Account";
+    if (submitButton) submitButton.textContent = "Continue to Email Verification";
     updateSignupButtonState();
   }
 }
@@ -1181,8 +1204,8 @@ function getLoggedInCustomer() {
 }
 
 async function restoreSessionOnLoad() {
-  // Remove legacy identity caches. Only the authenticated server session may
-  // restore Customer identity on page load.
+
+
   localStorage.removeItem("loggedInUser");
   localStorage.removeItem("user");
 
@@ -1191,7 +1214,12 @@ async function restoreSessionOnLoad() {
     const data = await response.json().catch(() => ({}));
     if (response.ok && data.authenticated && data.user?.role === "customer") {
       setAuthenticatedCustomer(data.user);
-      switchView("customer");
+      switchView(
+        "customer",
+        typeof requestedCustomerPageFromLocation === "function"
+          ? requestedCustomerPageFromLocation()
+          : "dashboard"
+      );
       updateCustomerHeaderUI();
       return true;
     }
@@ -1204,9 +1232,10 @@ async function restoreSessionOnLoad() {
 
 function openRequestedAuthViewFromUrl() {
   const url = new URL(window.location.href);
-  if (url.searchParams.get("auth") !== "login") return false;
+  const requestedAuthView = url.searchParams.get("auth");
+  if (!["login", "forgot"].includes(requestedAuthView)) return false;
 
-  switchView("auth", "login");
+  switchView("auth", requestedAuthView);
   url.searchParams.delete("auth");
 
   const query = url.searchParams.toString();

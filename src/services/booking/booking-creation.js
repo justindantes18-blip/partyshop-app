@@ -1,27 +1,20 @@
+const { businessClosures } = require("./business-closures");
 const {
   transactionQuery
 } = require("../../database/query");
 
 const {
-  normalizeDateOnly,
-  normalizeTimeOnly,
-  addDaysToDateOnly
-} = require("../../utils/shared/date-time");
+  resolveTrustedBookingEventSchedule
+} = require("./booking-event-schedule");
 
 const {
-  logServerError
-} = require("../../utils/shared/logger");
+  deriveTrustedRentalReturnSchedule
+} = require("./booking-return-policy");
 
 const {
   reserveBusinessCode
 } = require(
   "../../utils/shared/business-code-sequence"
-);
-
-const {
-  reserveBookingEventDatesInTransaction
-} = require(
-  "./event-date-reservations"
 );
 
 const {
@@ -35,19 +28,28 @@ const {
 } = require("./customer-booking-display");
 
 const {
-  isTrustedRentalOnlyBooking
-} = require("./booking-exclusivity");
-
-const {
   normalizeOptionalPhone
 } = require("../../utils/shared/phone");
+
+const {
+  validateStructuredVenue
+} = require("../location/structured-venue");
+
+const {
+  REALTIME_EVENTS
+} = require("../realtime/realtime-events");
+
+const {
+  queueBookingRealtimeEventAfterCommit
+} = require("../realtime/booking-realtime");
 
 
 
 function createBookingInTransactionFactory({
   normalizeServiceCategory,
   createBookingQrToken,
-  saveBookingServiceSelections
+  saveBookingServiceSelections,
+  serviceTeamReservations = null
 }) {
   return async function createBookingInTransaction(
     connection,
@@ -65,37 +67,33 @@ function createBookingInTransactionFactory({
       customerBookingIdentity = null
     }
   ) {
-    const startDate =
-      normalizeDateOnly(
-        booking.event_date
-      );
-
-    const endDate =
-      normalizeDateOnly(
-        booking.event_end_date
-      ) || startDate;
-
-    const eventStartTime =
-      normalizeTimeOnly(
-        booking.event_start_time
-      );
+    const eventSchedule = resolveTrustedBookingEventSchedule({
+      eventDate: booking.event_date,
+      eventStartTime: booking.event_start_time,
+      submittedEventEndDate: booking.event_end_date,
+      submittedEventEndTime: booking.event_end_time,
+      trustedStructuredServices: trustedStructuredSelections.services,
+      trustedServiceAddons
+    });
+    const startDate = eventSchedule.eventDate;
+    const endDate = eventSchedule.eventEndDate;
+    const eventStartTime = eventSchedule.eventStartTime;
+    const eventEndTime = eventSchedule.eventEndTime;
+    await businessClosures.assertNewBooking({ startDate, startTime: eventStartTime, endDate }, { connection });
+    const trustedVenue = validateStructuredVenue(booking);
 
     const alternateContactPhone = normalizeOptionalPhone(
       booking.alternate_contact_phone
     );
 
-    const hasRentals = [
-      ...trustedBookingItems,
-      ...trustedEventAddons
-    ].some(
-      (item) =>
-        [
-          "for_rent",
-          "event_addon"
-        ].includes(
-          item.item_type
-        )
-    );
+    const returnSchedule =
+      deriveTrustedRentalReturnSchedule({
+        eventEndDate: endDate,
+        rentalReturnMethod:
+          booking.rental_return_method,
+        trustedBookingItems,
+        trustedEventAddons
+      });
 
     const bookingCode =
   await reserveBusinessCode({
@@ -173,18 +171,6 @@ function createBookingInTransactionFactory({
         .services,
       ...trustedServiceAddons
     ];
-
-    const rentalOnlyBooking = isTrustedRentalOnlyBooking({
-      packageId: booking.package_id,
-      inventoryItems: [
-        ...trustedBookingItems,
-        ...trustedEventAddons
-      ],
-      structuredServices:
-        trustedStructuredSelections.services,
-      serviceAddons:
-        trustedServiceAddons
-    });
 
     const cateringServices =
       allStructuredServices.filter(
@@ -264,7 +250,11 @@ function createBookingInTransactionFactory({
       );
 
     const serviceReferenceImages =
-      allStructuredServices.flatMap(
+      [
+        ...trustedBookingItems,
+        ...trustedEventAddons,
+        ...allStructuredServices
+      ].flatMap(
         (service) =>
           Array.isArray(
             service.reference_images
@@ -273,17 +263,45 @@ function createBookingInTransactionFactory({
             : []
       );
 
+    const serviceTeamScheduling = allStructuredServices.length
+      ? await serviceTeamReservations?.checkRequiredTeamsInTransaction(connection, {
+          candidate: {
+            commitment_key: "candidate",
+            event_date: startDate,
+            event_start_time: `${eventStartTime}:00`,
+            event_end_date: endDate,
+            event_end_time: `${eventEndTime}:00`,
+            ...trustedVenue
+          },
+          services: allStructuredServices,
+          preparationItems: [
+            ...trustedBookingItems,
+            ...trustedEventAddons
+          ]
+        })
+      : { scheduler_covered: false, required_teams: [] };
+
+    if (allStructuredServices.length && !serviceTeamScheduling?.scheduler_covered) {
+      throw Object.assign(
+        new Error("We can't check this service's schedule yet. Please try again later or contact us."),
+        { statusCode: 503, code: "SERVICE_TEAM_SCHEDULER_UNAVAILABLE" }
+      );
+    }
+
     const result =
       await transactionQuery(
         connection,
         `INSERT INTO bookings
-         (booking_code, customer_id, customer_name, event_type, event_date, event_start_time, event_end_date, guest_count,
-          rental_return_date, rental_return_time, booking_qr_token, package_id, package_name, subtotal,
+         (booking_code, customer_id, customer_name, event_type, event_date, event_start_time, event_end_date, event_end_time,
+          venue_name, venue_house_unit, venue_street, venue_barangay, venue_barangay_code, venue_city, venue_city_code,
+          venue_province, venue_province_code, venue, guest_count,
+          rental_return_method, rental_return_date, rental_return_time, rental_pickup_date,
+          rental_pickup_window_start, rental_pickup_window_end, booking_qr_token, package_id, package_name, subtotal,
           downpayment_required, amount_paid, payment_status, stock_deducted, amount, status, payment_option,
           required_payment, paid_amount, balance, agreed_partial_payment, agreed_terms, customer_selections,
           selected_addons, selected_variants, selected_catering_dishes, reference_images, service_options,
           alternate_contact_phone, checkout_group_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'unpaid', 0, ?, 'awaiting_payment', ?, ?, 0, ?, 1, 1, ?, ?, '{}', ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'unpaid', 0, ?, 'awaiting_payment', ?, ?, 0, ?, 1, 1, ?, ?, '{}', ?, ?, ?, ?, ?)`,
         [
           bookingCode,
           customer.id,
@@ -292,6 +310,18 @@ function createBookingInTransactionFactory({
           startDate,
           `${eventStartTime}:00`,
           endDate,
+          `${eventEndTime}:00`,
+
+          trustedVenue.venue_name,
+          trustedVenue.venue_house_unit,
+          trustedVenue.venue_street,
+          trustedVenue.venue_barangay,
+          trustedVenue.venue_barangay_code,
+          trustedVenue.venue_city,
+          trustedVenue.venue_city_code,
+          trustedVenue.venue_province,
+          trustedVenue.venue_province_code,
+          trustedVenue.venue,
 
           booking.guest_count == null
             ? null
@@ -299,16 +329,12 @@ function createBookingInTransactionFactory({
                 booking.guest_count
               ),
 
-          hasRentals
-            ? addDaysToDateOnly(
-                endDate,
-                1
-              )
-            : null,
-
-          hasRentals
-            ? "09:00:00"
-            : null,
+          returnSchedule.rentalReturnMethod,
+          returnSchedule.rentalReturnDate,
+          returnSchedule.rentalReturnTime,
+          returnSchedule.rentalPickupDate,
+          returnSchedule.rentalPickupWindowStart,
+          returnSchedule.rentalPickupWindowEnd,
 
           createBookingQrToken(),
 
@@ -334,11 +360,7 @@ function createBookingInTransactionFactory({
                 0
               ),
 
-            venue_address:
-              String(
-                booking.venue_address ||
-                ""
-              ).trim(),
+            venue_address: trustedVenue.venue,
 
             booking_notes:
               String(
@@ -347,7 +369,7 @@ function createBookingInTransactionFactory({
           }, customerBookingIdentity) : {
             structured_services: allStructuredServices,
             guest_count: Number(booking.guest_count || 0),
-            venue_address: String(booking.venue_address || "").trim(),
+            venue_address: trustedVenue.venue,
             booking_notes: String(booking.notes || "").trim()
           }),
 
@@ -375,24 +397,6 @@ function createBookingInTransactionFactory({
     const bookingId =
       result.insertId;
 
-    if (!rentalOnlyBooking) {
-      await reserveBookingEventDatesInTransaction(
-        connection,
-        {
-          startDate,
-          endDate,
-          bookingId,
-          customerId:
-            customer.id,
-          checkoutAttemptId,
-          checkoutGroupId,
-          reservationStatus:
-            "prepared",
-          holdExpiresAt: null
-        }
-      );
-    }
-
     await initializeBookingServiceFulfillmentsInTransaction(
       connection,
       {
@@ -404,20 +408,32 @@ function createBookingInTransactionFactory({
       }
     );
 
-    try {
-      await saveBookingServiceSelections(
-        connection,
-        {
-          bookingId,
-          services:
-            allStructuredServices
-        }
+    const expectedServiceCount = new Set(
+      allStructuredServices
+        .map(service => Number(service?.service_id || 0))
+        .filter(serviceId => Number.isInteger(serviceId) && serviceId > 0)
+    ).size;
+    const savedServiceCount = await saveBookingServiceSelections(
+      connection,
+      {
+        bookingId,
+        services: allStructuredServices
+      }
+    );
+    if (expectedServiceCount > 0 && Number(savedServiceCount) !== expectedServiceCount) {
+      throw Object.assign(
+        new Error("Unable to persist the complete Service manifest for this booking. Please try again."),
+        { statusCode: 500, code: "BOOKING_SERVICE_MANIFEST_INCOMPLETE" }
       );
-    } catch (serviceHistoryError) {
-      logServerError(
-        "save combined booking service history",
-        serviceHistoryError
-      );
+    }
+
+    if (serviceTeamScheduling.scheduler_covered) {
+      await serviceTeamReservations.reservePreparedInTransaction(connection, {
+        bookingId,
+        requiredTeams: serviceTeamScheduling.required_teams,
+        checkoutAttemptId,
+        checkoutGroupId
+      });
     }
 
     const allInventoryItems = [
@@ -452,9 +468,16 @@ function createBookingInTransactionFactory({
       );
     }
 
+    queueBookingRealtimeEventAfterCommit(connection, {
+      eventName: REALTIME_EVENTS.BOOKING_CREATED,
+      bookingId,
+      customerId: customer.id
+    });
+
     return {
       bookingId,
-      bookingCode
+      bookingCode,
+      serviceTeamScheduling
     };
   };
 }

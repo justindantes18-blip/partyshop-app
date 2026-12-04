@@ -25,6 +25,14 @@ const {
   logServerError
 } = require("../../utils/shared/logger");
 
+const {
+  REALTIME_EVENTS
+} = require("../../services/realtime/realtime-events");
+
+const {
+  publishCustomRequestRealtimeEvent
+} = require("../../services/realtime/custom-request-realtime");
+
 const customItemRequestMessageRoutes =
   express.Router();
 
@@ -201,6 +209,12 @@ customItemRequestMessageRoutes.post(
             );
           })
           .finally(() => {
+            publishCustomRequestRealtimeEvent({
+              eventName: REALTIME_EVENTS.CUSTOM_REQUEST_MESSAGE_CREATED,
+              requestId,
+              customerId: Number(req.customRequest.customer_id)
+            });
+
             res.json({
               success: true,
               message: "Message sent.",

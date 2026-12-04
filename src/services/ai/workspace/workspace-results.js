@@ -12,7 +12,7 @@ const MONTH_LABELS = Object.freeze([
 const METRICS = Object.freeze({
   revenue: { label: "Collected Revenue", unit: "currency", valueKey: "collected_revenue" },
   package_revenue: { label: "Packages", unit: "currency", valueKey: "collected_revenue" },
-  sales_order_revenue: { label: "Sales Orders", unit: "currency", valueKey: "collected_revenue" },
+  sales_order_revenue: { label: "Shop Items", unit: "currency", valueKey: "collected_revenue" },
   bookings: { label: "Bookings", unit: "count", valueKey: "booking_count" }
 });
 
@@ -42,7 +42,7 @@ function metricForResult(result) {
   if (request.name === "get_package_revenue_performance") return "package_revenue";
   if (["get_revenue_series", "get_revenue_summary_range"].includes(request.name)) {
     if (request.arguments?.category === "Packages") return "package_revenue";
-    if (request.arguments?.category === "Sales Orders") return "sales_order_revenue";
+    if (request.arguments?.category === "Shop Items") return "sales_order_revenue";
     return "revenue";
   }
   return "";
@@ -266,15 +266,66 @@ function combineWorkspaceResults(results, periods) {
 }
 
 function blocksFromWorkspaceResults(composition, results, fallbackBlocks) {
-  const composed = Array.isArray(composition?.blocks) ? composition.blocks : [];
-  const blocks = composed.length ? [...composed] : [...(Array.isArray(fallbackBlocks) ? fallbackBlocks : [])];
+  const composed =
+    Array.isArray(composition?.blocks)
+      ? composition.blocks
+      : [];
+
+  const selectedBlocks =
+    composed.length
+      ? [...composed]
+      : [
+          ...(Array.isArray(fallbackBlocks)
+            ? fallbackBlocks
+            : [])
+        ];
+
+  const blocks = [];
   const navigationSeen = new Set();
-  (Array.isArray(results) ? results : []).forEach(result => {
-    const navigation = safeNavigationBlock(result?.navigation);
-    if (!navigation || navigationSeen.has(navigation.destination)) return;
-    navigationSeen.add(navigation.destination);
+
+  selectedBlocks.forEach(block => {
+    if (block?.type !== "navigation") {
+      blocks.push(block);
+      return;
+    }
+
+    const navigationReference = block.evidence ? {
+      type: "booking",
+      id: block.evidence.bookingId,
+      code: block.evidence.bookingCode
+    } : null;
+    const navigation = safeNavigationBlock(block.destination, block.label, navigationReference);
+    if (!navigation || navigationSeen.has(navigation.page)) return;
+
+    navigationSeen.add(navigation.page);
     blocks.push(navigation);
   });
+
+  (Array.isArray(results) ? results : [])
+    .forEach(result => {
+      const navigation =
+        safeNavigationBlock(
+          result?.navigation,
+          "",
+          result?.reference
+        );
+
+      if (
+        !navigation ||
+        navigationSeen.has(
+          navigation.page
+        )
+      ) {
+        return;
+      }
+
+      navigationSeen.add(
+        navigation.page
+      );
+
+      blocks.push(navigation);
+    });
+
   return blocks.slice(0, 7);
 }
 

@@ -17,8 +17,8 @@
     const raw = String(value || "").trim();
     if (!raw || DATE_ONLY.test(raw)) return null;
 
-    // The database session is UTC. Legacy SQL DATETIME strings without a
-    // suffix therefore represent UTC instants and must be made explicit.
+
+
     const normalized = SQL_TIMESTAMP_WITHOUT_ZONE.test(raw)
       ? `${raw.replace(" ", "T")}Z`
       : raw;

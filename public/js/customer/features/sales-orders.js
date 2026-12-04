@@ -1,7 +1,8 @@
 const customerOrdersState = {
   orders: [],
   search: "",
-  status: "all"
+  status: "all",
+  serverNow: null
 };
 
 let customerSalesOrderNotificationTargetId = 0;
@@ -14,8 +15,10 @@ function openCustomerSalesOrderNotification(orderId) {
 function custOrders() {
   return `
     <div class="page-header customer-orders-header">
-      <h1>My Orders</h1>
-      <p>Track your shop item purchases, payment status, and receipts.</p>
+      <div>
+        <h1>My Orders</h1>
+        <p>Track your shop item purchases, payment status, and receipts.</p>
+      </div>
     </div>
 
     <div class="customer-orders-summary" id="customer-orders-summary"></div>
@@ -43,6 +46,13 @@ function custOrders() {
             ${status === "all" ? "All" : status.charAt(0).toUpperCase() + status.slice(1)}
           </button>
         `).join("")}
+      </div>
+
+      <div class="customer-orders-toolbar-actions">
+        <button type="button" class="btn btn-outline btn-sm customer-refund-entry-btn" data-csp-click="openCustomerRefundRequests">
+          <span class="material-symbols-rounded" aria-hidden="true">currency_exchange</span>
+          Refund Requests
+        </button>
       </div>
     </div>
 
@@ -87,7 +97,9 @@ async function loadCustomerOrdersPage() {
     }
 
     customerOrdersState.orders = Array.isArray(data.orders) ? data.orders : [];
+    customerOrdersState.serverNow = data.server_now || null;
     renderCustomerOrders();
+    globalThis.CustomerRealtimeInvalidation?.clear("orders");
     if (customerSalesOrderNotificationTargetId) {
       const orderId = customerSalesOrderNotificationTargetId;
       customerSalesOrderNotificationTargetId = 0;
@@ -309,6 +321,50 @@ function formatCustomerOrderSchedule(order = {}) {
   return `${dateLabel} • ${timeLabel}`;
 }
 
+function resolveCustomerOrderRefundUiState(order = {}, serverNowIso = null) {
+  const elig = order?.refund_eligibility;
+  if (elig && typeof elig === "object") {
+    if (elig.has_existing_refund) {
+      return {
+        mode: "view_refund",
+        label: "View Refund",
+        refundId: Number(elig.existing_refund_id || 0) || null,
+        status: String(elig.existing_refund_status || ""),
+        statusLabel: String(elig.existing_refund_label || "Refund Requested")
+      };
+    }
+    if (elig.can_request_refund === true) {
+      return {
+        mode: "request_refund",
+        label: "Refund Request",
+        deadlineAt: elig.deadline_at || null
+      };
+    }
+    return {
+      mode: "none",
+      isExpired: Boolean(elig.is_expired),
+      statusLabel: null
+    };
+  }
+
+  const paymentStatus = String(order?.payment_status || "unpaid").toLowerCase();
+  const isPaid = Number(order?.amount_paid || 0) > 0
+    || ["paid", "partial", "partially_paid", "completed", "success"].includes(paymentStatus);
+  const policy = globalThis.PartyShopPaymentPolicy;
+  if (!isPaid || !policy?.orderRefundWindow) {
+    return { mode: "none", isExpired: false, statusLabel: null };
+  }
+  const win = policy.orderRefundWindow({
+    paidAt: order?.paid_at || null,
+    requestedAt: serverNowIso || undefined,
+    isPaid
+  });
+  if (win.eligible) {
+    return { mode: "request_refund", label: "Refund Request", deadlineAt: win.deadline };
+  }
+  return { mode: "none", isExpired: win.status === "expired", statusLabel: null };
+}
+
 function renderCustomerOrders() {
   const list = document.getElementById("customer-orders-list");
   const countEl = document.getElementById("customer-orders-count");
@@ -374,6 +430,7 @@ function renderCustomerOrders() {
               const dateLabel = order.pickup_date || order.date || "";
               const fulfillmentLabel = String(order.fulfillment_method || "pickup").toLowerCase();
               const linkedBookingCode = order.linked_booking_code || "";
+              const refundUi = resolveCustomerOrderRefundUiState(order, customerOrdersState?.serverNow || null);
 
               return `
                 <tr tabindex="0">
@@ -399,17 +456,49 @@ function renderCustomerOrders() {
                   </td>
 
                   <td data-label="Status">
-                    ${renderCustomerOrderChip(orderStatus)}
+                    <div class="customer-order-status-stack">
+                      ${renderCustomerOrderChip(orderStatus)}
+                      ${refundUi.mode === "view_refund" && refundUi.statusLabel
+                        ? `<span class="customer-order-refund-tag">${escHtml(refundUi.statusLabel)}</span>`
+                        : ""}
+                    </div>
                   </td>
 
                   <td data-label="Action" class="order-action-cell">
-                    <button 
-                      type="button" 
-                      class="btn btn-primary btn-sm js-view-customer-sales-receipt"
-                      data-order-id="${Number(order.id)}"
-                    >
-                      ${linkedBookingCode ? "View Combined Receipt" : "View Receipt"}
-                    </button>
+                    <div class="order-action-buttons">
+                      <button 
+                        type="button" 
+                        class="btn btn-primary btn-sm js-view-customer-sales-receipt"
+                        data-order-id="${Number(order.id)}"
+                      >
+                        ${linkedBookingCode ? "View Combined Receipt" : "View Receipt"}
+                      </button>
+                      ${refundUi.mode === "view_refund"
+                        ? `<button
+                            type="button"
+                            class="btn btn-outline btn-sm"
+                            data-csp-click="openCustomerRefundRequests"
+                            data-csp-arg-0="order"
+                            data-csp-arg-0-kind="string"
+                            data-csp-arg-1="${Number(order.id)}"
+                            data-csp-arg-1-kind="string"
+                          >
+                            View Refund
+                          </button>`
+                        : refundUi.mode === "request_refund"
+                          ? `<button
+                              type="button"
+                              class="btn btn-outline btn-sm"
+                              data-csp-click="openCustomerRefundRequests"
+                              data-csp-arg-0="order"
+                              data-csp-arg-0-kind="string"
+                              data-csp-arg-1="${Number(order.id)}"
+                              data-csp-arg-1-kind="string"
+                            >
+                              Refund Request
+                            </button>`
+                          : ""}
+                    </div>
                   </td>
                 </tr>
               `;
@@ -433,4 +522,43 @@ function buildSalesCheckoutItems(items = []) {
       variant_id: positiveCartInteger(item.variant_id) || null,
       qty: positiveCartInteger(item.qty)
     }));
+}
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  const scheduleCustomerSalesOrderRealtimeRefresh =
+    globalThis.PartyShopRealtime?.createDebouncedTask(
+      async () => {
+        if (!getLoggedInCustomer() || customerUnauthorizedHandled) return;
+        if (!globalThis.CustomerRealtimeInvalidation?.isPageActive("orders")) return;
+        await loadCustomerOrdersPage();
+      },
+      220
+    ) || (() => {});
+
+  document.addEventListener("partyshop:realtime", event => {
+    if (!String(event.detail?.type || "").startsWith("sales_order.")) return;
+    globalThis.CustomerRealtimeInvalidation?.mark("orders");
+    if (globalThis.CustomerRealtimeInvalidation?.isPageActive("orders")) {
+      scheduleCustomerSalesOrderRealtimeRefresh();
+    }
+  });
+
+  document.addEventListener("partyshop:realtime-resync", () => {
+    globalThis.CustomerRealtimeInvalidation?.mark("orders");
+    if (globalThis.CustomerRealtimeInvalidation?.isPageActive("orders")) {
+      scheduleCustomerSalesOrderRealtimeRefresh();
+    }
+  });
+}
+
+if (typeof module === "object" && module.exports) {
+  module.exports = {
+    custOrders,
+    resolveCustomerOrderRefundUiState,
+    renderCustomerOrders,
+    customerOrdersState
+  };
 }

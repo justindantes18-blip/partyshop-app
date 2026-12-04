@@ -332,12 +332,6 @@ function cleanCustomerOptionsSchema(
           500
         ),
 
-      setup_time:
-        text(
-          "setup_time",
-          500
-        ),
-
       capabilities:
         Object.fromEntries(
           capabilityNames.map(
@@ -552,12 +546,6 @@ function cleanCustomerOptionsSchema(
     ) {
       throw new Error(
         "Enter the custom service scope."
-      );
-    }
-
-    if (!cleaned.setup_time) {
-      throw new Error(
-        "Enter the setup time before the event."
       );
     }
 

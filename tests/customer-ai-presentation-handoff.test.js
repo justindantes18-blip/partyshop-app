@@ -128,7 +128,8 @@ test("Builder availability failure preserves known unavailable state and treats 
   assert.equal(unknown.checkbox.dataset.cpbAvailabilityState, "unknown");
   assert.equal(unknown.checkbox.disabled,false);
   assert.equal(unknown.badge.textContent,"Availability not confirmed");
-  assert.equal(unknown.help.textContent,"Availability will be checked again when you build.");
+  assert.match(unknown.help.textContent, /Availability could not be confirmed/);
+  assert.match(unknown.help.textContent, /Availability will be checked again when you build\./);
 });
 
 test("Configuration composition actions do not invoke final configuration validation", () => {

@@ -1,16 +1,37 @@
-// Shared operational Booking loading, filtering, review, calendar, and cancellation handling.
 
-function bookingOverlapsDateRange(booking, range) {
-  if (!range) return true;
 
-  const bookingStart = parseFlexibleDate(firstValue(booking, ["event_date", "date"]), false);
-  const bookingEnd = parseFlexibleDate(firstValue(booking, ["event_end_date", "event_date", "date"]), true);
+function bookingOverlapsDateRange(booking, range, { activeTab = "" } = {}) {
+  if (!range || range.mode === "all") return true;
 
-  if (!bookingStart) return false;
+  const startKey = range.startKey || dateKey(range.start);
+  const endKey = range.endKey || dateKey(range.end);
+  if (!startKey || !endKey) return true;
 
-  const effectiveEnd = bookingEnd || bookingStart;
+  const bookingStartKey = dateKey(firstValue(booking, ["event_date", "date"]));
+  const bookingEndKey =
+    dateKey(firstValue(booking, ["event_end_date", "rental_return_date", "event_date", "date"])) ||
+    bookingStartKey;
 
-  return bookingStart <= range.end && effectiveEnd >= range.start;
+  if (!bookingStartKey) return false;
+
+  if (bookingStartKey <= endKey && bookingEndKey >= startKey) {
+    return true;
+  }
+
+  if (["active_rentals", "due_today", "overdue_returns", "returned"].includes(activeTab)) {
+    const recoveryKey = dateKey(bookingRentalRecoveryDateValue(booking));
+    if (recoveryKey && recoveryKey >= startKey && recoveryKey <= endKey) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function bookingRentalRecoveryDateValue(booking) {
+  return normalize(firstValue(booking, ["rental_return_method"], "")) === "staff_pickup"
+    ? firstValue(booking, ["rental_pickup_date"], "")
+    : firstValue(booking, ["rental_return_date", "event_end_date", "event_date"], "");
 }
 
 function updateBookingTabs(activeStatus) {
@@ -19,12 +40,66 @@ function updateBookingTabs(activeStatus) {
   });
 }
 
+
+
 async function loadBookings() {
+  const conflictLoad = loadBookingConflicts();
   const data = await fetchFirstAvailable([API.bookings], []);
   appState.data.bookings = asArray(data);
+  if (!appState.loadErrors[API.bookings]) {
+    globalThis.BackofficeRealtimeInvalidation?.clear("bookings");
+  }
   renderBookings();
   renderBookingCalendar();
+  await conflictLoad;
   return appState.data.bookings;
+}
+
+if (
+  typeof document !== "undefined" &&
+  typeof document.addEventListener === "function"
+) {
+  const scheduleBackofficeBookingRealtimeRefresh =
+    globalThis.PartyShopRealtime?.createDebouncedTask(
+      async () => {
+        if (!appState.adminUser) return;
+        const openBookingId = Number(appState.reviewBookingId || 0);
+        await loadBookings();
+        if (openBookingId && Number(appState.reviewBookingId || 0) === openBookingId) {
+          await refreshOpenBookingConflictModal(openBookingId);
+        }
+      },
+      220
+    ) || (() => {});
+
+  document.addEventListener("partyshop:realtime", event => {
+    const type = String(event.detail?.type || "");
+    const bookingChanged = type.startsWith("booking.") || type === "payment.updated";
+    const conflictChanged = type === "booking_conflict.invalidated";
+    if (bookingChanged || conflictChanged) {
+      if (bookingChanged) {
+        globalThis.BackofficeRealtimeInvalidation?.mark("bookings");
+      }
+      invalidateBookingConflictEvidence();
+      if (
+        appState.currentPage === "bookings" ||
+        Number(appState.reviewBookingId || 0) > 0
+      ) {
+        scheduleBackofficeBookingRealtimeRefresh();
+      }
+    }
+  });
+
+  document.addEventListener("partyshop:realtime-resync", () => {
+    globalThis.BackofficeRealtimeInvalidation?.mark("bookings");
+    invalidateBookingConflictEvidence();
+    if (
+      appState.currentPage === "bookings" ||
+      Number(appState.reviewBookingId || 0) > 0
+    ) {
+      scheduleBackofficeBookingRealtimeRefresh();
+    }
+  });
 }
 
 function isUpcomingBooking(booking) {
@@ -60,73 +135,615 @@ function bookingNeedsPaymentFollowUp(booking) {
   const paid = Number(firstValue(booking, ["amount_paid", "paid_amount"], 0));
   return total > 0 ? total - paid > 0 : true;
 }
-
 function renderBookings() {
-  const bookings = appState.data.bookings;
-  populateSelect("bookingEventFilter", bookings.map((b) => firstValue(b, ["event_type", "type"])), "All Types");
-  populateSelect("bookingPaymentFilter", bookings.map((b) => firstValue(b, ["payment_status"])), "All Statuses");
+  const bookings =
+    appState.data.bookings;
 
-  const now = new Date();
-  setText("bookTotalBookings", formatCount(bookings.length));
-  setText("bookUpcomingEvents", formatCount(bookings.filter(isUpcomingBooking).length));
-  setText("bookConfirmedBookings", formatCount(bookings.filter((b) => normalize(firstValue(b, ["status", "booking_status"])) === "confirmed").length));
-  setText("bookCompletedEvents", formatCount(bookings.filter((b) => normalize(firstValue(b, ["status", "booking_status"])) === "completed").length));
-  setText("bookCancelledBookings", formatCount(bookings.filter((b) => ["cancelled", "canceled"].includes(normalize(firstValue(b, ["status", "booking_status"])))).length));
+  populateSelect(
+    "bookingEventFilter",
 
-  const eventFilter = $("#bookingEventFilter")?.value || "";
-  const paymentFilter = $("#bookingPaymentFilter")?.value || "";
-  const dateFilter = $("#bookingDateFilter")?.value || "";
-  const dateRange = parseBookingDateRange(dateFilter);
-  const query = $("#bookingSearch")?.value || "";
-  const active = appState.activeBookingStatus;
+    bookings.map(
+      booking =>
+        firstValue(
+          booking,
+          [
+            "event_type",
+            "type"
+          ]
+        )
+    ),
 
-  const filtered = bookings.filter((b) => {
-    const bookingStatus = normalize(firstValue(b, ["status", "booking_status"]));
-    if (active && !bookingMatchesRentalTab(b, active, bookingStatus)) return false;
-    if (!bookingOverlapsDateRange(b, dateRange)) return false;
-    if (!filterValueMatches(firstValue(b, ["event_type", "type"]), eventFilter)) return false;
-    if (!filterValueMatches(firstValue(b, ["payment_status"]), paymentFilter)) return false;
-    return textMatches(b, query, ["booking_code", "reference_code", "linked_order_code", "checkout_code", "customer_name", "contact_number", "phone", "mobile_number", "event_type", "package_name", "status", "payment_status", "event_date"]);
-  });
+    "All Types"
+  );
 
-  const body = $("#bookingsBody");
-  if (!body) return;
-  body.innerHTML = filtered.length ? filtered.map((b) => {
-    const combined = Boolean(b.is_combined_checkout && b.linked_sales_order_id && b.linked_order_code);
-    const amountPaid = Number(firstValue(b, combined ? ["booking_amount_paid"] : ["amount_paid", "paid_amount"], 0));
-    const total = Number(firstValue(b, combined ? ["booking_subtotal", "subtotal"] : ["total_amount", "subtotal", "amount", "balance_after"], 0));
-    const paymentText = total && amountPaid && amountPaid < total ? `${formatPeso(amountPaid)} of ${formatPeso(total)}` : formatPeso(amountPaid || total || 0);
-    const time = formatTime(firstValue(b, ["event_start_time", "start_time", "time"]));
-    const pendingReason = getBookingPendingReason(b);
-    const reasonLine = shouldShowBookingReason(b) ? `<span class="booking-reason ${esc(pendingReason.level)}">${esc(pendingReason.text)}</span>` : "";
-    const packageDisplay = splitPackageAndVenue(firstValue(
-      b,
-      ["display_title", "package_name"],
-      ""
-      ));
-    const relationship = combined
-      ? `<br><span class="status info">Combined Checkout</span><small class="record-relationship">${esc(b.linked_order_code)} · Shop Order</small>`
-      : "";
-       return `
-      <tr>
-        <td class="code">${esc(getBookingCode(b))}${relationship}</td>
-        <td>${esc(getBookingCustomer(b))}<br><small>${esc(firstValue(b, ["contact_number", "phone", "mobile_number"], ""))}</small></td>
-        <td>${esc(firstValue(b, ["event_type", "type"], "—"))}<br><small>${esc(firstValue(b, ["event_name", "notes", "event_theme"], ""))}</small></td>
-        <td>${esc(formatDate(firstValue(b, ["event_date", "date"])))}<br><small>${esc(time)}</small></td>
-        <td>${esc(packageDisplay.packageName)}<br><small>${esc(firstValue(b, ["service_count", "items_count", "included_services"], ""))}</small></td>
-        <td>${esc(firstValue(b, ["source_category", "source_label", "category_label"], ""))}</td>
-        <td>${badge(firstValue(b, ["payment_status"], "—"))}<br>${paymentText}</td>
-        <td>${badge(firstValue(b, ["status", "booking_status"], "—"))}${hasPendingCancellation(b) ? `<br><span class="status pending">Cancellation Requested</span>` : ""}${reasonLine}</td>
-        <td>${bookingActions(b)}</td>
-      </tr>`;
-  }).join("") : emptyRow(9, "bookings", bookings.length ? "filtered" : "empty");
+  populateSelect(
+    "bookingPaymentFilter",
+
+    bookings.map(
+      booking =>
+        firstValue(
+          booking,
+          [
+            "payment_status"
+          ]
+        )
+    ),
+
+    "All Statuses"
+  );
+
+  setText(
+    "bookTotalBookings",
+
+    formatCount(
+      bookings.length
+    )
+  );
+
+  setText(
+    "bookUpcomingEvents",
+
+    formatCount(
+      bookings.filter(
+        isUpcomingBooking
+      ).length
+    )
+  );
+
+  setText(
+    "bookConfirmedBookings",
+
+    formatCount(
+      bookings.filter(
+        booking =>
+          normalize(
+            firstValue(
+              booking,
+              [
+                "status",
+                "booking_status"
+              ]
+            )
+          ) ===
+          "confirmed"
+      ).length
+    )
+  );
+
+  setText(
+    "bookCompletedEvents",
+
+    formatCount(
+      bookings.filter(
+        booking =>
+          normalize(
+            firstValue(
+              booking,
+              [
+                "status",
+                "booking_status"
+              ]
+            )
+          ) ===
+          "completed"
+      ).length
+    )
+  );
+
+  setText(
+    "bookCancelledBookings",
+
+    formatCount(
+      bookings.filter(
+        booking =>
+          [
+            "cancelled",
+            "canceled"
+          ].includes(
+            normalize(
+              firstValue(
+                booking,
+                [
+                  "status",
+                  "booking_status"
+                ]
+              )
+            )
+          )
+      ).length
+    )
+  );
+
+  const eventFilter =
+    $("#bookingEventFilter")
+      ?.value ||
+    "";
+
+  const paymentFilter =
+    $("#bookingPaymentFilter")
+      ?.value ||
+    "";
+
+  const resolvedBookingRange =
+    typeof resolveDateRangeControlState === "function"
+      ? resolveDateRangeControlState("booking", { defaultPreset: "all" })
+      : null;
+
+  const activeRangeState = resolvedBookingRange
+    ? (resolvedBookingRange.valid
+        ? resolvedBookingRange
+        : (appState.bookingDateRangeState?.valid ? appState.bookingDateRangeState : null))
+    : parseBookingDateRange($("#bookingDateFilter")?.value || "");
+
+  const dateRange =
+    activeRangeState && activeRangeState.mode !== "all"
+      ? activeRangeState
+      : null;
+
+  const query =
+    $("#bookingSearch")
+      ?.value ||
+    "";
+
+  const active =
+    appState.activeBookingStatus;
+
+  const filtered =
+    bookings.filter(
+      booking => {
+        const bookingStatus =
+          normalize(
+            firstValue(
+              booking,
+              [
+                "status",
+                "booking_status"
+              ]
+            )
+          );
+
+        if (
+          active &&
+          !bookingMatchesRentalTab(
+            booking,
+            active,
+            bookingStatus
+          )
+        ) {
+          return false;
+        }
+
+        if (
+          !bookingOverlapsDateRange(
+            booking,
+            dateRange,
+            { activeTab: active }
+          )
+        ) {
+          return false;
+        }
+
+        if (
+          !filterValueMatches(
+            firstValue(
+              booking,
+              [
+                "event_type",
+                "type"
+              ]
+            ),
+            eventFilter
+          )
+        ) {
+          return false;
+        }
+
+        if (
+          !filterValueMatches(
+            firstValue(
+              booking,
+              [
+                "payment_status"
+              ]
+            ),
+            paymentFilter
+          )
+        ) {
+          return false;
+        }
+
+        return textMatches(
+          booking,
+          query,
+          [
+            "booking_code",
+            "reference_code",
+            "linked_order_code",
+            "checkout_code",
+            "customer_name",
+            "contact_number",
+            "phone",
+            "mobile_number",
+            "event_type",
+            "package_name",
+            "status",
+            "payment_status",
+            "event_date"
+          ]
+        );
+      }
+    );
+
+  const body =
+    $("#bookingsBody");
+
+  if (!body) {
+    return;
+  }
+
+  body.innerHTML =
+    filtered.length
+
+      ? filtered
+          .map(
+            booking => {
+              const combined =
+                Boolean(
+                  booking
+                    .is_combined_checkout &&
+                  booking
+                    .linked_sales_order_id &&
+                  booking
+                    .linked_order_code
+                );
+
+              const amountPaid =
+                Number(
+                  firstValue(
+                    booking,
+
+                    combined
+                      ? [
+                          "booking_amount_paid"
+                        ]
+                      : [
+                          "amount_paid",
+                          "paid_amount"
+                        ],
+
+                    0
+                  )
+                );
+
+              const total =
+                Number(
+                  firstValue(
+                    booking,
+
+                    combined
+                      ? [
+                          "booking_subtotal",
+                          "subtotal"
+                        ]
+                      : [
+                          "total_amount",
+                          "subtotal",
+                          "amount",
+                          "balance_after"
+                        ],
+
+                    0
+                  )
+                );
+
+              const paymentText =
+                total &&
+                amountPaid &&
+                amountPaid < total
+
+                  ? `${
+                      formatPeso(
+                        amountPaid
+                      )
+                    } of ${
+                      formatPeso(
+                        total
+                      )
+                    }`
+
+                  : formatPeso(
+                      amountPaid ||
+                      total ||
+                      0
+                    );
+
+              const time =
+                formatTime(
+                  firstValue(
+                    booking,
+                    [
+                      "event_start_time",
+                      "start_time",
+                      "time"
+                    ]
+                  )
+                );
+
+              const pendingReason =
+                getBookingPendingReason(
+                  booking
+                );
+
+              const reasonLine =
+                shouldShowBookingReason(
+                  booking
+                )
+
+                  ? `
+                    <span
+                      class="booking-reason ${esc(pendingReason.level)}"
+                    >
+                      ${esc(pendingReason.text)}
+                    </span>
+                  `
+
+                  : "";
+
+              const packageDisplay =
+                splitPackageAndVenue(
+                  firstValue(
+                    booking,
+                    [
+                      "display_title",
+                      "package_name"
+                    ],
+                    ""
+                  )
+                );
+
+            const relationship =
+              combined
+
+                ? `
+                  <br>
+
+                  <span
+                    class="status info"
+                  >
+                    ${
+                      esc(
+                        booking.is_custom_package
+                          ? "Custom Package"
+                          : "Combined Checkout"
+                      )
+                    }
+                  </span>
+
+                  <small
+                    class="record-relationship"
+                  >
+                    ${
+                      esc(
+                        booking
+                          .linked_order_code
+                      )
+                    } · Linked Shop Order
+                  </small>
+                `
+
+                : "";
+
+              const conflictMeta =
+                bookingConflictRowMeta(
+                  booking
+                );
+
+              return `
+                <tr
+                  class="booking-table-row${conflictMeta.className}"
+                >
+                  <td class="code">
+                    ${esc(getBookingCode(booking))}
+
+                    ${
+                      conflictMeta.badge
+                    }
+
+                    ${relationship}
+                  </td>
+
+                  <td>
+                    ${esc(getBookingCustomer(booking))}
+                    <br>
+
+                    <small>
+                      ${
+                        esc(
+                          firstValue(
+                            booking,
+                            [
+                              "contact_number",
+                              "phone",
+                              "mobile_number"
+                            ],
+                            ""
+                          )
+                        )
+                      }
+                    </small>
+                  </td>
+
+                  <td>
+                    ${
+                      esc(
+                        firstValue(
+                          booking,
+                          [
+                            "event_type",
+                            "type"
+                          ],
+                          "—"
+                        )
+                      )
+                    }
+
+                    <br>
+
+                    <small>
+                      ${
+                        esc(
+                          firstValue(
+                            booking,
+                            [
+                              "event_name",
+                              "notes",
+                              "event_theme"
+                            ],
+                            ""
+                          )
+                        )
+                      }
+                    </small>
+                  </td>
+
+                  <td>
+                    ${
+                      esc(
+                        formatDate(
+                          firstValue(
+                            booking,
+                            [
+                              "event_date",
+                              "date"
+                            ]
+                          )
+                        )
+                      )
+                    }
+
+                    <br>
+
+                    <small>
+                      ${esc(time)}
+                    </small>
+                  </td>
+
+                  <td>
+                    ${esc(packageDisplay.packageName)}
+
+                    <br>
+
+                    <small>
+                      ${
+                        esc(
+                          firstValue(
+                            booking,
+                            [
+                              "service_count",
+                              "items_count",
+                              "included_services"
+                            ],
+                            ""
+                          )
+                        )
+                      }
+                    </small>
+                  </td>
+
+                  <td>
+                    ${
+                      esc(
+                        firstValue(
+                          booking,
+                          [
+                            "source_category",
+                            "source_label",
+                            "category_label"
+                          ],
+                          ""
+                        )
+                      )
+                    }
+                  </td>
+
+                  <td>
+                    ${
+                      badge(
+                        firstValue(
+                          booking,
+                          [
+                            "payment_status"
+                          ],
+                          "—"
+                        )
+                      )
+                    }
+
+                    <br>
+
+                    ${paymentText}
+                  </td>
+
+                  <td>
+                    ${
+                      badge(
+                        firstValue(
+                          booking,
+                          [
+                            "status",
+                            "booking_status"
+                          ],
+                          "—"
+                        )
+                      )
+                    }
+
+                    ${
+                      hasPendingCancellation(
+                        booking
+                      )
+                        ? `
+                          <br>
+
+                          <span
+                            class="status pending"
+                          >
+                            Cancellation Requested
+                          </span>
+                        `
+                        : ""
+                    }
+
+                    ${reasonLine}
+                  </td>
+
+                  <td>
+                    ${
+                      bookingActions(
+                        booking
+                      )
+                    }
+                  </td>
+                </tr>
+              `;
+            }
+          )
+          .join("")
+
+      : emptyRow(
+          9,
+          "bookings",
+          bookings.length
+            ? "filtered"
+            : "empty"
+        );
 }
 
 function bookingMatchesRentalTab(booking, active, bookingStatus = normalize(firstValue(booking, ["status", "booking_status"]))) {
   const releaseStatus = normalize(firstValue(booking, ["release_status"], ""));
   const returnStatus = normalize(firstValue(booking, ["return_status"], ""));
-  const returnDate = dateKey(firstValue(booking, ["rental_return_date", "event_end_date", "event_date"], ""));
-  const today = dateKey(new Date());
+  const returnDate = dateKey(bookingRentalRecoveryDateValue(booking));
+  const today = typeof manilaTodayKey === "function" ? manilaTodayKey() : dateKey(new Date());
   const cancelled = ["cancelled", "canceled"].includes(bookingStatus);
 
   if (active === "upcoming") return isUpcomingBooking(booking);
@@ -202,7 +819,8 @@ function getBookingPendingReason(booking) {
   const cancellationStatus = normalize(firstValue(booking, ["cancellation_status"]));
   const eventDate = parseFlexibleDate(firstValue(booking, ["event_date", "date"]), false);
   const eventEndDate = parseFlexibleDate(firstValue(booking, ["event_end_date", "event_date", "date"]), true);
-  const rentalReturnDate = parseFlexibleDate(firstValue(booking, ["rental_return_date"]), false);
+  const rentalReturnDate = parseFlexibleDate(bookingRentalRecoveryDateValue(booking), false);
+  const staffPickup = normalize(firstValue(booking, ["rental_return_method"], "")) === "staff_pickup";
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
@@ -217,8 +835,8 @@ function getBookingPendingReason(booking) {
   if (!["delivered", "released"].includes(releaseStatus)) return { text: "Waiting for staff release/delivery scan.", level: "warning" };
   if (["delivered", "released"].includes(releaseStatus) && returnStatus !== "returned") {
     if (rentalReturnDate) {
-      if (rentalReturnDate < today) return { text: "Items were delivered, but rental items are overdue for return.", level: "danger" };
-      if (rentalReturnDate.getTime() === today.getTime()) return { text: "Items were delivered. Rental return is due today.", level: "warning" };
+      if (rentalReturnDate < today) return { text: staffPickup ? "Rental items are overdue for scheduled Staff Pickup." : "Items were delivered, but rental items are overdue for return.", level: "danger" };
+      if (rentalReturnDate.getTime() === today.getTime()) return { text: staffPickup ? "Staff Pickup is scheduled today." : "Items were delivered. Rental return is due today.", level: "warning" };
     }
     return { text: "Items were delivered, but rental items are not yet returned.", level: "warning" };
   }
@@ -328,7 +946,12 @@ function renderWhatTheyOrdered(booking, receiptData, packageName) {
     ? `<div class="booking-order-identity">${detailList([
         ["Booking Code", getBookingCode(booking)],
         ["Linked Shop Order", booking.linked_order_code || receiptData?.combined_receipt?.order_code || "Not recorded"],
-        ["Type", "Combined Checkout"]
+        [
+          "Type",
+          booking.is_custom_package
+            ? "Custom Package"
+            : "Combined Checkout"
+        ]
       ])}</div>`
     : "";
   const packageSection = hasPackage
@@ -344,13 +967,23 @@ function renderWhatTheyOrdered(booking, receiptData, packageName) {
   return `${identity}<div class="booking-order-sections">${sections.join("")}</div>`;
 }
 
-function renderLinkedShopOrder(receiptData) {
+function renderLinkedShopOrder(
+  receiptData,
+  booking = {}
+) {
   const combined = receiptData?.combined_receipt;
   if (!combined?.is_combined || !Number(combined.sales_order_id || 0)) return "";
   const fulfillment = receiptData?.shop_fulfillment || {};
   const itemCount = Number(combined.shop_item_count ?? asArray(receiptData?.shop_items).length);
   const itemLabel = `${formatCount(itemCount)} Shop Item${itemCount === 1 ? "" : "s"}`;
-  return `<section class="booking-modal-section wide linked-record-card"><div class="linked-record-card__head"><div><span class="eyebrow">Combined Checkout</span><h4 class="booking-modal-title">Linked Shop Order</h4></div>${badge(combined.shop_items_payment_status || "Not recorded")}</div>${detailList([
+  return `<section class="booking-modal-section wide linked-record-card"><div class="linked-record-card__head"><div><span class="eyebrow">${
+    esc(
+      booking.is_custom_package
+        ? "Custom Package"
+        : "Combined Checkout"
+    )
+  }</span>
+  <h4 class="booking-modal-title">Linked Shop Order</h4></div>${badge(combined.shop_items_payment_status || "Not recorded")}</div>${detailList([
     ["Sales Order Code", combined.order_code || "Not recorded"],
     ["Items", itemLabel],
     ["Sales Order Total", "", formatPeso(combined.shop_items_subtotal || 0)],
@@ -522,7 +1155,7 @@ function renderAdminStructuredServiceSelection(service = {}) {
   if (category === "Photography & Video") {
     const included = asArray(service.included_deliverables);
     const optional = asArray(service.optional_deliverables);
-    return `<div class="management-list"><strong>${esc(firstValue(service, ["service_name"], category))}</strong>${firstValue(service, ["coverage_name"], "") ? `<small>Coverage: ${esc(firstValue(service, ["coverage_name"], ""))}</small>` : ""}${firstValue(service, ["duration_hours"], "") ? `<small>Coverage duration: ${esc(firstValue(service, ["duration_hours"], ""))} hours</small>` : ""}${included.length ? `<small>Included deliverables: ${included.map(item => esc(firstValue(item, ["deliverable_name"], "Deliverable"))).join(", ")}</small>` : ""}${optional.length ? `<small>Optional deliverables: ${optional.map(item => esc(firstValue(item, ["deliverable_name"], "Deliverable"))).join(", ")}</small>` : ""}${firstValue(service, ["customer_notes"], "") ? `<small>Photography notes: ${esc(firstValue(service, ["customer_notes"], ""))}</small>` : ""}${Number(firstValue(service, ["additional_charge"], 0)) > 0 ? `<small>Additional charges: ${formatPeso(firstValue(service, ["additional_charge"], 0))}</small>` : ""}</div>`;
+    return `<div class="management-list"><strong>${esc(firstValue(service, ["service_name"], category))}</strong>${firstValue(service, ["coverage_name"], "") ? `<small>Coverage: ${esc(firstValue(service, ["coverage_name"], ""))}</small>` : ""}${firstValue(service, ["duration_hours"], "") ? `<small>Coverage Duration: ${esc(firstValue(service, ["duration_hours"], ""))} hours</small>` : ""}${included.length ? `<small>Included deliverables: ${included.map(item => esc(firstValue(item, ["deliverable_name"], "Deliverable"))).join(", ")}</small>` : ""}${optional.length ? `<small>Optional deliverables: ${optional.map(item => esc(firstValue(item, ["deliverable_name"], "Deliverable"))).join(", ")}</small>` : ""}${firstValue(service, ["customer_notes"], "") ? `<small>Photography notes: ${esc(firstValue(service, ["customer_notes"], ""))}</small>` : ""}${Number(firstValue(service, ["additional_charge"], 0)) > 0 ? `<small>Additional charges: ${formatPeso(firstValue(service, ["additional_charge"], 0))}</small>` : ""}</div>`;
   }
   const isClown = category === "Clown / Magician";
   const isSoundOperator = category === "Sound Operator";
@@ -563,15 +1196,22 @@ function renderBookingCustomerSelections(
   const cateringHtml =
     renderCateringSelectionList(booking);
 
-  const hiddenSelectionKeys =
-    new Set([
-      "_trusted_transaction_identity",
-      "structured_services",
-      "primary_service_ids",
-      "guest_count",
-      "venue_address",
-      "booking_notes"
-    ]);
+const hiddenSelectionKeys =
+  new Set([
+    "_trusted_transaction_identity",
+    "structured_services",
+    "primary_service_ids",
+    "guest_count",
+    "venue_address",
+    "booking_notes",
+
+    "package_id",
+    "selected_addons",
+    "selected_variants",
+    "selected_catering_dishes",
+    "reference_images",
+    "service_options"
+  ]);
 
   const visibleSelectionObject =
     Object.fromEntries(
@@ -658,16 +1298,235 @@ const structuredImages =
   return `<div class="package-image-grid">${images.map((src) => `<a href="${esc(src)}" target="_blank" rel="noopener"><img src="${esc(src)}" alt="Customer reference image"></a>`).join("")}</div>`;
 }
 
-function renderBookingPrepChecklist(booking, receiptData = null) {
-  const items = [
-    ["Payment received", Number(firstValue(booking, ["amount_paid", "paid_amount"], 0)) > 0],
-    ["Package/services confirmed", Boolean(firstValue(booking, ["package_name", "services", "service_names"], ""))],
-    ["Customer selections reviewed", parseBookingPayload(firstValue(booking, ["customer_selections", "selected_options"], "")).length > 0],
-    ["Reference images checked", parseBookingPayload(firstValue(booking, ["reference_images", "reference_image"], "")).length > 0],
-    ["Rental released", normalize(firstValue(booking, ["release_status"], "")) === "released"],
-    ["Rental returned", normalize(firstValue(booking, ["return_status"], "")) === "returned"]
+function bookingReadinessLabel(value) {
+  const labels = {
+    ready: "Ready",
+    blocked: "Blocked",
+    needs_review: "Needs Review",
+    scheduled: "Scheduled",
+    completed: "Completed",
+    not_required: "Not Required"
+  };
+
+  return labels[normalize(value)] || "Needs Review";
+}
+
+function renderBookingReadiness(
+  readiness = null,
+  preparation = null
+) {
+  if (!readiness) {
+    return `
+      <p class="muted-text">
+        Booking readiness is temporarily unavailable.
+      </p>
+    `;
+  }
+
+  const rentalItems =
+    asArray(
+      readiness.rentals?.items
+    );
+
+  const rentalState =
+    !readiness.rentals?.required
+      ? "not_required"
+
+      : readiness.rentals?.ready
+        ? "ready"
+
+        : "blocked";
+
+  const serviceItems =
+    asArray(
+      readiness.services?.items
+    );
+
+  const serviceState =
+    !serviceItems.length
+      ? "not_required"
+
+      : readiness.services?.ready
+        ? serviceItems.every(
+            service =>
+              normalize(
+                service.status
+              ) ===
+              "completed"
+          )
+          ? "completed"
+          : "scheduled"
+
+        : serviceItems.some(
+            service =>
+              service.blocking
+          )
+          ? "blocked"
+
+          : "needs_review";
+
+  const shopItems =
+    asArray(
+      preparation?.for_sale_items
+    );
+
+  const shopItemState =
+    !shopItems.length
+      ? "not_required"
+
+      : shopItems.every(
+          item =>
+            item.ready
+        )
+        ? "ready"
+
+        : "blocked";
+
+  const rows = [
+    [
+      "Payment",
+
+      readiness.payment?.ready
+        ? "ready"
+        : "blocked",
+
+      readiness.payment?.ready
+        ? "Current payment requirement satisfied"
+        : "Current payment requirement is incomplete"
+    ],
+
+    [
+      "Rentals",
+
+      rentalState,
+
+      !readiness.rentals?.required
+        ? "No rental requirements"
+        : readiness.rentals?.ready
+          ? "Verified rental availability supports this Booking"
+          : "Verified rental availability requires review"
+    ],
+
+    [
+      "Services",
+
+      serviceState,
+
+      serviceState ===
+        "scheduled"
+
+        ? "Scheduled services are event-ready"
+
+        : serviceState ===
+          "completed"
+
+          ? "All tracked services are completed"
+
+          : serviceState ===
+            "not_required"
+
+            ? "No booked services"
+
+            : "Service fulfillment information requires review"
+    ],
+
+    [
+      "Shop Items",
+
+      shopItemState,
+
+      shopItemState ===
+        "not_required"
+
+        ? "No linked Shop Items"
+
+        : shopItemState ===
+          "ready"
+
+          ? "Verified stock supports this Booking"
+
+          : "Verified Shop Item stock requires review"
+    ]
   ];
-  return `<div class="management-list">${items.map(([label, done]) => `<div><strong>${esc(label)}</strong><small>${done ? "Done" : "Needs review"}</small></div>`).join("")}</div>`;
+
+  return `
+    <div
+      class="booking-readiness"
+      data-booking-readiness
+    >
+      <div
+        class="booking-readiness__summary"
+      >
+        <strong>
+          ${
+            esc(
+              bookingReadinessLabel(
+                readiness
+                  .readiness_status
+              )
+            )
+          }
+        </strong>
+
+        ${
+          readiness.event_notice
+            ? `
+              <span>
+                ${
+                  esc(
+                    readiness
+                      .event_notice
+                  )
+                }
+              </span>
+            `
+            : ""
+        }
+      </div>
+
+      <div
+        class="booking-readiness__rows"
+      >
+        ${
+          rows
+            .map(
+              (
+                [
+                  label,
+                  state,
+                  detail
+                ]
+              ) => `
+                <div
+                  class="booking-readiness__row"
+                >
+                  <strong>
+                    ${esc(label)}
+                  </strong>
+
+                  <span
+                    class="booking-readiness__status is-${esc(normalize(state))}"
+                  >
+                    ${
+                      esc(
+                        bookingReadinessLabel(
+                          state
+                        )
+                      )
+                    }
+                  </span>
+
+                  <small>
+                    ${esc(detail)}
+                  </small>
+                </div>
+              `
+            )
+            .join("")
+        }
+      </div>
+    </div>
+  `;
 }
 
 function renderBookingFulfillment(fulfillment = null) {
@@ -678,61 +1537,444 @@ function renderBookingFulfillment(fulfillment = null) {
   const services = asArray(fulfillment.services?.items);
   const rentals = asArray(fulfillment.rentals?.items);
   const blockers = asArray(fulfillment.blockers);
-  const percentage = Math.max(0, Math.min(100, Number(fulfillment.percentage || 0)));
-  const bookingCompleted = normalize(fulfillment.booking_status) === "completed";
 
-  const serviceRows = services.length
-    ? services.map((service) => {
-        const complete = Boolean(service.complete);
-        const action = complete ? "reopen" : "complete";
-        const actionText = complete ? "Reopen" : "Mark Completed";
-        return `<li class="booking-fulfillment-item ${complete ? "is-complete" : "is-pending"}">
-          <span class="material-symbols-rounded" aria-hidden="true">${complete ? "check_circle" : "radio_button_unchecked"}</span>
-          <div><strong>${esc(service.service_name || "Booked service")}</strong><small>${complete ? "Completed" : "Scheduled"}</small></div>
-          ${bookingCompleted ? "" : `<button type="button" class="btn-secondary small" data-fulfillment-action="${action}" data-fulfillment-id="${esc(service.id)}">${actionText}</button>`}
-        </li>`;
-      }).join("")
-    : `<li class="booking-fulfillment-empty">No booked services.</li>`;
+  const percentage = Math.max(
+    0,
+    Math.min(
+      100,
+      Number(fulfillment.percentage || 0)
+    )
+  );
 
-  const rentalRows = rentals.length
-    ? rentals.map((item) => `<li class="booking-fulfillment-item ${item.complete ? "is-complete" : "is-pending"}">
-        <span class="material-symbols-rounded" aria-hidden="true">${item.complete ? "check_circle" : "assignment_return"}</span>
-        <div><strong>${esc(`${Number(item.quantity || 0)} ${item.item_name || "Rental item"}`)}</strong><small>${item.complete ? "Returned" : item.qty_released > 0 ? "Awaiting full return" : "Awaiting release and return"}</small></div>
-      </li>`).join("")
-    : `<li class="booking-fulfillment-empty">No rental requirements.</li>`;
+  const bookingCompleted =
+    normalize(fulfillment.booking_status) ===
+    "completed";
 
-  const blockerRows = blockers.length
-    ? `<ul class="booking-fulfillment-blockers">${blockers.map((blocker) => `<li>${esc(blocker.message || "Requirement incomplete.")}</li>`).join("")}</ul>`
-    : `<p class="booking-fulfillment-ready">All required fulfillment is complete.</p>`;
+  const serviceRows =
+    services.length
+      ? services
+          .map(service => {
+            const complete =
+              Boolean(service.complete);
 
-  const completionAction = fulfillment.ready_to_complete
-    ? `<div class="booking-fulfillment-complete"><strong>Ready to Complete</strong><button type="button" class="btn-primary" data-complete-booking>Complete Booking</button></div>`
-    : bookingCompleted
-      ? `<p class="booking-fulfillment-ready">This Booking is completed.</p>`
-      : `<p class="muted-text">Booking remains Confirmed until every requirement is complete.</p>`;
+            const action =
+              complete
+                ? "reopen"
+                : "complete";
 
-  return `<div class="booking-fulfillment" data-booking-fulfillment>
-    <div class="booking-fulfillment-summary">
-      <div><strong>${percentage}%</strong><span>${Number(fulfillment.completed_count || 0)} of ${Number(fulfillment.total_count || 0)} requirements complete</span></div>
-      <progress class="booking-fulfillment-progress" aria-label="Booking fulfillment progress" value="${percentage}" max="100">${percentage}%</progress>
+            const actionText =
+              complete
+                ? "Reopen"
+                : "Mark Completed";
+
+            return `
+              <li
+                class="booking-fulfillment-item ${
+                  complete
+                    ? "is-complete"
+                    : "is-pending"
+                }"
+              >
+                <span
+                  class="material-symbols-rounded"
+                  aria-hidden="true"
+                >
+                  ${
+                    complete
+                      ? "check_circle"
+                      : "radio_button_unchecked"
+                  }
+                </span>
+
+                <div>
+                  <strong>
+                    ${
+                      esc(
+                        service.service_name ||
+                        "Booked service"
+                      )
+                    }
+                  </strong>
+
+                  <small>
+                    ${
+                      complete
+                        ? "Completed"
+                        : "Scheduled"
+                    }
+                  </small>
+                </div>
+
+                ${
+                  bookingCompleted
+                    ? ""
+                    : `
+                      <button
+                        type="button"
+                        class="btn-secondary small"
+                        data-fulfillment-action="${action}"
+                        data-fulfillment-id="${esc(service.id)}"
+                      >
+                        ${actionText}
+                      </button>
+                    `
+                }
+              </li>
+            `;
+          })
+          .join("")
+      : `
+        <li class="booking-fulfillment-empty">
+          No booked services.
+        </li>
+      `;
+
+  const rentalRows =
+    rentals.length
+      ? rentals
+          .map(
+            item => `
+              <li
+                class="booking-fulfillment-item ${
+                  item.complete
+                    ? "is-complete"
+                    : "is-pending"
+                }"
+              >
+                <span
+                  class="material-symbols-rounded"
+                  aria-hidden="true"
+                >
+                  ${
+                    item.complete
+                      ? "check_circle"
+                      : "assignment_return"
+                  }
+                </span>
+
+                <div>
+                  <strong>
+                    ${
+                      esc(
+                        `${Number(
+                          item.quantity || 0
+                        )} ${
+                          item.item_name ||
+                          "Rental item"
+                        }`
+                      )
+                    }
+                  </strong>
+
+                  <small>
+                    ${
+                      item.complete
+                        ? "Returned"
+                        : item.qty_released > 0
+                          ? "Awaiting full return"
+                          : "Awaiting release and return"
+                    }
+                  </small>
+                </div>
+              </li>
+            `
+          )
+          .join("")
+      : `
+        <li class="booking-fulfillment-empty">
+          No rental requirements.
+        </li>
+      `;
+
+  const blockerRows =
+    blockers.length
+      ? `
+        <ul class="booking-fulfillment-blockers">
+          ${
+            blockers
+              .map(
+                blocker => `
+                  <li>
+                    ${
+                      esc(
+                        blocker.message ||
+                        "Requirement incomplete."
+                      )
+                    }
+                  </li>
+                `
+              )
+              .join("")
+          }
+        </ul>
+      `
+      : `
+        <p class="booking-fulfillment-ready">
+          All required fulfillment is complete.
+        </p>
+      `;
+
+  const completionAction =
+    fulfillment.ready_to_complete
+      ? `
+        <div class="booking-fulfillment-complete">
+          <strong>
+            Ready to Complete
+          </strong>
+
+          <button
+            type="button"
+            class="btn-primary"
+            data-complete-booking
+          >
+            Complete Booking
+          </button>
+        </div>
+      `
+      : bookingCompleted
+        ? `
+          <p class="booking-fulfillment-ready">
+            This Booking is completed.
+          </p>
+        `
+        : `
+          <p class="muted-text">
+            Booking remains Confirmed until every
+            requirement is complete.
+          </p>
+        `;
+
+  return `
+    <div
+      class="booking-fulfillment"
+      data-booking-fulfillment
+    >
+      <div class="booking-fulfillment-summary">
+        <div>
+          <strong>
+            ${percentage}%
+          </strong>
+
+          <span>
+            ${
+              Number(
+                fulfillment.completed_count || 0
+              )
+            }
+            of
+            ${
+              Number(
+                fulfillment.total_count || 0
+              )
+            }
+            requirements complete
+          </span>
+        </div>
+
+        <progress
+          class="booking-fulfillment-progress"
+          aria-label="Booking fulfillment progress"
+          value="${percentage}"
+          max="100"
+        >
+          ${percentage}%
+        </progress>
+      </div>
+
+      <div class="booking-fulfillment-columns">
+        <section>
+          <h5>
+            Services
+            <span>
+              ${
+                Number(
+                  fulfillment.services
+                    ?.completed_count || 0
+                )
+              }
+              /
+              ${
+                Number(
+                  fulfillment.services
+                    ?.total_count || 0
+                )
+              }
+            </span>
+          </h5>
+
+          <ul>
+            ${serviceRows}
+          </ul>
+        </section>
+
+        <section>
+          <h5>
+            Rentals
+            <span>
+              ${
+                Number(
+                  fulfillment.rentals
+                    ?.completed_count || 0
+                )
+              }
+              /
+              ${
+                Number(
+                  fulfillment.rentals
+                    ?.total_count || 0
+                )
+              }
+            </span>
+          </h5>
+
+          <ul>
+            ${rentalRows}
+          </ul>
+        </section>
+      </div>
+
+      <div class="booking-fulfillment-meta">
+        <span>
+          <strong>Payment:</strong>
+          ${
+            esc(
+              fulfillment.payment?.required
+                ? fulfillment.payment.complete
+                  ? "Fully settled"
+                  : `${
+                      formatPeso(
+                        fulfillment.payment.balance
+                      )
+                    } remaining`
+                : "No amount due"
+            )
+          }
+        </span>
+
+        <span>
+          <strong>Event:</strong>
+          ${
+            esc(
+              fulfillment.event_timing?.label ||
+              "Schedule unavailable"
+            )
+          }
+        </span>
+      </div>
+
+      <div class="booking-fulfillment-left">
+        <h5>What's Left?</h5>
+
+        ${blockerRows}
+      </div>
+
+      ${completionAction}
     </div>
-    <div class="booking-fulfillment-columns">
-      <section><h5>Services <span>${Number(fulfillment.services?.completed_count || 0)} / ${Number(fulfillment.services?.total_count || 0)}</span></h5><ul>${serviceRows}</ul></section>
-      <section><h5>Rentals <span>${Number(fulfillment.rentals?.completed_count || 0)} / ${Number(fulfillment.rentals?.total_count || 0)}</span></h5><ul>${rentalRows}</ul></section>
-    </div>
-    <div class="booking-fulfillment-meta">
-      <span><strong>Payment:</strong> ${esc(fulfillment.payment?.required ? (fulfillment.payment.complete ? "Fully settled" : `${formatPeso(fulfillment.payment.balance)} remaining`) : "No amount due")}</span>
-      <span><strong>Event:</strong> ${esc(fulfillment.event_timing?.label || "Schedule unavailable")}</span>
-    </div>
-    <div class="booking-fulfillment-left"><h5>What's Left?</h5>${blockerRows}</div>
-    ${completionAction}
-  </div>`;
+  `;
 }
 
-function renderBookingModal(booking, receiptData = null, fulfillment = null) {
+function hasBookingRentalLifecycleEvidence(booking = {}, receiptData = null) {
+  const method = String(
+    firstValue(
+      booking,
+      ["rental_return_method"],
+      ""
+    )
+  ).toLowerCase();
+
+  if (
+    [
+      "customer_return",
+      "staff_pickup"
+    ].includes(method)
+  ) {
+    return true;
+  }
+
+  if (
+    firstValue(
+      booking,
+      [
+        "rental_return_date",
+        "rental_return_time",
+        "rental_pickup_date"
+      ],
+      ""
+    )
+  ) {
+    return true;
+  }
+
+  return (
+    Array.isArray(receiptData?.items)
+      ? receiptData.items
+      : []
+  ).some(
+    item =>
+      [
+        "for_rent",
+        "event_addon"
+      ].includes(
+        String(
+          item?.item_type || ""
+        ).toLowerCase()
+      )
+  );
+}
+
+function bookingVenueDetails(booking = {}, legacyVenue = "Not provided") {
+  const structured = [
+    ["Venue Name", booking.venue_name],
+    ["House / Unit No.", booking.venue_house_unit],
+    ["Street / Subdivision / Purok", booking.venue_street],
+    ["Barangay", booking.venue_barangay],
+    ["City / Municipality", booking.venue_city],
+    ["Province", booking.venue_province]
+  ].filter(([, value]) => String(value || "").trim());
+  return structured.length ? structured : [["Complete Address", legacyVenue]];
+}
+
+function formatOperationalMinutes(value) {
+  const minutes = Number(value);
+  if (!Number.isInteger(minutes) || minutes < 0) return "Unavailable";
+  if (minutes === 0) return "0 min";
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return [hours ? `${hours} hr${hours === 1 ? "" : "s"}` : "", remainder ? `${remainder} min` : ""].filter(Boolean).join(" ");
+}
+
+function operationalConfidenceLabel(value) {
+  const confidence = normalize(value);
+  return confidence ? `${confidence.charAt(0).toUpperCase()}${confidence.slice(1)}` : "Low";
+}
+
+function renderAiOperationalTimeEstimate(analysis = null) {
+  const status = normalize(analysis?.status);
+  const estimates = asArray(analysis?.estimates);
+  if (status === "not_applicable") return `<section class="booking-modal-section wide booking-timing-analysis"><div class="booking-timing-heading"><div><span class="booking-timing-kicker">AI Operational Time Estimate</span><h4 class="booking-modal-title">No booked Services require estimation</h4></div><span class="booking-timing-state is-neutral">Not Applicable</span></div></section>`;
+  if (status !== "estimated" || !estimates.length) {
+    const needsReview = status === "needs_review";
+    return `<section class="booking-modal-section wide booking-timing-analysis"><div class="booking-timing-heading"><div><span class="booking-timing-kicker">AI Operational Time Estimate</span><h4 class="booking-modal-title">${needsReview ? "Service timing needs review" : "AI estimate unavailable"}</h4></div><span class="booking-timing-state ${needsReview ? "is-review" : "is-unavailable"}">${needsReview ? "Needs Review" : "AI Estimate Unavailable"}</span></div><p class="muted-text">${esc(analysis?.reason || "No validated booking-specific timing estimate is available. Checkout and payment are unaffected.")}</p></section>`;
+  }
+  return `<section class="booking-modal-section wide booking-timing-analysis"><div class="booking-timing-heading"><div><span class="booking-timing-kicker">AI Operational Time Estimate</span><h4 class="booking-modal-title">Booking-specific Service preparation</h4></div><span class="booking-timing-state is-estimated">Estimated</span></div><div class="booking-timing-list">${estimates.map(estimate => {
+    const confidence = ["high", "medium", "low"].includes(normalize(estimate.confidence)) ? normalize(estimate.confidence) : "low";
+    return `<article class="booking-timing-card"><div class="booking-timing-card__title"><div><strong>${esc(estimate.service_name || `Service #${estimate.service_id}`)}</strong><small>${esc(estimate.category || "Service")}</small></div><span class="booking-timing-confidence is-${esc(confidence)}">${esc(operationalConfidenceLabel(confidence))}</span></div><dl class="booking-timing-metrics"><div><dt>Preparation</dt><dd>${esc(formatOperationalMinutes(estimate.preparation_minutes))}</dd></div><div><dt>On-Site Setup</dt><dd>${esc(formatOperationalMinutes(estimate.setup_minutes))}</dd></div><div><dt>Confidence</dt><dd>${esc(operationalConfidenceLabel(confidence))}</dd></div></dl><div class="booking-timing-reason"><span>Why</span><p>${esc(estimate.reason || "No detailed explanation was stored.")}</p></div></article>`;
+  }).join("")}</div></section>`;
+}
+
+async function loadBookingServiceTimingAnalysis(bookingId) {
+  try {
+    return await fetchJson(API.bookingServiceTimingAnalyze(bookingId), { method: "POST" });
+  } catch (error) {
+    if (DEBUG) console.warn("Booking Service timing unavailable:", error.message);
+    return { status: "unavailable", estimates: [], reason: "No validated booking-specific timing estimate is available." };
+  }
+}
+
+function renderBookingModal(booking, receiptData = null, fulfillment = null, bookingConflict = null, readiness = null, preparation = null, timingAnalysis = null, serviceTeamSchedule = null) {
   const reason = getBookingPendingReason(booking);
   const packageDisplay = splitPackageAndVenue(firstValue(booking, ["display_title", "package_name"], ""));
-  const venue = firstValue(booking, ["venue_address", "event_venue", "event_location"], "") || packageDisplay.extractedVenue || "Not provided";
+  const venue = firstValue(booking, ["venue", "venue_address", "event_venue", "event_location"], "") || packageDisplay.extractedVenue || "Not provided";
   const notes = firstValue(booking, ["notes", "booking_notes", "special_notes", "event_notes"], "") || "None";
   const combined = receiptData?.combined_receipt?.is_combined ? receiptData.combined_receipt : null;
   const total = Number(combined?.booking_subtotal ?? firstValue(booking, ["total_amount", "amount", "subtotal"], 0));
@@ -747,18 +1989,44 @@ function renderBookingModal(booking, receiptData = null, fulfillment = null) {
   ];
   const cancellation = renderCancellationReview(booking);
   const relatedRequest = findRelatedCustomRequest(booking);
+  const hasRentalLifecycle = hasBookingRentalLifecycleEvidence(booking, receiptData);
+  const rentalReturnMethod = String(firstValue(booking, ["rental_return_method"], "")).toLowerCase();
+  const staffPickup = rentalReturnMethod === "staff_pickup";
+  const hasRentalSchedule = ["customer_return", "staff_pickup"].includes(rentalReturnMethod)
+    || Boolean(firstValue(booking, ["rental_return_date", "rental_return_time", "rental_pickup_date"], ""));
+  const rentalScheduleDetails = !hasRentalSchedule ? [] : staffPickup
+    ? [["Rental Return Method", "Staff Pickup"], ["Staff Pickup Date", formatDate(firstValue(booking, ["rental_pickup_date"], ""))], ["Staff Pickup Window", `${formatTime(firstValue(booking, ["rental_pickup_window_start"], "")) || "Not set"}–${formatTime(firstValue(booking, ["rental_pickup_window_end"], "")) || "Not set"}`], ["Pickup Location", "Event Venue"]]
+    : [["Rental Return Method", firstValue(booking, ["rental_return_method"], "") === "customer_return" ? "Return to Store" : "Legacy Return Schedule"], ["Rental Return Date", formatDate(firstValue(booking, ["rental_return_date"], ""))], ["Rental Return Time", formatTime(firstValue(booking, ["rental_return_time"], "")) || "Not set"]];
   return `<div class="booking-modal-grid booking-detail-layout">
     <section class="booking-modal-section wide booking-summary-card"><h4 class="booking-modal-title">Booking Summary</h4>${detailList([
-      ["Booking Code", getBookingCode(booking)], ...(combined ? [["Type", "", badge("Combined Checkout")]] : []), ["Booking Status", "", badge(firstValue(booking, ["status", "booking_status"], "—"))], ["Payment Status", "", badge(firstValue(booking, ["payment_status"], "—"))], ["Event Type", firstValue(booking, ["event_type", "type"], "—")], ["Event Date", formatDate(firstValue(booking, ["event_date", "date"]))], ["Event End Date", formatDate(firstValue(booking, ["event_end_date"], ""))], ["Event Start Time", formatTime(firstValue(booking, ["event_start_time", "start_time", "time"], "")) || "—"], ["Rental Return Date", formatDate(firstValue(booking, ["rental_return_date"], ""))], ["Rental Return Time", formatTime(firstValue(booking, ["rental_return_time"], "")) || "—"], ["Package", packageDisplay.packageName], ["Booking Total", "", formatPeso(total)], ["Booking Amount Paid", "", formatPeso(paid)], ["Booking Balance", "", formatPeso(balance)], ["Payment Option", formatPaymentOption(firstValue(booking, ["payment_option", "payment_type"], ""))]
+      ["Booking Code", getBookingCode(booking)], ...(
+  combined
+    ? [[
+        "Type",
+        "",
+        badge(
+          booking.is_custom_package
+            ? "Custom Package"
+            : "Combined Checkout"
+        )
+      ]]
+    : []
+    ), ["Booking Status", "", badge(firstValue(booking, ["status", "booking_status"], "—"))], ["Payment Status", "", badge(firstValue(booking, ["payment_status"], "—"))], ["Event Type", firstValue(booking, ["event_type", "type"], "—")], ["Event Date", formatDate(firstValue(booking, ["event_date", "date"]))], ["Event Start Time", formatTime(firstValue(booking, ["event_start_time", "start_time", "time"], "")) || "—"], ["Event End Date", formatDate(firstValue(booking, ["event_end_date"], ""))], ["Event End Time", formatTime(firstValue(booking, ["event_end_time"], "")) || "—"], ...rentalScheduleDetails, ["Package", packageDisplay.packageName], ["Booking Total", "", formatPeso(total)], ["Booking Amount Paid", "", formatPeso(paid)], ["Booking Balance", "", formatPeso(balance)], ["Payment Option", formatPaymentOption(firstValue(booking, ["payment_option", "payment_type"], ""))]
     ])}</section>
+    ${renderBookingConflictBanner(bookingConflict)}
+    ${renderAiOperationalTimeEstimate(timingAnalysis)}
     <section class="booking-modal-section"><h4 class="booking-modal-title">Customer Details</h4>${detailList(customerDetails)}</section>
-    <section class="booking-modal-section"><h4 class="booking-modal-title">Event Details</h4>${detailList([["Venue / Event Location", venue], ["Notes / Special Instructions", notes], ["Guest Count", firstValue(booking, ["guest_count"], "Not recorded")]])}</section>
+    <section class="booking-modal-section"><h4 class="booking-modal-title">Event Details</h4>${detailList([["Notes / Special Instructions", notes], ["Guest Count", firstValue(booking, ["guest_count"], "Not recorded")]])}</section>
+    <section class="booking-modal-section"><h4 class="booking-modal-title">Event Venue</h4>${detailList(bookingVenueDetails(booking, venue))}</section>
     <section class="booking-modal-section wide booking-order-card"><h4 class="booking-modal-title">What They Ordered</h4>${renderWhatTheyOrdered(booking, receiptData, packageDisplay.packageName)}</section>
-    ${renderLinkedShopOrder(receiptData)}
-    <section class="booking-modal-section wide"><h4 class="booking-modal-title">Rental Timeline</h4>${renderRentalTimeline(booking)}<span class="booking-reason ${esc(reason.level)}">${esc(reason.text)}</span></section>
+    ${renderLinkedShopOrder(
+      receiptData,
+      booking
+    )}
+    ${hasRentalLifecycle ? `<section class="booking-modal-section wide"><h4 class="booking-modal-title">Rental Timeline</h4>${renderRentalTimeline(booking)}<span class="booking-reason ${esc(reason.level)}">${esc(reason.text)}</span></section>` : ""}
     <section class="booking-modal-section"><h4 class="booking-modal-title">Payment Summary</h4>${detailList([["Booking Total", "", formatPeso(total)], ["Booking Amount Paid", "", formatPeso(paid)], ["Booking Balance", "", formatPeso(balance)], ["Payment Option", formatPaymentOption(firstValue(booking, ["payment_option", "payment_type"], ""))], ["Payment Status", "", badge(firstValue(booking, ["payment_status"], "—"))]])}</section>
-    <section class="booking-modal-section"><h4 class="booking-modal-title">Preparation Checklist</h4>${renderBookingPrepChecklist(booking, receiptData)}</section>
-    <section class="booking-modal-section wide"><h4 class="booking-modal-title">Fulfillment / Preparation</h4>${renderBookingFulfillment(fulfillment)}</section>
+    <section class="booking-modal-section wide"><h4 class="booking-modal-title">Booking Readiness</h4>${renderBookingReadiness(readiness, preparation)}</section>
+    <section class="booking-modal-section wide"><h4 class="booking-modal-title">Fulfillment Progress</h4>${renderBookingFulfillment(fulfillment)}</section>
     <section class="booking-modal-section wide"><h4 class="booking-modal-title">Customer Selections</h4>${renderBookingCustomerSelections(booking, receiptData)}</section>
     <section class="booking-modal-section wide"><h4 class="booking-modal-title">Reference Images</h4>${renderBookingReferenceImages(booking, receiptData)}</section>
     ${relatedRequest ? `<section class="booking-modal-section wide"><h4 class="booking-modal-title">Custom Request Details</h4>${renderRelatedCustomRequest(booking)}</section>` : ""}
@@ -766,7 +2034,46 @@ function renderBookingModal(booking, receiptData = null, fulfillment = null) {
   </div>`;
 }
 
-async function openBookingReviewModal(bookingId, mode = "view") {
+function refreshOpenBookingConflictBanner(bookingId) {
+  const content = $("#bookingModalContent");
+  if (!content || Number(appState.reviewBookingId || 0) !== Number(bookingId)) return;
+  const currentBanner = content.querySelector("[data-booking-conflict-banner]");
+  const conflict = findBookingConflictByBookingId(bookingId);
+  const nextBanner = renderBookingConflictBanner(conflict);
+  if (currentBanner) {
+    if (nextBanner) currentBanner.outerHTML = nextBanner;
+    else currentBanner.remove();
+    return;
+  }
+  if (!nextBanner) return;
+  const firstSection = content.querySelector(".booking-modal-section");
+  if (firstSection) firstSection.insertAdjacentHTML("afterend", nextBanner);
+  else content.insertAdjacentHTML("afterbegin", nextBanner);
+}
+
+async function refreshOpenBookingConflictModal(bookingId) {
+  if (Number(appState.reviewBookingId || 0) !== Number(bookingId)) return;
+  const mode = appState.reviewBookingMode || "view";
+  if (mode !== "conflict_review") {
+    refreshOpenBookingConflictBanner(bookingId);
+    return;
+  }
+  await openBookingReviewModal(bookingId, mode, {
+    quiet: true,
+    initializeTravel: false,
+    preserveScroll: true
+  });
+}
+
+async function openBookingReviewModal(
+  bookingId,
+  mode = "view",
+  {
+    quiet = false,
+    initializeTravel = mode === "conflict_review",
+    preserveScroll = false
+  } = {}
+) {
   if (!bookingId) return;
   const baseBooking = findBookingById(bookingId);
   const modal = $("#bookingReviewModal");
@@ -774,9 +2081,13 @@ async function openBookingReviewModal(bookingId, mode = "view") {
   if (!baseBooking || !modal || !content) return;
 
   appState.reviewBookingId = String(bookingId);
+  appState.reviewBookingMode = mode;
 
-  setText("bookingReviewTitle", mode === "review" ? "Review Cancellation Request" : "Booking Details");
-  content.innerHTML = `<p class="muted-text">Loading booking details...</p>`;
+  setText("bookingReviewTitle", mode === "review" ? "Review Cancellation Request" : mode === "conflict_review"
+  ? "Review Operational Schedule": "Booking Details");
+  if (!quiet) {
+    content.innerHTML = `<p class="muted-text">Loading booking details...</p>`;
+  }
   modal.classList.add("is-open");
   modal.setAttribute("aria-hidden", "false");
   syncAdminModalScrollLock();
@@ -784,6 +2095,24 @@ async function openBookingReviewModal(bookingId, mode = "view") {
   let booking = baseBooking;
   let receiptData = null;
   let fulfillment = null;
+  let readiness = null;
+  let preparation = null;
+  const trustedConflict = findBookingConflictByBookingId(bookingId);
+  const conflictAnalysis = loadBookingConflictAnalysis(
+    bookingId,
+    trustedConflict,
+    { initializeTravel }
+  );
+  const timingAnalysisRequest = mode === "conflict_review"
+    ? Promise.resolve(null)
+    : loadBookingServiceTimingAnalysis(bookingId);
+  const readinessRequest = mode === "conflict_review"
+    ? Promise.resolve(null)
+    : fetchJson(`/api/bookings/${encodeURIComponent(bookingId)}/readiness`)
+    .catch(error => {
+      if (DEBUG) console.warn("Booking readiness unavailable:", error.message);
+      return null;
+    });
   try {
     const detail = await fetchJson(`/api/bookings/${encodeURIComponent(bookingId)}`);
     booking = { ...baseBooking, ...(detail?.booking || detail || {}) };
@@ -798,17 +2127,35 @@ async function openBookingReviewModal(bookingId, mode = "view") {
     if (DEBUG) console.warn("Booking receipt unavailable:", error.message);
   }
 
-  try {
-    const response = await fetchJson(`/api/bookings/${encodeURIComponent(bookingId)}/fulfillment`);
-    fulfillment = response?.fulfillment || null;
-  } catch (error) {
-    if (DEBUG) console.warn("Booking fulfillment unavailable:", error.message);
+  if (mode !== "conflict_review") {
+    try {
+      const response = await fetchJson(`/api/bookings/${encodeURIComponent(bookingId)}/fulfillment`);
+      fulfillment = response?.fulfillment || null;
+    } catch (error) {
+      if (DEBUG) console.warn("Booking fulfillment unavailable:", error.message);
+    }
   }
 
-  content.innerHTML = renderBookingModal(booking, receiptData, fulfillment);
+  const operationalState = await readinessRequest;
+  readiness = operationalState?.readiness || null;
+  preparation = operationalState?.preparation || null;
+  const bookingConflictReview = await conflictAnalysis;
+  const bookingConflict = bookingConflictReview?.conflict || null;
+  const serviceTeamSchedule = bookingConflictReview?.serviceTeamSchedule || null;
+  const persistentConflictReview = bookingConflictReview?.persistentReview || null;
+  const timingAnalysis = await timingAnalysisRequest;
+  if (Number(appState.reviewBookingId || 0) !== Number(bookingId)) return;
+  const modalPanel = modal.querySelector(".booking-modal-panel");
+  const preservedScrollTop = preserveScroll ? Number(modalPanel?.scrollTop || 0) : 0;
+  content.innerHTML = mode === "conflict_review"
+    ? renderAiBookingConflictReview(booking, receiptData, bookingConflict, serviceTeamSchedule, persistentConflictReview)
+    : renderBookingModal(booking, receiptData, fulfillment, bookingConflict, readiness, preparation, timingAnalysis, serviceTeamSchedule);
+  if (preserveScroll && modalPanel) modalPanel.scrollTop = preservedScrollTop;
   if (mode === "review") {
     $("#cancellationReviewSection")?.scrollIntoView({ block: "start" });
     $("#reviewRejectionReason")?.focus();
+  } else if (mode === "conflict_review") {
+    focusBookingConflictAnalysis();
   }
 }
 
@@ -817,6 +2164,7 @@ function closeBookingReviewModal() {
   modal?.classList.remove("is-open");
   modal?.setAttribute("aria-hidden", "true");
   appState.reviewBookingId = "";
+  appState.reviewBookingMode = "view";
   syncAdminModalScrollLock();
 }
 
@@ -896,7 +2244,9 @@ async function submitCancellationDecision(action) {
   }
 }
 
-function renderBookingCalendar() {
+let bookingCalendarRenderVersion = 0;
+async function renderBookingCalendar() {
+  const version = ++bookingCalendarRenderVersion;
   const calendar = $("#bookingCalendar");
   const label = $("#calendarMonthLabel");
   if (!calendar || !label) return;
@@ -908,6 +2258,11 @@ function renderBookingCalendar() {
   const first = new Date(year, month, 1);
   const start = new Date(first);
   start.setDate(first.getDate() - first.getDay());
+  const final = new Date(start); final.setDate(start.getDate() + 41);
+  let closureData = { closures: [] };
+  try { closureData = await window.BusinessAvailability.load(dateKey(start), dateKey(final)); }
+  catch { label.textContent += " - Closed dates unavailable"; }
+  if (version !== bookingCalendarRenderVersion) return;
   const counts = new Map();
   appState.data.bookings.forEach((b) => {
     const status = normalize(firstValue(b, ["status", "booking_status"], ""));
@@ -936,7 +2291,8 @@ function renderBookingCalendar() {
     const density = count >= 5 ? "high" : count >= 2 ? "moderate" : count === 1 ? "low" : "";
     const outside = cur.getMonth() !== month ? "outside" : "";
     const selected = appState.selectedCalendarDate === key ? "selected" : "";
-    cells.push(`<button type="button" class="calendar-day ${density} ${outside} ${selected}" data-date="${key}"><span>${cur.getDate()}</span>${count ? `<small>${count}</small>` : ""}</button>`);
+    const isClosed = closureData.closures.some(row => row.start_date <= key && row.end_date >= key);
+    cells.push(`<button type="button" class="calendar-day ${density} ${outside} ${selected} ${isClosed ? "shop-closed" : ""}" data-date="${key}"><span>${cur.getDate()}</span>${isClosed ? '<small class="closure-calendar-label">Shop Closed</small>' : ""}${count ? `<small>${count} booking${count === 1 ? "" : "s"}</small>` : ""}</button>`);
   }
   calendar.innerHTML = cells.join("");
 }
@@ -953,19 +2309,36 @@ function setupCalendarControls() {
     renderBookingCalendar();
   });
   $("#calToday")?.addEventListener("click", () => {
-    const today = new Date();
-    appState.calendarDate = new Date(today.getFullYear(), today.getMonth(), 1);
-    appState.selectedCalendarDate = dateKey(today);
+    const todayKey = typeof manilaTodayKey === "function" ? manilaTodayKey() : dateKey(new Date());
+    const [todayYear, todayMonth] = todayKey.split("-").map(Number);
+    appState.calendarDate = todayYear && todayMonth ? new Date(todayYear, todayMonth - 1, 1) : new Date();
+    appState.selectedCalendarDate = todayKey;
     const dateFilter = $("#bookingDateFilter");
-    if (dateFilter) dateFilter.value = appState.selectedCalendarDate;
+    const fromInput = $("#bookingDateFrom");
+    const toInput = $("#bookingDateTo");
+    if (dateFilter) dateFilter.value = "today";
+    if (fromInput) fromInput.value = "";
+    if (toInput) toInput.value = "";
+    if (typeof syncDateRangeControlUi === "function") {
+      appState.bookingDateRangeState = syncDateRangeControlUi("booking", { defaultPreset: "all" });
+    }
     renderBookingCalendar();
     renderBookings();
   });
   $("#bookingCalendar")?.addEventListener("click", (event) => {
     const day = event.target.closest("[data-date]");
     if (!day) return;
-    appState.selectedCalendarDate = day.dataset.date;
-    $("#bookingDateFilter").value = appState.selectedCalendarDate;
+    const pickedDate = day.dataset.date;
+    appState.selectedCalendarDate = pickedDate;
+    const dateFilter = $("#bookingDateFilter");
+    const fromInput = $("#bookingDateFrom");
+    const toInput = $("#bookingDateTo");
+    if (dateFilter) dateFilter.value = "custom";
+    if (fromInput) fromInput.value = pickedDate;
+    if (toInput) toInput.value = pickedDate;
+    if (typeof syncDateRangeControlUi === "function") {
+      appState.bookingDateRangeState = syncDateRangeControlUi("booking", { defaultPreset: "all" });
+    }
     renderBookingCalendar();
     renderBookings();
   });
@@ -982,6 +2355,14 @@ function setupBookingReviewModal() {
       if (typeof openSalesOrderRecordById === "function") {
         await openSalesOrderRecordById(linkedSalesOrder.dataset.openLinkedSalesOrder);
       }
+      return;
+    }
+
+    const conflictReview = event.target.closest("[data-review-booking-conflict]");
+    if (conflictReview) {
+      const bookingId = conflictReview.dataset.reviewBookingConflict;
+      const trustedConflict = findBookingConflictByBookingId(bookingId);
+      if (trustedConflict) openBookingReviewModal(trustedConflict.affected_booking.id, "conflict_review");
       return;
     }
 
@@ -1002,6 +2383,70 @@ function setupBookingReviewModal() {
     if (event.target.closest("#bookingReviewClose, #bookingReviewCloseBottom")) closeBookingReviewModal();
     if (event.target.closest("#acceptCancellationBtn")) submitCancellationDecision("approve");
     if (event.target.closest("#rejectCancellationBtn")) submitCancellationDecision("reject");
+    const analyzeConflict = event.target.closest("[data-analyze-booking-conflict-ai]");
+    if (analyzeConflict) {
+      const bookingId = analyzeConflict.dataset.analyzeBookingConflictAi;
+      analyzeConflict.disabled = true;
+      analyzeConflict.textContent = "Analyzing...";
+      requestBookingConflictAiAnalysis(bookingId)
+        .then(() => openBookingReviewModal(bookingId, "conflict_review"))
+        .catch(error => {
+          showToast(
+            "AI explanation is unavailable. The schedule result above is still valid.",
+            "error"
+          );
+          if (error?.deterministicReview) {
+            openBookingReviewModal(bookingId, "conflict_review");
+          } else {
+            analyzeConflict.disabled = false;
+            analyzeConflict.textContent = "Analyze with AI";
+          }
+        });
+      return;
+    }
+    if (event.target.closest("[data-view-booking-conflict]")) {
+      focusBookingConflictAnalysis();
+      return;
+    }
+    const fullBooking = event.target.closest("[data-open-full-booking-details]");
+    if (fullBooking) {
+      openBookingReviewModal(fullBooking.dataset.openFullBookingDetails, "view");
+      return;
+    }
+    const markReviewed = event.target.closest("[data-mark-booking-conflict-reviewed]");
+    if (markReviewed) {
+      const bookingId = markReviewed.dataset.markBookingConflictReviewed;
+      markReviewed.disabled = true;
+      markReviewed.textContent = "Saving...";
+      saveBookingConflictReviewDecision(bookingId, "reviewed")
+        .then(() => {
+          showToast("Marked as reviewed for the current evidence version.", "success");
+          openBookingReviewModal(bookingId, "conflict_review");
+        })
+        .catch(error => {
+          showToast(error.message || "Unable to save the review state. The warning remains visible.", "error");
+          markReviewed.disabled = false;
+          markReviewed.textContent = "Mark as Reviewed";
+        });
+      return;
+    }
+    const keepFlagged = event.target.closest("[data-keep-booking-conflict-flagged]");
+    if (keepFlagged) {
+      const bookingId = keepFlagged.dataset.keepBookingConflictFlagged;
+      keepFlagged.disabled = true;
+      keepFlagged.textContent = "Saving...";
+      saveBookingConflictReviewDecision(bookingId, "keep_flagged")
+        .then(() => {
+          showToast("The current evidence version will remain flagged.", "success");
+          openBookingReviewModal(bookingId, "conflict_review");
+        })
+        .catch(error => {
+          showToast(error.message || "Unable to save the review state. The warning remains visible.", "error");
+          keepFlagged.disabled = false;
+          keepFlagged.textContent = "Keep Flagged";
+        });
+      return;
+    }
     const fulfillmentAction = event.target.closest("[data-fulfillment-action]");
     if (fulfillmentAction) {
       confirmBookingFulfillmentAction(
@@ -1015,3 +2460,7 @@ function setupBookingReviewModal() {
   });
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeBookingReviewModal(); });
 }
+
+if (typeof document !== "undefined") document.addEventListener("partyshop:availability-invalidated", () => {
+  if (appState.adminUser) renderBookingCalendar();
+});

@@ -155,18 +155,152 @@ test("collection dates and amounts follow the established priority order", () =>
   assert.equal(amountFallback.collected_amount, 70);
 });
 
+test("a contradictory paid transaction with pending payment status is not trusted revenue", () => {
+  const rows = buildTrustedCollectionLedgerRows({
+    transactions: [{
+      id: 80,
+      booking_id: 980,
+      amount: 25000,
+      amount_paid: 0,
+      status: "paid",
+      payment_status: "pending",
+      paid_at: "2026-08-28 09:00:00",
+      booking_payment_status: "paid"
+    }]
+  });
+
+  assert.deepEqual(rows, []);
+});
+
+test("late cancelled Booking and Sales Order captures stay outside trusted revenue", () => {
+  const rows = buildTrustedCollectionLedgerRows({
+    transactions: [
+      {
+        id: 801,
+        booking_id: 9801,
+        amount: 5000,
+        status: "paid",
+        payment_status: "paid",
+        payment_type: "cancelled_booking_capture",
+        source_type: "paymongo_cancelled_booking_capture",
+        paid_at: "2026-08-28 09:00:00"
+      },
+      {
+        id: 802,
+        sales_order_id: 9802,
+        amount: 2500,
+        status: "paid",
+        payment_status: "paid",
+        payment_type: "cancelled_sales_order_capture",
+        source_type: "paymongo_cancelled_sales_order_capture",
+        paid_at: "2026-08-28 09:01:00"
+      }
+    ],
+    salesOrders: [{
+      id: 9802,
+      total_amount: 2500,
+      amount_paid: 2500,
+      status: "cancelled",
+      payment_status: "paid",
+      paid_at: "2026-08-28 09:01:00"
+    }]
+  });
+
+  assert.deepEqual(rows, []);
+  assert.equal(summarizeTrustedCollectionRows(rows).total, 0);
+});
+
+test("a trusted paid linked Booking repairs a legacy non-payment transaction status without counting a pending payment", () => {
+  const rows = buildTrustedCollectionLedgerRows({
+    transactions: [
+      {
+        id: 81,
+        booking_id: 981,
+        amount: 25000,
+        status: "confirmed",
+        payment_status: null,
+        booking_payment_status: "paid",
+        transaction_date: "2026-08-28 08:30:00",
+        booking_service_count: 1
+      },
+      {
+        id: 82,
+        booking_id: 982,
+        amount: 25000,
+        status: "pending",
+        payment_status: null,
+        booking_payment_status: "paid",
+        transaction_date: "2026-08-28 08:31:00",
+        booking_service_count: 1
+      }
+    ]
+  });
+
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 81);
+  assert.equal(rows[0].collected_amount, 25000);
+  assert.equal(rows[0].category_label, "Services");
+});
+
+test("collection month follows the payment timestamp rather than the later event date", () => {
+  const rows = buildTrustedCollectionLedgerRows({
+    transactions: [{
+      id: 83,
+      booking_id: 983,
+      amount: 25000,
+      status: "paid",
+      payment_status: "paid",
+      paid_at: "2026-08-28 09:00:00",
+      event_date: "2026-09-15",
+      booking_service_count: 1
+    }]
+  });
+  assert.equal(String(rows[0].collected_at).slice(0, 7), "2026-08");
+  assert.equal(rows[0].event_date, "2026-09-15");
+});
+
+test("partial plus remaining payments total the Booking value exactly once", () => {
+  const rows = buildTrustedCollectionLedgerRows({
+    transactions: [
+      { id: 84, booking_id: 984, amount: 10000, status: "partial", payment_type: "partial_payment", balance_after: 15000, paid_at: "2026-08-20 09:00:00", booking_service_count: 1 },
+      { id: 85, booking_id: 984, amount: 15000, status: "paid", payment_type: "final_payment", balance_after: 0, paid_at: "2026-08-28 09:00:00", booking_service_count: 1 }
+    ]
+  });
+  assert.equal(summarizeTrustedCollectionRows(rows).total, 25000);
+});
+
+test("Combined Checkout allocation rows sum once without adding a Sales Order fallback", () => {
+  const rows = buildTrustedCollectionLedgerRows({
+    transactions: [
+      { id: 86, booking_id: 985, checkout_group_id: 500, linked_booking_id: 985, linked_sales_order_id: 200, amount: 15000, status: "paid", paid_at: "2026-08-28 09:00:00", booking_service_count: 1 },
+      { id: 87, sales_order_id: 200, checkout_group_id: 500, linked_booking_id: 985, linked_sales_order_id: 200, amount: 10000, status: "paid", paid_at: "2026-08-28 09:00:00", booking_service_count: 1 }
+    ],
+    salesOrders: [{ id: 200, total_amount: 10000, amount_paid: 10000, status: "completed", payment_status: "paid", paid_at: "2026-08-28 09:00:00" }]
+  });
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every(row => row.category_label === "Combined Checkouts"));
+  assert.equal(summarizeTrustedCollectionRows(rows).total, 25000);
+});
+
 test("SQL ledger keeps the anti-double-counting, status, amount, and date rules together", () => {
   const { sql, params } = buildTrustedCollectionLedgerQuery({
-    startBound: "2026-08-01 00:00:00",
-    endBound: "2026-08-31 23:59:59"
+    startBound: "2026-07-31 16:00:00",
+    endBoundExclusive: "2026-08-31 16:00:00"
   });
 
   assert.match(sql, /COALESCE\(t\.paid_at, t\.transaction_date, t\.created_at\) AS collected_at/);
   assert.match(sql, /COALESCE\(NULLIF\(t\.amount, 0\), NULLIF\(t\.amount_paid, 0\), 0\) AS collected_amount/);
   assert.match(sql, /FROM sales_orders so[\s\S]*WHERE NOT EXISTS[\s\S]*linked_transaction\.sales_order_id = so\.id/);
-  assert.match(sql, /ledger_rows\.collected_at BETWEEN \? AND \?/);
-  assert.equal(params[0], "2026-08-01 00:00:00");
-  assert.equal(params[1], "2026-08-31 23:59:59");
+  assert.match(sql, /ledger_rows\.collected_at >= \?[\s\S]*ledger_rows\.collected_at < \?/);
+  assert.match(sql, /booking_service_selections source_bss/);
+  assert.match(sql, /LOWER\(COALESCE\(source_i\.item_type, ''\)\) = 'for_rent'/);
+  assert.match(sql, /CASE[\s\S]*linked_b\.payment_status[\s\S]*AS payment_status/);
+  assert.match(sql, /ledger_rows\.source_type[\s\S]*NOT IN/);
+  assert.ok(params.some(value =>
+    Array.isArray(value) && value.includes("paymongo_cancelled_sales_order_capture")
+  ));
+  assert.equal(params[0], "2026-07-31 16:00:00");
+  assert.equal(params[1], "2026-08-31 16:00:00");
 });
 
 test("source breakdown keeps fixed donut categories and reconciles trusted collection rows", async () => {
@@ -179,7 +313,7 @@ test("source breakdown keeps fixed donut categories and reconciles trusted colle
   const rows = buildTrustedCollectionLedgerRows({
     transactions: [
       { id: 101, booking_id: 1, package_id: 11, amount: 100, status: "paid", payment_status: "paid", paid_at: "2026-08-01 10:00:00" },
-      { id: 102, booking_id: 2, amount: 150, status: "paid", payment_status: "paid", paid_at: "2026-08-02 10:00:00" },
+      { id: 102, booking_id: 2, booking_service_count: 1, amount: 150, status: "paid", payment_status: "paid", paid_at: "2026-08-02 10:00:00" },
       {
         id: 103, booking_id: 3, sales_order_id: 203, checkout_group_id: 503,
         linked_booking_id: 3, linked_sales_order_id: 203,
@@ -199,29 +333,35 @@ test("source breakdown keeps fixed donut categories and reconciles trusted colle
   const totals = new Map(OPERATIONAL_SOURCE_CATEGORIES.map(label => [label, 0]));
   rows.forEach(row => totals.set(row.category_label, totals.get(row.category_label) + row.collected_amount));
 
-  assert.deepEqual(rows.map(row => row.category_label), OPERATIONAL_SOURCE_CATEGORIES);
-  assert.equal(totals.get("Custom Packages"), 200);
-  assert.equal(totals.get("Combined Checkouts"), 250);
-  assert.equal(rows.filter(row => row.category_label === "Combined Checkouts").length, 1);
+  assert.deepEqual(rows.map(row => row.category_label), [
+    "Packages",
+    "Services",
+    "Combined Checkouts",
+    "Combined Checkouts",
+    "Shop Items"
+  ]);
+  assert.equal(totals.get("Custom Packages"), 0);
+  assert.equal(totals.get("Combined Checkouts"), 450);
+  assert.equal(rows.filter(row => row.category_label === "Combined Checkouts").length, 2);
   assert.equal(
     [...totals.values()].reduce((total, value) => total + value, 0),
     summarizeTrustedCollectionRows(rows).total
   );
 
   const filtered = buildTrustedCollectionLedgerQuery({
-    startBound: "2026-08-01 00:00:00",
-    endBound: "2026-08-31 23:59:59",
+    startBound: "2026-07-31 16:00:00",
+    endBoundExclusive: "2026-08-31 16:00:00",
     source: "Custom Packages"
   });
   assert.match(filtered.sql, /ledger_rows\.category_label = \?/);
   assert.ok(filtered.params.includes("Custom Packages"));
 
   const breakdown = await loadTrustedCollectionSourceBreakdown({
-    startBound: "2026-08-01 00:00:00",
-    endBound: "2026-08-31 23:59:59"
+    startBound: "2026-07-31 16:00:00",
+    endBoundExclusive: "2026-08-31 16:00:00"
   }, async (sql, params) => {
     assert.match(sql, /category_label AS label/);
-    assert.deepEqual(params.slice(0, 2), ["2026-08-01 00:00:00", "2026-08-31 23:59:59"]);
+    assert.deepEqual(params.slice(0, 2), ["2026-07-31 16:00:00", "2026-08-31 16:00:00"]);
     return OPERATIONAL_SOURCE_CATEGORIES.map(label => ({ label, total: totals.get(label) }));
   });
 
@@ -243,24 +383,24 @@ test("dashboard, transactions, insights, and workspace consume the shared ledger
   assert.match(insightsRoute, /loadTrustedMonthlyCollectionSeries/);
   assert.match(workspaceTools, /loadTrustedCollectionComparison/);
   assert.doesNotMatch(workspaceTools, /async function getRevenueComparison[\s\S]*?FROM transactions/);
-  assert.match(transactionFrontend, /setText\("txnTotal", formatPeso\(monthlySummary\.kpiTotal\)\)/);
+  assert.match(transactionFrontend, /setText\([\s\S]*?"txnTotal"[\s\S]*?formatPeso\(monthlySummary\.kpiTotal\)/);
   assert.match(transactionFrontend, /renderTransactionCharts\(monthlySummary\)/);
   assert.doesNotMatch(transactionFrontend, /buildFilteredTransactionSummary/);
 });
 
-test("workspace month comparison uses the same inclusive local month boundaries", () => {
+test("workspace month comparison uses Manila-local UTC half-open month boundaries", () => {
   const ranges = buildTrustedCollectionComparisonRanges(
     "month",
     new Date(2026, 7, 14, 12, 0, 0)
   );
 
   assert.deepEqual(ranges.current, {
-    startBound: "2026-08-01 00:00:00",
-    endBound: "2026-08-31 23:59:59"
+    startBound: "2026-07-31 16:00:00",
+    endBoundExclusive: "2026-08-31 16:00:00"
   });
   assert.deepEqual(ranges.previous, {
-    startBound: "2026-07-01 00:00:00",
-    endBound: "2026-07-31 23:59:59"
+    startBound: "2026-06-30 16:00:00",
+    endBoundExclusive: "2026-07-31 16:00:00"
   });
 });
 
@@ -366,7 +506,7 @@ test("Dashboard and Transactions reconcile the same August range without linked-
       }
     } else if (sql.includes("category_label AS label")) {
       rows = [
-        { label: "Sales Orders", total: 5000 },
+        { label: "Shop Items", total: 5000 },
         { label: "Packages", total: 1000 }
       ];
     } else if (sql.includes("AS total_bookings")) {
@@ -397,10 +537,12 @@ test("Dashboard and Transactions reconcile the same August range without linked-
     );
     assert.deepEqual(transactions.payload.category_distribution, [
       { label: "Packages", total: 1000 },
-      { label: "Rentals / Services", total: 0 },
       { label: "Custom Packages", total: 0 },
+      { label: "Services", total: 0 },
+      { label: "Rentals", total: 0 },
+      { label: "Services + Rentals", total: 0 },
       { label: "Combined Checkouts", total: 0 },
-      { label: "Sales Orders", total: 5000 }
+      { label: "Shop Items", total: 5000 }
     ]);
     assert.ok(transactions.payload.category_distribution.every(row => Number.isFinite(row.total)));
     assert.equal(
@@ -414,9 +556,9 @@ test("Dashboard and Transactions reconcile the same August range without linked-
       ),
       dashboard.payload.monthlyRevenue
     );
-    financeRanges.forEach(([startBound, endBound]) => {
-      assert.equal(startBound, "2026-08-01 00:00:00");
-      assert.equal(endBound, "2026-08-31 23:59:59");
+    financeRanges.forEach(([startBound, endBoundExclusive]) => {
+      assert.equal(startBound, "2026-07-31 16:00:00");
+      assert.equal(endBoundExclusive, "2026-08-31 16:00:00");
     });
   } finally {
     db.query = originalQuery;

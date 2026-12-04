@@ -18,6 +18,10 @@ const {
 );
 
 const {
+  markServiceTeamReservationsBookedInTransaction
+} = require("../booking/service-team-reservations");
+
+const {
   finalizeSalesOrderPaymentInTransaction,
   createSalesOrderPaymentNotifications
 } = require("../sales/sales-order-payments");
@@ -25,6 +29,18 @@ const {
 const {
   getTrustedCustomPackageIdentity
 } = require("../booking/customer-booking-display");
+
+const {
+  REALTIME_EVENTS
+} = require("../realtime/realtime-events");
+
+const {
+  queuePaymentRealtimeEventAfterCommit
+} = require("../realtime/payment-realtime");
+
+const {
+  activateConfirmedCustomizationRequestsInTransaction
+} = require("../custom-requests/customization-request-activation");
 
 function createCombinedCheckoutPaymentFinalizer({
   checkoutGroupStorageReady,
@@ -34,7 +50,9 @@ function createCombinedCheckoutPaymentFinalizer({
     checkoutGroupId,
     checkoutSessionId,
     paymongoPaymentId,
-    paidAmount
+    paidAmount,
+    paymentMethod = "paymongo",
+    paidAt = null
   }) {
     await checkoutGroupStorageReady;
 
@@ -47,6 +65,7 @@ function createCombinedCheckoutPaymentFinalizer({
 
     return withDbTransaction(
       async (connection) => {
+        await require('../inventory/product-stock-holds').lockPaymentAttempts(connection, { checkoutGroupId, checkoutSessionId });
         const whereSql =
           checkoutGroupId
             ? "id = ?"
@@ -104,6 +123,10 @@ function createCombinedCheckoutPaymentFinalizer({
                   holdExpiresAt:
                     null
                 }
+              );
+              await markServiceTeamReservationsBookedInTransaction(
+                connection,
+                Number(group.booking_id)
               );
             }
 
@@ -268,10 +291,24 @@ function createCombinedCheckoutPaymentFinalizer({
             customPackageMaster &&
             bookingAllocation <= 0
           ) {
+            const cancelledCustomPackage = ["cancelled", "canceled"].includes(
+              String(customPackageMaster.status || "").toLowerCase()
+            );
+            if (cancelledCustomPackage) {
+              bookingResult = {
+                booking: customPackageMaster,
+                alreadyFinalized: true,
+                cancelledWithoutBookingAllocation: true
+              };
+            } else {
             const alreadyFinalized = ["paid", "partial"].includes(
               String(customPackageMaster.payment_status || "").toLowerCase()
             );
             if (!alreadyFinalized) {
+              await require('../inventory/product-stock-holds').protectStockForPayment(connection, {
+                booking_id: customPackageMaster.id, checkout_group_id: group.id
+              });
+              await require('../booking/booking-payments').deductBookingSaleProductsInTransaction(connection, customPackageMaster);
               await transactionQuery(
                 connection,
                 `UPDATE bookings
@@ -300,6 +337,13 @@ function createCombinedCheckoutPaymentFinalizer({
                 null
             }
           );
+            await markServiceTeamReservationsBookedInTransaction(
+              connection,
+              customPackageMaster.id
+            );
+            await activateConfirmedCustomizationRequestsInTransaction(connection, {
+              bookingId: Number(customPackageMaster.id)
+            });
 
             bookingResult = {
               booking: customPackageMaster,
@@ -308,6 +352,15 @@ function createCombinedCheckoutPaymentFinalizer({
               paymentStatus: "paid",
               paymentType: "downpayment"
             };
+
+            if (!alreadyFinalized) {
+              queuePaymentRealtimeEventAfterCommit(connection, {
+                eventName: REALTIME_EVENTS.PAYMENT_UPDATED,
+                bookingId: customPackageMaster.id,
+                customerId: customPackageMaster.customer_id
+              });
+            }
+            }
           } else if (bookingAllocation > 0) {
             bookingResult =
               await finalizeBookingPaymentInTransaction(
@@ -320,6 +373,8 @@ function createCombinedCheckoutPaymentFinalizer({
 
                   checkoutSessionId,
                   paymongoPaymentId,
+                  paymentMethod,
+                  paidAt,
 
                   paidAmount:
                     bookingAllocation,
@@ -345,6 +400,8 @@ function createCombinedCheckoutPaymentFinalizer({
 
                 checkoutSessionId,
                 paymongoPaymentId,
+                paymentMethod,
+                paidAt,
 
                 paidAmount:
                   salesAllocation
@@ -369,7 +426,10 @@ function createCombinedCheckoutPaymentFinalizer({
       if (
         salesResult &&
         !salesResult.alreadyFinalized &&
-        !customPackageMaster
+        (
+          !customPackageMaster ||
+          salesResult.lateCancelledPayment
+        )
       ) {
         await createSalesOrderPaymentNotifications(
           salesResult.order,
